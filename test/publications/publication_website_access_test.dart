@@ -99,6 +99,12 @@ void main() {
     },
   );
 
+  _loginRequirementsTests();
+  _guestRefusalTests();
+  _publicDownloadTests();
+}
+
+void _loginRequirementsTests() {
   test(
     'optional login, authentication and ordinary rate limits do not offer site login',
     () async {
@@ -164,7 +170,9 @@ void main() {
       );
     },
   );
+}
 
+void _guestRefusalTests() {
   test(
     'explicit guest refusal enables login for the same task and isolates accounts',
     () async {
@@ -351,7 +359,9 @@ void main() {
       ]);
     },
   );
+}
 
+void _publicDownloadTests() {
   test(
     'Kgbook public file uses the anonymous task even with a login form on the detail page',
     () async {
@@ -446,6 +456,10 @@ void main() {
     },
   );
 
+  _websiteCredentialsTests();
+}
+
+void _websiteCredentialsTests() {
   test(
     'website credentials stop at a cross-origin or form-replay redirect',
     () async {

@@ -1,9 +1,26 @@
 import '../../../core/network/document_client.dart';
 
+import 'book_chapter_pages.dart';
+
 const _forbidden = '书源拒绝访问（HTTP 403）';
 const _rateLimited = '书源限制请求频率（HTTP 429）';
 const _unmatched = '可用书源中没有可核对的对应章节';
 const _unknown = '下载失败，请检查来源或网络';
+
+const _missing = '书源找不到本章或部分分页（HTTP 404）';
+const _timeout = '书源响应超时，请稍后重试';
+const _formatReasons = {
+  BookChapterPages.loop,
+  BookChapterPages.unclearOrder,
+  BookChapterPages.tooMany,
+  BookChapterPages.tooLarge,
+  BookChapterPages.tooMuchData,
+  '来源未返回章节正文',
+  'Legado 规则未提取到正文',
+  '章节正文为空',
+  '章节仅提供图片，文本阅读器无法打开',
+  '站方转码失败，未返回章节正文',
+};
 
 bool retryableBookThrottle(RemoteFailure failure) {
   final delay = failure.retryAfter;
@@ -13,6 +30,11 @@ bool retryableBookThrottle(RemoteFailure failure) {
 }
 
 String bookDownloadFailureReason(Object? value) => switch (value) {
+  RemoteFailure(status: 404) || _missing => _missing,
+  RemoteFailure(kind: FailureKind.timeout) || _timeout => _timeout,
+  FormatException(:final message) when _formatReasons.contains(message) =>
+    message,
+  String reason when _formatReasons.contains(reason) => reason,
   RemoteFailure(status: 403) || _forbidden => _forbidden,
   RemoteFailure(status: 429) || _rateLimited => _rateLimited,
   BookDownloadChapterUnmatched() || _unmatched => _unmatched,

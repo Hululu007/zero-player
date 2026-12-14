@@ -63,6 +63,7 @@ import 'publication_tstrs_catalogue.dart';
 import 'publication_vorleser_catalogue.dart';
 import 'publication_wikisource_catalogue.dart';
 import 'publication_zulu_catalogue.dart';
+import 'publication_zlibrary_catalogue.dart';
 
 enum PublicationSourceKind {
   catalogue,
@@ -336,6 +337,26 @@ final builtinPublicationSources = [
     website: jiumoHome,
     websiteQueryParameter: 'q',
     license: '原站全文索引 · 在浏览器中搜索',
+  ),
+  PublicationSource(
+    id: zlibraryBySource,
+    name: 'Z-Library · .by',
+    kind: PublicationSourceKind.catalogue,
+    endpoint: zlibraryByHome,
+    website: zlibraryByHome,
+    catalogue: ZlibraryCatalogue.by,
+    preferChineseSearch: true,
+    license: '书目检索 · 下载需要站点账号',
+  ),
+  PublicationSource(
+    id: zlibrarySkSource,
+    name: 'Z-Library · .sk',
+    kind: PublicationSourceKind.catalogue,
+    endpoint: zlibrarySkHome,
+    website: zlibrarySkHome,
+    catalogue: ZlibraryCatalogue.sk,
+    preferChineseSearch: true,
+    license: '书目检索 · 下载需要站点账号',
   ),
   PublicationSource(
     id: enjingSource,

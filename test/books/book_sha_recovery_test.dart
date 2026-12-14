@@ -205,12 +205,19 @@ void main() {
           subscription: catalog ? null : subscription,
         );
         expect(changes.updated, 0);
-        expect(
-          knownUntrustedBookRule(
-            (await fixture.services.books.store.source(null, old.id))!.source,
-          ),
-          isTrue,
+        expect(changes.added, 0);
+        final saved = await fixture.services.books.store.source(
+          null,
+          old.id,
+          includeRetired: true,
         );
+        expect(knownUntrustedBookRule(saved!.source), isTrue);
+        if (catalog) {
+          expect(
+            await fixture.services.books.store.source(null, old.id),
+            isNull,
+          );
+        }
       },
     );
   }

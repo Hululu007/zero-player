@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/app/app_services.dart';
@@ -12,12 +13,15 @@ import 'package:zero_player/core/persistence/app_database.dart';
 import 'package:zero_player/core/platform/foreground_workload.dart';
 import 'package:zero_player/features/books/application/reader_preloader.dart';
 import 'package:zero_player/features/books/data/book_reading_cleanup.dart';
+import 'package:zero_player/features/books/data/book_mixed_content.dart';
 import 'package:zero_player/features/books/data/book_store.dart';
 import 'package:zero_player/features/books/data/reader_fonts.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 import 'package:zero_player/features/books/presentation/book_image_chapter.dart';
 import 'package:zero_player/features/books/presentation/book_reader_page.dart';
 import 'package:zero_player/features/books/presentation/reader_font_picker.dart';
+import 'package:zero_player/features/books/presentation/reader_input.dart'
+    show ReaderPageScroll, ReaderSelectionPage;
 import 'package:zero_player/features/books/presentation/reader_pagination.dart';
 import 'package:zero_player/features/books/presentation/reader_style.dart';
 
@@ -33,6 +37,48 @@ void main() {
   _progressCases();
   _longLayoutCase();
   _returnToCompletedLayoutCase();
+  _selectionRetentionCase();
+}
+
+void _selectionRetentionCase() {
+  testWidgets('a selected page survives paging away and back', (tester) async {
+    final pager = PageController();
+    addTearDown(pager.dispose);
+    String? selected;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SelectionArea(
+            onSelectionChanged: (value) => selected = value?.plainText,
+            child: PageView.builder(
+              controller: pager,
+              itemCount: 6,
+              itemBuilder: (_, index) =>
+                  ReaderSelectionPage(child: Center(child: Text('正文 $index'))),
+            ),
+          ),
+        ),
+      ),
+    );
+    final region = tester.state<SelectableRegionState>(
+      find.byType(SelectableRegion),
+    );
+    final text = tester.getRect(find.text('正文 0'));
+    await tester.tapAt(text.center, kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    region.selectAll(SelectionChangedCause.keyboard);
+    await tester.pumpAndSettle();
+    expect(selected, '正文 0');
+    pager.jumpToPage(4);
+    await tester.pumpAndSettle();
+    pager.jumpToPage(0);
+    await tester.pumpAndSettle();
+    expect(selected, '正文 0');
+    expect(
+      region.contextMenuButtonItems.map((item) => item.type),
+      contains(ContextMenuButtonType.copy),
+    );
+  });
 }
 
 void _cleanupCases() {
@@ -244,6 +290,52 @@ void _fontCases() {
 }
 
 void _comicCases() {
+  testWidgets('comic trackpad scrolls text first and turns at the boundary', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: BookImageChapter(
+            loadImage: (_, _) async => [],
+            images: const [],
+            segments: [BookTextSegment('漫画文字说明\n' * 100)],
+            mode: ReaderTurnMode.vertical,
+            animate: false,
+            onPrevious: null,
+            onNext: () {},
+          ),
+        ),
+      ),
+    );
+    final page = find.byType(ReaderPageScroll);
+    final inner = tester
+        .widget<SingleChildScrollView>(
+          find.descendant(
+            of: page,
+            matching: find.byType(SingleChildScrollView),
+          ),
+        )
+        .controller!;
+    final pager = tester.widget<PageView>(find.byType(PageView)).controller!;
+    final center = tester.getCenter(page);
+    Future<void> swipe() async {
+      final pad = await tester.createGesture(kind: PointerDeviceKind.trackpad);
+      await pad.panZoomStart(center);
+      await pad.panZoomUpdate(center, pan: const Offset(0, -45));
+      await pad.panZoomUpdate(center, pan: const Offset(0, -105));
+      await pad.panZoomEnd();
+      await tester.pumpAndSettle();
+    }
+
+    await swipe();
+    expect(pager.page, 0);
+    expect(inner.offset, greaterThan(0));
+    inner.jumpTo(inner.position.maxScrollExtent);
+    await tester.pump();
+    await swipe();
+    expect(pager.page, 1);
+  });
   for (final mode in [
     ReaderTurnMode.slide,
     ReaderTurnMode.vertical,

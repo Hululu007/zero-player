@@ -17,6 +17,31 @@ import 'package:zero_player/media/cache/segment_store.dart';
 import 'package:zero_player/media/gateway/offline_server.dart';
 
 void main() {
+  _legacyCheckpointTest();
+  for (final total in [188, 1880]) {
+    test('unsolicited 206 with 188 of $total bytes', () async {
+      final fixture = await _SlowDownload.create();
+      addTearDown(fixture.dispose);
+      fixture.rangeTotal = total;
+      final done = fixture.repository.changes
+          .asyncMap((_) => fixture.repository.find(fixture.id))
+          .firstWhere(
+            (t) =>
+                t?.status == DownloadStatus.failed ||
+                t?.status == DownloadStatus.complete,
+          );
+      fixture.scheduler.kick();
+      final task = (await done.timeout(const Duration(seconds: 8)))!;
+      if (total == 188) {
+        expect(task.status, DownloadStatus.complete);
+        expect(task.bytes, 188);
+      } else {
+        expect(task.status, DownloadStatus.failed);
+        expect(task.localPath, isNull);
+        await fixture.expectReleased();
+      }
+    });
+  }
   test(
     'pause and close cancel a continuously responding HLS segment and release its permit',
     () async {
@@ -41,6 +66,46 @@ void main() {
         DownloadStatus.paused,
       );
       await fixture.expectReleased();
+    },
+  );
+}
+
+void _legacyCheckpointTest() {
+  test(
+    'rechecking an older HLS download fetches and validates its segments again',
+    () async {
+      final fixture = await _SlowDownload.create();
+      addTearDown(fixture.dispose);
+      fixture.rangeTotal = 188;
+      Future<DownloadTask> settled(DownloadStatus expected) async {
+        final task = await fixture.repository.changes
+            .asyncMap((_) => fixture.repository.find(fixture.id))
+            .firstWhere((t) => t?.status == expected)
+            .timeout(const Duration(seconds: 8));
+        return task!;
+      }
+
+      final first = settled(DownloadStatus.complete);
+      fixture.scheduler.kick();
+      final original = await first;
+      final checkpoint = File('${original.directory}/checkpoints.json');
+      final old = jsonDecode(await checkpoint.readAsString()) as Map;
+      old.remove('completeRanges');
+      await checkpoint.writeAsString(jsonEncode(old));
+
+      fixture.rangeTotal = 1880;
+      final failure = settled(DownloadStatus.failed);
+      await fixture.scheduler.recheckHls(fixture.id);
+      expect((await failure).localPath, isNull);
+      expect(await fixture.store.pinnedResources(fixture.id), isNotEmpty);
+
+      fixture.rangeTotal = 188;
+      final complete = settled(DownloadStatus.complete);
+      await fixture.scheduler.resume(fixture.id);
+      final repaired = await complete;
+      expect(repaired.bytes, 188);
+      expect(repaired.localPath, isNot(original.localPath));
+      expect(await fixture.store.pinnedResources(fixture.id), hasLength(1));
     },
   );
 }
@@ -71,6 +136,7 @@ final class _SlowDownload {
     validateMp4: (_, _) async {},
   );
   late final String id;
+  int? rangeTotal;
   int chunks = 0;
   int requests = 0;
   bool closing = false;
@@ -110,6 +176,15 @@ final class _SlowDownload {
       } else if (request.uri.path == '/ping') {
         request.response.write('available');
       } else {
+        if (rangeTotal != null) {
+          request.response.statusCode = 206;
+          request.response.headers.set(
+            'content-range',
+            'bytes 0-187/$rangeTotal',
+          );
+          request.response.add(List.filled(188, 71));
+          return;
+        }
         final attempt = ++requests;
         chunks = 0;
         while (!closing) {

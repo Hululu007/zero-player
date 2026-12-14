@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'app_services.dart';
+import 'media_module_dialog.dart';
 import '../features/books/domain/book.dart';
 import '../features/books/presentation/book_page_route.dart';
 import '../features/books/presentation/book_sources_page.dart';
@@ -31,16 +32,18 @@ Future<void> showModuleSources(
             title: const Text('选择渠道类型'),
             children: [
               for (final item in kinds.entries)
-                SimpleDialogOption(
-                  onPressed: () => Navigator.pop(context, item.key),
-                  child: Text(item.value),
-                ),
+                if (services.moduleEnabled(item.key))
+                  SimpleDialogOption(
+                    onPressed: () => Navigator.pop(context, item.key),
+                    child: Text(item.value),
+                  ),
             ],
           ),
         ) ??
         '';
     if (!context.mounted || module.isEmpty) return;
   }
+  if (!services.moduleEnabled(module)) return;
   switch (module) {
     case '/reading':
     case '/audiobooks':
@@ -58,13 +61,15 @@ Future<void> showModuleSources(
         ),
       );
     case '/live':
-      await showDialog<void>(
+      await showMediaModuleDialog<void>(
         context: context,
+        access: services.mediaModuleAccess('/live'),
         builder: (_) => LiveSubscriptionsDialog(services: services),
       );
     case '/radio':
-      await showDialog<void>(
+      await showMediaModuleDialog<void>(
         context: context,
+        access: services.mediaModuleAccess('/radio'),
         builder: (_) => RadioSubscriptionsDialog(repository: services.radio),
       );
     case '/music':

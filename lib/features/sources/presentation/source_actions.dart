@@ -5,28 +5,9 @@ import 'package:flutter/services.dart';
 import '../../../app/app_services.dart';
 import '../../../app/widgets.dart';
 import '../data/source_share_service.dart';
-import '../application/subscription_service.dart';
-import '../data/catalog_parser.dart';
-import 'catalog_import.dart';
 import '../application/source_probe.dart';
 import 'source_probe_dialog.dart';
 import '../domain/video_source.dart';
-
-Future<void> importDefaultCatalog(BuildContext context, AppServices services) =>
-    perform(context, () async {
-      final text = await rootBundle.loadString('assets/tvbox_candidates.json');
-      final origin = Uri.parse('https://bbs.qiqiv.cn/thread-5210-1-1.html');
-      if (!context.mounted) return;
-      await importCatalog(
-        context,
-        services,
-        initial: CatalogPreview(
-          origin,
-          text,
-          const JsonSourceCatalogParser().parse(text, origin),
-        ),
-      );
-    });
 
 Future<void> batchProbeSources(BuildContext context, AppServices services) =>
     perform(context, () async {

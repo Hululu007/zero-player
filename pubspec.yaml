@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 0.8.0+80
+version: 0.9.0+90
 
 environment:
   sdk: ^3.12.1
@@ -93,20 +93,35 @@ flutter:
   uses-material-design: true
   assets:
     - assets/brand/logo.jpg
-    - assets/source_candidates.json
-    - assets/awesome_zhuiju_verified.json
-    - assets/source_precheck.json
-    - assets/source_audit.json
-    - assets/tvbox_candidates.json
+    - assets/channels/
     - assets/live_candidates.json
     - assets/live_precheck.json
     - assets/live_channel_audit.json
-    - assets/catalogs/maccms/
+    - assets/catalogs/maccms/LICENSE
+    - assets/catalogs/maccms/provenance.json
     - assets/catalogs/live/
     - assets/catalogs/radio/
     - assets/catalogs/music/
-    - assets/catalogs/books/
-    - assets/catalogs/books/legado/
+    - assets/catalogs/books/aozora-index.json.gz
+    - assets/catalogs/books/chinese-search-fold.txt
+    - assets/catalogs/books/gutenberg-index.json.gz
+    - assets/catalogs/books/kgbook-entries.json
+    - assets/catalogs/books/kgbook-index.json
+    - assets/catalogs/books/panda-cbeta.json.gz
+    - assets/catalogs/books/panda-cdstm.json
+    - assets/catalogs/books/panda-ctext.json.gz
+    - assets/catalogs/books/panda-daizhige.json.gz
+    - assets/catalogs/books/panda-directory.json
+    - assets/catalogs/books/panda-hanji.json.gz
+    - assets/catalogs/books/panda-hinabook.json
+    - assets/catalogs/books/panda-jb51.json.gz
+    - assets/catalogs/books/panda-kindle-comics.json.gz
+    - assets/catalogs/books/panda-klib-ranking.json
+    - assets/catalogs/books/panda-shiren.json.gz
+    - assets/catalogs/books/panda-smartedu.json.gz
+    - assets/catalogs/books/panda-zglibrary.json.gz
+    - assets/catalogs/books/qidian-sections.json
+    - assets/catalogs/books/reviewed-domain-updates.json
     - assets/catalogs/cloud/resources.json
     - assets/catalogs/cloud/navhub.json
     - assets/fonts/OFL.txt

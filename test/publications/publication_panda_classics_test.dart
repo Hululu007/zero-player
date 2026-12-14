@@ -90,6 +90,12 @@ void main() {
     ]);
   });
 
+  _indexedClassicsTests();
+  _deduplicationAndAudioTests();
+  _collectionIndexTests();
+}
+
+void _indexedClassicsTests() {
   test(
     'Hanji indexes the official credit, version and original reader',
     () async {
@@ -167,7 +173,9 @@ void main() {
     expect(result.books.single.title, '红楼梦');
     expect(result.books.single.author, '(清)曹雪芹');
   });
+}
 
+void _deduplicationAndAudioTests() {
   test('Shidian deduplicates matched books and keeps alternate titles', () {
     final result = parseShidianCatalogue(r'''
       <script>
@@ -217,7 +225,9 @@ void main() {
       'https://www.vorleser.net/fileadmin/_processed_/files_user/5/0/angst.jpg',
     );
   });
+}
 
+void _collectionIndexTests() {
   test('CBETA index returns source credits and an official reader', () async {
     final transport = MediaHttpClient();
     addTearDown(transport.close);
@@ -281,6 +291,11 @@ void main() {
     },
   );
 
+  _poetryCollectionsTests();
+  _scienceMuseumTests();
+}
+
+void _poetryCollectionsTests() {
   test('Daizhige indexes book titles and explicit author credits', () async {
     final transport = MediaHttpClient();
     addTearDown(transport.close);
@@ -359,7 +374,9 @@ void main() {
       );
     },
   );
+}
 
+void _scienceMuseumTests() {
   test('Science museum indexes published ISBNs across collections', () async {
     final transport = MediaHttpClient();
     addTearDown(transport.close);

@@ -1,6 +1,6 @@
 import 'dart:convert';
+import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
@@ -14,9 +14,7 @@ void main() {
   test('Dushu search uses the current rd query parameter', () async {
     final rows =
         jsonDecode(
-              await rootBundle.loadString(
-                'assets/catalogs/books/verified.json',
-              ),
+              await File('assets/catalogs/books/verified.json').readAsString(),
             )
             as List;
     final source = BookSource.fromJson(

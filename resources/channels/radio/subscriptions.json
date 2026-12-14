@@ -1,0 +1,11 @@
+{
+  "schema": "zero-player/radio-subscriptions",
+  "version": 1,
+  "subscriptions": [
+    {
+      "name": "内置广播",
+      "url": "https://raw.githubusercontent.com/popocoding/awesome-m3u/refs/heads/main/radio/cn.m3u",
+      "enabled": false
+    }
+  ]
+}

@@ -13,12 +13,15 @@ class ReaderCurl extends StatefulWidget {
     required this.canTurn,
     required this.onTurn,
     this.onBoundary,
+    this.allowDrag = true,
+    this.trackpadDrag = true,
     required this.pageBuilder,
   });
 
   final Color paper;
   final Widget background;
   final bool animate;
+  final bool allowDrag, trackpadDrag;
   final int page;
   final bool Function(int direction) canTurn;
   final ValueChanged<int> onTurn;
@@ -36,8 +39,12 @@ class ReaderCurlState extends State<ReaderCurl>
   double _delta = 0, _pull = .5;
   bool _settling = false;
 
-  void turn(int direction) {
+  void turn(int direction, {bool immediate = false}) {
     if (_settling || _direction != 0 || !widget.canTurn(direction)) return;
+    if (immediate) {
+      widget.onTurn(direction);
+      return;
+    }
     setState(() {
       _direction = direction;
       _pull = .62;
@@ -111,22 +118,26 @@ class ReaderCurlState extends State<ReaderCurl>
     builder: (context, constraints) => GestureDetector(
       behavior: HitTestBehavior.opaque,
       dragStartBehavior: DragStartBehavior.down,
-      supportedDevices: const {
+      supportedDevices: {
         PointerDeviceKind.touch,
         PointerDeviceKind.stylus,
         PointerDeviceKind.invertedStylus,
-        PointerDeviceKind.trackpad,
+        if (widget.trackpadDrag) PointerDeviceKind.trackpad,
       },
-      onHorizontalDragStart: (event) {
-        if (_settling) return;
-        _delta = 0;
-        _pull = (event.localPosition.dy / constraints.maxHeight).clamp(
-          0.0,
-          1.0,
-        );
-      },
-      onHorizontalDragUpdate: (event) => _drag(event, constraints.biggest),
-      onHorizontalDragEnd: _release,
+      onHorizontalDragStart: !widget.allowDrag
+          ? null
+          : (event) {
+              if (_settling) return;
+              _delta = 0;
+              _pull = (event.localPosition.dy / constraints.maxHeight).clamp(
+                0.0,
+                1.0,
+              );
+            },
+      onHorizontalDragUpdate: !widget.allowDrag
+          ? null
+          : (event) => _drag(event, constraints.biggest),
+      onHorizontalDragEnd: widget.allowDrag ? _release : null,
       onHorizontalDragCancel: () {
         if (_direction != 0 && !_settling) _settle(false);
       },

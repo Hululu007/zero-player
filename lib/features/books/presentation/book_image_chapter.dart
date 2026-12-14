@@ -2,10 +2,13 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 
 import '../../../core/network/cancellation_token.dart';
 import '../data/book_mixed_content.dart';
 import 'reader_style.dart';
+import 'reader_input.dart';
 
 typedef ChapterImageLoader =
     Future<List<int>> Function(Uri address, CancellationToken token);
@@ -20,13 +23,22 @@ class BookImageChapter extends StatefulWidget {
     required this.onNext,
     this.onPrevious,
     this.initialFraction = 0,
+    this.initialPart,
     this.onProgress,
+    this.onPartChanged,
+    this.nextLabel = '下一章',
+    this.onContents,
     this.mode = ReaderTurnMode.scroll,
     this.animate = true,
     this.textStyle,
     this.textAlign = TextAlign.start,
     this.margin = 22,
     this.onMenu,
+    this.selecting = false,
+    this.onSelectionChanged,
+    this.onTurn,
+    this.onEndSelection,
+    this.onWheelTurn,
   });
 
   final ChapterImageLoader loadImage;
@@ -34,7 +46,11 @@ class BookImageChapter extends StatefulWidget {
   final List<BookChapterSegment>? segments;
   final VoidCallback? onNext;
   final VoidCallback? onPrevious;
+  final String nextLabel;
+  final VoidCallback? onContents;
   final double initialFraction;
+  final int? initialPart;
+  final ValueChanged<int>? onPartChanged;
   final ValueChanged<double>? onProgress;
   final ReaderTurnMode mode;
   final bool animate;
@@ -42,13 +58,26 @@ class BookImageChapter extends StatefulWidget {
   final TextAlign textAlign;
   final double margin;
   final VoidCallback? onMenu;
+  final bool selecting;
+  final ValueChanged<String>? onSelectionChanged;
+  final ValueChanged<int>? onTurn, onWheelTurn;
+  final VoidCallback? onEndSelection;
 
   @override
   BookImageChapterState createState() => BookImageChapterState();
 }
 
 class BookImageChapterState extends State<BookImageChapter> {
-  final ScrollController _scroll = ScrollController();
+  late ScrollController _scroll = _newScroll();
+  final _forwardSliver = GlobalKey();
+  final _backwardSliver = GlobalKey();
+  late int _scrollAnchor = widget.initialPart == null ? 0 : _initialPage;
+  bool _reportScheduled = false;
+  final _paperKey = GlobalKey();
+  final _selection = GlobalKey<SelectionAreaState>();
+  final _textScroll = <int, GlobalKey<ReaderPageScrollState>>{};
+  String _selectedText = '';
+  int _actionRevision = 0;
   late PageController _pager = PageController(initialPage: _initialPage);
   late int _page = _initialPage;
   late List<BookChapterSegment> _parts = _makeParts();
@@ -64,44 +93,138 @@ class BookImageChapterState extends State<BookImageChapter> {
       widget.segments ??
       [for (final image in widget.images) BookImageSegment(image)];
   int get _initialPage =>
-      (widget.initialFraction.clamp(0, 1) * _parts.length).round();
+      (widget.initialPart ??
+              (widget.initialFraction.clamp(0, 1) * _parts.length).round())
+          .clamp(0, _parts.length);
   bool get _scrolling => widget.mode == ReaderTurnMode.scroll;
   bool get _animate =>
       widget.animate && !MediaQuery.disableAnimationsOf(context);
   bool _restoring = true;
   bool _userMoved = false;
   bool _restoreScheduled = false;
+  int _restoreCorrections = 0;
 
   @override
   void initState() {
     super.initState();
-    _scroll.addListener(_reportProgress);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _restore());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _restore();
+      if (!_scrolling) widget.onPartChanged?.call(_page);
+    });
   }
+
+  ScrollController _newScroll() =>
+      ScrollController(keepScrollOffset: false)..addListener(_reportProgress);
 
   void _restore() {
     _restoreScheduled = false;
     if (!mounted || !_scrolling || !_scroll.hasClients) return;
     if (_userMoved) return;
+    if (widget.initialPart != null) {
+      _restoring = false;
+      _reportProgress();
+      return;
+    }
     final max = _scroll.position.maxScrollExtent;
-    if (max > 0 && widget.initialFraction > 0) {
-      _restoring = true;
-      _scroll.jumpTo(max * widget.initialFraction.clamp(0.0, 1.0));
+    if (max > 0 && widget.initialFraction > 0 && _restoreCorrections < 6) {
+      final target = max * widget.initialFraction.clamp(0.0, 1.0);
+      if ((_scroll.offset - target).abs() > 1) {
+        _restoreCorrections++;
+        _restoring = true;
+        _scroll.jumpTo(target);
+      }
     }
     _restoring = false;
+    _reportProgress();
   }
 
   void _scheduleRestore() {
-    if (_userMoved || _restoreScheduled || widget.initialFraction <= 0) return;
+    if (_userMoved ||
+        _restoreScheduled ||
+        widget.initialPart != null ||
+        widget.initialFraction <= 0 ||
+        _restoreCorrections >= 6) {
+      return;
+    }
     _restoreScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) => _restore());
   }
 
   void _reportProgress() {
     if (_restoring || !_scroll.hasClients) return;
-    _userMoved = true;
-    final max = _scroll.position.maxScrollExtent;
-    widget.onProgress?.call(max <= 0 ? 0 : (_scroll.offset / max).clamp(0, 1));
+    if (_reportScheduled) return;
+    _reportScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _reportScheduled = false;
+      if (!mounted || !_scrolling || _restoring || !_scroll.hasClients) return;
+      final position = _scroll.position;
+      final part = _visiblePart();
+      if (part != null) widget.onPartChanged?.call(part);
+      final extent = position.maxScrollExtent - position.minScrollExtent;
+      widget.onProgress?.call(
+        extent <= 0
+            ? 0
+            : ((position.pixels - position.minScrollExtent) / extent).clamp(
+                0,
+                1,
+              ),
+      );
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  int? _visiblePart() {
+    final viewport = context.findRenderObject();
+    if (viewport is! RenderBox || !viewport.hasSize) return null;
+    final line = viewport.localToGlobal(const Offset(0, 4)).dy;
+    int? nearest;
+    var nearestDistance = double.infinity;
+    for (final (key, backwards) in [
+      (_backwardSliver, true),
+      (_forwardSliver, false),
+    ]) {
+      final sliver = key.currentContext?.findRenderObject();
+      if (sliver is! RenderSliverMultiBoxAdaptor) continue;
+      for (
+        var child = sliver.firstChild;
+        child != null;
+        child = sliver.childAfter(child)
+      ) {
+        final top = child.localToGlobal(Offset.zero).dy;
+        final bottom = top + child.size.height;
+        final distance = line < top
+            ? top - line
+            : (line - bottom).clamp(0.0, double.infinity);
+        if (distance >= nearestDistance) continue;
+        nearestDistance = distance;
+        final index = sliver.indexOf(child);
+        nearest = backwards ? _scrollAnchor - index - 1 : _scrollAnchor + index;
+      }
+    }
+    return nearest;
+  }
+
+  void jumpToPart(int part) {
+    final index = part.clamp(0, _parts.length);
+    clearSelection();
+    if (!_scrolling) {
+      if (_pager.hasClients) _pager.jumpToPage(index);
+      return;
+    }
+    final old = _scroll;
+    setState(() {
+      _scroll = _newScroll();
+      _scrollAnchor = index;
+      _userMoved = true;
+      _restoring = false;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      old.dispose();
+      if (!mounted || !_scrolling) return;
+      widget.onPartChanged?.call(index);
+      _reportProgress();
+    });
   }
 
   @override
@@ -111,6 +234,7 @@ class BookImageChapterState extends State<BookImageChapter> {
         oldWidget.segments != widget.segments) {
       _parts = _makeParts();
       _imageNumbers = _numberImages();
+      _textScroll.clear();
     }
     if (oldWidget.mode == widget.mode) return;
     if (!_scrolling) {
@@ -119,8 +243,12 @@ class BookImageChapterState extends State<BookImageChapter> {
       _pager = PageController(initialPage: _page);
       WidgetsBinding.instance.addPostFrameCallback((_) => previous.dispose());
     } else {
+      final old = _scroll;
+      _scroll = _newScroll();
+      _scrollAnchor = _initialPage;
       _userMoved = false;
       _restoring = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
       WidgetsBinding.instance.addPostFrameCallback((_) => _restore());
     }
   }
@@ -133,13 +261,13 @@ class BookImageChapterState extends State<BookImageChapter> {
     }
   }
 
-  void turn(int direction) {
+  void turn(int direction, {bool immediate = false}) {
     if (!_scrolling) {
       final target = _page + direction;
       if (target < 0 || target > _parts.length) {
         _boundary(direction);
       } else if (_pager.hasClients) {
-        if (_animate) {
+        if (_animate && !immediate) {
           _pager.animateToPage(
             target,
             duration: const Duration(milliseconds: 225),
@@ -152,6 +280,7 @@ class BookImageChapterState extends State<BookImageChapter> {
       return;
     }
     if (!_scroll.hasClients || direction == 0) return;
+    _userMoved = true;
     final position = _scroll.position;
     final target =
         (position.pixels + direction * position.viewportDimension * .85)
@@ -161,7 +290,7 @@ class BookImageChapterState extends State<BookImageChapter> {
       _boundary(direction);
       return;
     }
-    if (_animate) {
+    if (_animate && !immediate) {
       _scroll.animateTo(
         target,
         duration: const Duration(milliseconds: 180),
@@ -169,6 +298,18 @@ class BookImageChapterState extends State<BookImageChapter> {
       );
     } else {
       _scroll.jumpTo(target);
+    }
+  }
+
+  void clearSelection() =>
+      _selection.currentState?.selectableRegion.clearSelection();
+
+  void jump(bool end) {
+    clearSelection();
+    if (_scrolling && _scroll.hasClients) {
+      jumpToPart(end ? _parts.length : 0);
+    } else if (_pager.hasClients) {
+      _pager.jumpToPage(end ? _parts.length : 0);
     }
   }
 
@@ -191,25 +332,62 @@ class BookImageChapterState extends State<BookImageChapter> {
       return Padding(
         padding: const EdgeInsets.all(24),
         child: Center(
-          child: FilledButton.icon(
-            onPressed: widget.onNext,
-            icon: const Icon(Icons.navigate_next),
-            label: Text(widget.onNext == null ? '本章已结束' : '下一章'),
-          ),
+          child: widget.onNext == null
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('本章已读完'),
+                    if (widget.onContents != null)
+                      TextButton(
+                        onPressed: widget.onContents,
+                        child: const Text('章节目录'),
+                      ),
+                  ],
+                )
+              : FilledButton.icon(
+                  onPressed: () {
+                    _actionRevision++;
+                    widget.onNext!();
+                  },
+                  icon: const Icon(Icons.navigate_next),
+                  label: Text(widget.nextLabel),
+                ),
         ),
       );
     }
     final part = parts[index];
     if (part is BookTextSegment) {
       final text = Padding(
-        padding: EdgeInsets.symmetric(horizontal: widget.margin, vertical: 14),
-        child: SelectableText(
-          part.text,
-          style: widget.textStyle ?? Theme.of(context).textTheme.bodyLarge,
-          textAlign: widget.textAlign,
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        child: LayoutBuilder(
+          builder: (context, constraints) => Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: readerBodyInset(constraints.maxWidth, widget.margin),
+            ),
+            child: MouseRegion(
+              cursor: SystemMouseCursors.text,
+              child: Text(
+                part.text,
+                style:
+                    widget.textStyle ?? Theme.of(context).textTheme.bodyLarge,
+                textAlign: widget.textAlign,
+              ),
+            ),
+          ),
         ),
       );
-      return _scrolling ? text : SingleChildScrollView(child: text);
+      return ReaderSelectionPage(
+        child: _scrolling
+            ? text
+            : ReaderPageScroll(
+                key: _textScroll.putIfAbsent(index, GlobalKey.new),
+                handoffTrackpad: false,
+                onTurn: !widget.selecting && !widget.mode.horizontal
+                    ? turn
+                    : null,
+                child: text,
+              ),
+      );
     }
     final address = (part as BookImageSegment).address;
     return _ChapterImage(
@@ -219,6 +397,7 @@ class BookImageChapterState extends State<BookImageChapter> {
       index: _imageNumbers[index],
       paged: !_scrolling,
       onZoom: _zoom,
+      onRetry: () => _actionRevision++,
     );
   }
 
@@ -262,52 +441,118 @@ class BookImageChapterState extends State<BookImageChapter> {
   }
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) => GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapUp: (details) {
-        final horizontal = !_scrolling && widget.mode.horizontal;
-        final fraction = horizontal
-            ? details.localPosition.dx / constraints.maxWidth
-            : details.localPosition.dy / constraints.maxHeight;
-        if (fraction < .28) {
-          turn(-1);
-        } else if (fraction > .72) {
-          turn(1);
-        } else {
-          widget.onMenu?.call();
-        }
+  Widget build(BuildContext context) {
+    final hasText = _parts.any((part) => part is BookTextSegment);
+    final viewport = _viewport(context);
+    return ReaderTapZones(
+      horizontal: !_scrolling && widget.mode.horizontal,
+      selecting: widget.selecting,
+      selectionActive: () => _selectedText.isNotEmpty,
+      tapRevision: () => _actionRevision,
+      mouseBodyInset: (width) {
+        final overText = _scrolling
+            ? hasText
+            : _parts.elementAtOrNull(_page) is BookTextSegment;
+        return overText ? readerBodyInset(width, widget.margin) : null;
       },
-      child: _viewport(context),
-    ),
-  );
+      onEndSelection: widget.onEndSelection,
+      onTurn: widget.onTurn ?? turn,
+      onWheelTurn:
+          widget.onWheelTurn ?? (direction) => turn(direction, immediate: true),
+      onMenu: widget.onMenu ?? () {},
+      turnOnWheel: (direction) =>
+          !_scrolling || readerAtScrollBoundary(_scroll, direction),
+      prioritizeWheel: !_scrolling && !hasText,
+      handleTrackpad: !_scrolling && hasText,
+      trackpadCanTurn: (direction) =>
+          widget.mode.horizontal ||
+          (_textScroll[_page]?.currentState?.atBoundary(direction) ?? true),
+      child: !hasText
+          ? viewport
+          : readerSelectionSurface(
+              context,
+              _paperKey,
+              viewport,
+              selecting: widget.selecting,
+              wrap: (child) => SelectionArea(
+                key: _selection,
+                onSelectionChanged: (selection) {
+                  _selectedText = selection?.plainText ?? '';
+                  widget.onSelectionChanged?.call(_selectedText);
+                },
+                child: child,
+              ),
+            ),
+    );
+  }
 
   Widget _viewport(BuildContext context) {
     if (!_scrolling) {
+      final behavior = ScrollConfiguration.of(context);
       return PageView.builder(
         key: ValueKey(_pager),
         controller: _pager,
+        scrollBehavior: _parts.any((part) => part is BookTextSegment)
+            ? behavior.copyWith(
+                dragDevices: {...behavior.dragDevices}
+                  ..remove(PointerDeviceKind.trackpad),
+              )
+            : null,
+        physics: widget.selecting ? const NeverScrollableScrollPhysics() : null,
         scrollDirection: widget.mode.horizontal
             ? Axis.horizontal
             : Axis.vertical,
         itemCount: _parts.length + 1,
         onPageChanged: (index) {
           _page = index;
+          widget.onPartChanged?.call(index);
           widget.onProgress?.call(_parts.isEmpty ? 0 : index / _parts.length);
         },
         itemBuilder: _part,
       );
     }
+    final keepAlive = _parts.any((part) => part is BookTextSegment);
     return NotificationListener<ScrollMetricsNotification>(
       onNotification: (_) {
         _scheduleRestore();
+        _reportProgress();
         return false;
       },
-      child: ListView.builder(
-        controller: _scroll,
-        addAutomaticKeepAlives: false,
-        itemCount: _parts.length + 1,
-        itemBuilder: _part,
+      child: NotificationListener<UserScrollNotification>(
+        onNotification: (event) {
+          if (event.depth == 0 &&
+              !_restoring &&
+              event.direction != ScrollDirection.idle) {
+            _userMoved = true;
+          }
+          return false;
+        },
+        child: CustomScrollView(
+          key: ValueKey(_scroll),
+          controller: _scroll,
+          center: _scrollAnchor > 0 ? _forwardSliver : null,
+          scrollCacheExtent:
+              widget.initialPart == null && widget.initialFraction > 0
+              ? const ScrollCacheExtent.viewport(1.5)
+              : null,
+          slivers: [
+            if (_scrollAnchor > 0)
+              SliverList.builder(
+                key: _backwardSliver,
+                addAutomaticKeepAlives: keepAlive,
+                itemCount: _scrollAnchor,
+                itemBuilder: (context, index) =>
+                    _part(context, _scrollAnchor - index - 1),
+              ),
+            SliverList.builder(
+              key: _forwardSliver,
+              addAutomaticKeepAlives: keepAlive,
+              itemCount: _parts.length - _scrollAnchor + 1,
+              itemBuilder: (context, index) =>
+                  _part(context, _scrollAnchor + index),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -321,6 +566,7 @@ class _ChapterImage extends StatefulWidget {
     required this.index,
     required this.paged,
     required this.onZoom,
+    required this.onRetry,
   });
 
   final ChapterImageLoader loadImage;
@@ -328,6 +574,7 @@ class _ChapterImage extends StatefulWidget {
   final int index;
   final bool paged;
   final ValueChanged<Uint8List> onZoom;
+  final VoidCallback onRetry;
 
   @override
   State<_ChapterImage> createState() => _ChapterImageState();
@@ -375,7 +622,10 @@ class _ChapterImageState extends State<_ChapterImage> {
             return Padding(
               padding: const EdgeInsets.all(20),
               child: TextButton.icon(
-                onPressed: () => setState(() => _image = _load()),
+                onPressed: () {
+                  widget.onRetry();
+                  setState(() => _image = _load());
+                },
                 icon: const Icon(Icons.refresh),
                 label: Text('第 ${widget.index} 张图片加载失败，重试'),
               ),

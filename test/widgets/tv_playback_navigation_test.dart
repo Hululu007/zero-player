@@ -43,7 +43,8 @@ void main() {
 
   _visibleAndHiddenTests();
   _confirmAndLockTests();
-  _controlAndTimelineTests();
+  _controlTests();
+  _timelineTests();
   _volumeTests();
   _desktopTests();
   _phoneAndDialogTests();
@@ -190,10 +191,11 @@ void _confirmAndLockTests() {
   });
 }
 
-void _controlAndTimelineTests() {
+void _controlTests() {
   testWidgets('TV focus can reach settings and keeps controls visible', (
     tester,
   ) async {
+    var back = 0;
     var options = 0;
     await tester.pumpWidget(
       MaterialApp(
@@ -203,7 +205,7 @@ void _controlAndTimelineTests() {
             video: const ColoredBox(color: Colors.black),
             transport: TextButton(onPressed: () {}, child: const Text('播放控制')),
             title: 'movie',
-            onBack: () {},
+            onBack: () => back++,
             onOptions: () => options++,
             locked: false,
             onLock: (_) {},
@@ -217,15 +219,27 @@ void _controlAndTimelineTests() {
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pump();
+    expect(back, 1);
+    expect(options, 0);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
     await tester.pump(const Duration(seconds: 4));
     expect(find.byTooltip('选集与播放设置').hitTestable(), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
     await tester.pump();
     expect(options, 1);
     expect(engine.snapshot.playing, isTrue);
+    expect(engine.snapshot.volume, 60);
+    expect(engine.seeks, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+}
 
+void _timelineTests() {
   testWidgets('TV can adjust and leave the timeline with direction keys', (
     tester,
   ) async {

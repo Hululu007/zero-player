@@ -18,6 +18,9 @@ const publicationSchema = [
     removed INTEGER NOT NULL DEFAULT 0, added INTEGER NOT NULL)''',
   '''CREATE INDEX IF NOT EXISTS publication_shelf_digest
     ON publication_shelf(digest,removed)''',
+  '''CREATE TABLE IF NOT EXISTS publication_work_archives(
+    holding TEXT PRIMARY KEY REFERENCES publication_shelf(id),
+    owner TEXT UNIQUE NOT NULL, record TEXT NOT NULL)''',
   '''CREATE TABLE IF NOT EXISTS publication_imports(
     owner TEXT PRIMARY KEY, digest TEXT NOT NULL, format TEXT NOT NULL,
     staged_name TEXT NOT NULL)''',
@@ -32,7 +35,8 @@ const publicationSchema = [
   '''CREATE TABLE IF NOT EXISTS publication_notes(
     id TEXT PRIMARY KEY, digest TEXT NOT NULL REFERENCES publication_files(digest),
     section INTEGER NOT NULL, fraction REAL NOT NULL, excerpt TEXT NOT NULL,
-    text TEXT NOT NULL, created INTEGER NOT NULL)''',
+    text TEXT NOT NULL, created INTEGER NOT NULL,
+    source_offset INTEGER, pdf_anchor TEXT)''',
   '''CREATE INDEX IF NOT EXISTS publication_notes_digest
     ON publication_notes(digest,created)''',
   '''CREATE TABLE IF NOT EXISTS publication_tasks(
@@ -41,7 +45,8 @@ const publicationSchema = [
     selected INTEGER NOT NULL DEFAULT 0, received INTEGER NOT NULL DEFAULT 0,
     total INTEGER, failures TEXT NOT NULL DEFAULT '[]', problem TEXT,
     retry_at INTEGER, result TEXT, created INTEGER NOT NULL,
-    archive_kept INTEGER NOT NULL DEFAULT 0, space_shortfall TEXT)''',
+    archive_kept INTEGER NOT NULL DEFAULT 0, space_shortfall TEXT,
+    archive_evidence TEXT)''',
   '''CREATE TABLE IF NOT EXISTS publication_space(
     owner TEXT PRIMARY KEY, allocated INTEGER NOT NULL, used INTEGER NOT NULL)''',
   publicationLeasesSchema,

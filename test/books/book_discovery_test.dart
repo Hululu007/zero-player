@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/app/app_services.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
+import 'package:zero_player/core/channel_profile.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
 import 'package:zero_player/features/books/data/aoaostar_book_catalog.dart';
 import 'package:zero_player/features/books/data/book_builtin_domain_updates.dart';
@@ -29,6 +30,9 @@ void main() {
       final services = await _services();
       final repo = services.books;
       await repo.ensureCatalog();
+      await repo.importSources([
+        parseBookSourceRecord(_legado('https://manual.test/')),
+      ]);
       final entries = await repo.sources(BookKind.text);
       final extra = entries.firstWhere((e) => !e.source.builtin).source;
       final builtin = entries.firstWhere((e) => e.source.builtin).source;
@@ -115,31 +119,46 @@ void _defaultImport() {
         repository.ensureCatalog(),
         repository.ensureCatalog(),
       ]);
-      final sources = await repository.sources(BookKind.text);
+      final kind = fullChannels ? BookKind.text : BookKind.audio;
+      final sources = await repository.sources(kind);
       final imported = sources.where((entry) => entry.fromCatalog).toList();
       final installed = (await repository.store.sources(const []))
-          .where(
-            (entry) => entry.fromCatalog && entry.source.kind == BookKind.text,
-          )
+          .where((entry) => entry.fromCatalog && entry.source.kind == kind)
           .toList();
-      expect(installed, hasLength(1801));
-      expect(installed.where(supersededBundledBookSource), hasLength(4));
-      expect(imported, hasLength(installed.length - 4));
+      final snapshot = await (await AoaoStarBookCatalog.load()).read();
+      final builtins = {
+        for (final entry in sources)
+          if (entry.source.builtin) entry.source.id,
+      };
+      final expected = {
+        for (final source in snapshot.sources)
+          if (source.kind == kind &&
+              !builtins.contains(source.id) &&
+              repository.sourceAllowed(source))
+            source.id,
+      };
+      expect(installed.map((entry) => entry.source.id).toSet(), expected);
+      expect(installed, hasLength(expected.length));
+      expect(
+        installed.where(supersededBundledBookSource),
+        hasLength(fullChannels ? 4 : 0),
+      );
+      expect(imported, hasLength(installed.length - (fullChannels ? 4 : 0)));
       expect(imported.every((entry) => !entry.enabled), isTrue);
       final first = imported[0].source, second = imported[1].source;
       final selected = {first.id, second.id};
-      await repository.setSourcesEnabled(BookKind.text, selected, true);
+      await repository.setSourcesEnabled(kind, selected, true);
       expect(
         (await repository.sources(
-          BookKind.text,
+          kind,
           enabledOnly: true,
         )).where((entry) => selected.contains(entry.source.id)),
         hasLength(2),
       );
-      await repository.setSourcesEnabled(BookKind.text, selected, false);
+      await repository.setSourcesEnabled(kind, selected, false);
       expect(
         (await repository.sources(
-          BookKind.text,
+          kind,
           enabledOnly: true,
         )).where((entry) => selected.contains(entry.source.id)),
         isEmpty,
@@ -149,21 +168,21 @@ void _defaultImport() {
       await repository.ensureCatalog();
       expect(
         (await repository.sources(
-          BookKind.text,
+          kind,
         )).any((entry) => selected.contains(entry.source.id)),
         isFalse,
       );
       expect((await repository.importSources([first, second])).skipped, 1);
       expect(
         (await repository.sources(
-          BookKind.text,
+          kind,
         )).any((entry) => entry.source.id == second.id),
         isTrue,
       );
       await repository.unblockSource(first.id);
       expect(
         (await repository.sources(
-          BookKind.text,
+          kind,
         )).singleWhere((entry) => entry.source.id == first.id).enabled,
         isFalse,
       );
@@ -225,23 +244,20 @@ void _shelf() {
 }
 
 void _bundledPacks() {
-  test('the seven offline book packs account for every published row', () async {
+  test('offline packs contain only channels for the selected profile', () async {
     final services = await _services();
     final repository = services.books;
     final catalog = await AoaoStarBookCatalog.load();
-    expect(catalog.packs.map((pack) => pack.count), [
-      3907,
-      22,
-      128,
-      86,
-      939,
-      1554,
-      2117,
-    ]);
+    expect(catalog.packs, isNotEmpty);
+    if (fullChannels) expect(catalog.packs, hasLength(7));
+    expect(catalog.packs.every((pack) => pack.count > 0), isTrue);
     final result = await repository.importCatalog(catalog, CancellationToken());
     final parsed = result.parsed;
-    expect(parsed.sources.length + parsed.duplicates + parsed.rejected, 8753);
-    expect(result.changes.added, 1839);
+    expect(parsed.sources, hasLength(catalog.count));
+    expect(parsed.duplicates + parsed.rejected, 0);
+    final changes = result.changes;
+    expect(changes.updated, 0);
+    expect(changes.added + changes.duplicates + changes.skipped, catalog.count);
     final entries = [
       ...await repository.sources(BookKind.text),
       ...await repository.sources(BookKind.audio),
@@ -251,8 +267,11 @@ void _bundledPacks() {
       const [],
     )).where((entry) => entry.fromCatalog);
     expect(installed, hasLength(result.changes.added));
-    expect(installed.where(supersededBundledBookSource), hasLength(4));
-    expect(entries.length, result.changes.added - 4);
+    expect(
+      installed.where(supersededBundledBookSource),
+      hasLength(fullChannels ? 4 : 0),
+    );
+    expect(entries.length, result.changes.added - (fullChannels ? 4 : 0));
     expect(
       entries.where((entry) => entry.source.kind == BookKind.comic),
       isEmpty,
@@ -261,12 +280,21 @@ void _bundledPacks() {
       entries.every((entry) => !entry.enabled && !entry.source.builtin),
       isTrue,
     );
-    final edition = await catalog.read(packId: '71e56d4f');
-    expect(edition.sources.length + edition.duplicates + edition.rejected, 22);
+    final packId = fullChannels ? '71e56d4f' : catalog.packs.first.id;
+    final edition = await catalog.read(packId: packId);
+    expect(
+      edition.sources,
+      hasLength(catalog.packs.singleWhere((p) => p.id == packId).count),
+    );
+    if (fullChannels) {
+      expect(edition.sources.any((s) => s.name == '起点中文'), isTrue);
+    } else {
+      expect(parsed.sources.every((s) => s.kind == BookKind.audio), isTrue);
+    }
     final repeated = await repository.importCatalog(
       catalog,
       CancellationToken(),
-      packId: '71e56d4f',
+      packId: packId,
     );
     expect(repeated.changes.added + repeated.changes.updated, 0);
     final cancelled = CancellationToken()..cancel();

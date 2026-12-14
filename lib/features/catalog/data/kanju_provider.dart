@@ -103,6 +103,7 @@ final class KanjuProvider implements VodProvider {
           displayText('${ep['title'] ?? ep['number'] ?? '正片'}'),
           transport.url('/v1/playback/resolve/${Uri.encodeComponent(token)}'),
           requiresResolution: true,
+          sourceKey: (ep['id'] ?? ep['number'])?.toString(),
         ),
       );
     }
@@ -149,6 +150,7 @@ final class KanjuProvider implements VodProvider {
                     },
                   ),
                   requiresResolution: true,
+                  sourceKey: episode.sourceKey,
                 ),
             ],
           ),

@@ -42,13 +42,12 @@ final class _LiveScheduleDialogState extends State<LiveScheduleDialog> {
       if (!mounted) return;
       setState(() => items = cached);
       if (refresh || cached.isEmpty) {
-        await widget.repository.refreshSchedule(
+        final result = await widget.repository.refreshSchedule(
           widget.channel,
           cancellation: cancellation,
         );
+        if (mounted) setState(() => items = result);
       }
-      final result = await widget.repository.schedule(widget.channel);
-      if (mounted) setState(() => items = result);
     } catch (_) {
       if (mounted) setState(() => error = '节目表更新失败，保留本地节目；可稍后重试。');
     } finally {

@@ -11,6 +11,7 @@ import '../domain/radio_category.dart';
 import 'radio_snapshot.dart';
 import 'radio_snapshot_store.dart';
 import 'radio_subscription_store.dart';
+import 'radio_subscription_file.dart';
 import '../../supervision/application/content_policy.dart';
 import '../../live/application/channel_preflight.dart';
 
@@ -24,7 +25,7 @@ final class RadioCatalog {
     this.needsRefresh = false,
   });
   final List<LiveChannel> stations;
-  final DateTime updatedAt;
+  final DateTime? updatedAt;
   final String? notice;
   final bool needsRefresh;
 }
@@ -38,6 +39,7 @@ final class RadioRepository {
     this.policy,
     this.authorize,
     this.preflight,
+    this.moduleAccess,
   }) : source = source ?? Uri.parse(builtinRadioUrl),
        snapshots = RadioSnapshotStore(db, directory: snapshotDirectory);
   final AppDatabase db;
@@ -45,6 +47,7 @@ final class RadioRepository {
   final ContentPolicy? policy;
   final void Function()? authorize;
   final ChannelPreflight? preflight;
+  final CancellationToken Function()? moduleAccess;
   final Uri source;
   final RadioSnapshotStore snapshots;
   late final _configuration = RadioSubscriptionStore(db, source);
@@ -57,26 +60,32 @@ final class RadioRepository {
 
   Future<RadioCatalog> load({
     bool refresh = false,
+    bool refreshDue = false,
     CancellationToken? cancellation,
     bool includeBlocked = false,
-  }) => _track(() async {
+  }) => _track(cancellation, (token) async {
     final enabled = (await subscriptions()).where((s) => s.enabled).toList();
     final catalogs = <RadioCatalog>[];
     final notices = <String>[];
     for (final subscription in enabled) {
-      _check(cancellation);
+      _check(token);
       try {
-        final result = await _loadOne(subscription, refresh, cancellation);
+        final result = await _loadOne(
+          subscription,
+          refresh,
+          token,
+          refreshDue: refreshDue,
+        );
         catalogs.add(result);
         if (result.notice != null) {
           notices.add('${subscription.name}：${result.notice}');
         }
       } catch (_) {
-        _check(cancellation);
+        _check(token);
         notices.add('${subscription.name} 更新失败，暂无本地成功快照');
       }
     }
-    _check(cancellation);
+    _check(token);
     if (enabled.isNotEmpty && catalogs.isEmpty) {
       throw const FormatException('广播订阅暂不可用，且没有成功快照');
     }
@@ -88,10 +97,11 @@ final class RadioRepository {
               (policy?.channelAllowed(c, radio: true) ?? true),
         )
         .toList();
-    final dates = catalogs.map((c) => c.updatedAt).toList()..sort();
+    final dates =
+        catalogs.map((c) => c.updatedAt).whereType<DateTime>().toList()..sort();
     return RadioCatalog(
       await withFavorites(stations),
-      dates.firstOrNull ?? DateTime.now(),
+      dates.firstOrNull,
       notice: notices.isEmpty ? null : notices.join('；'),
       needsRefresh: catalogs.any((c) => c.needsRefresh),
     );
@@ -100,11 +110,24 @@ final class RadioRepository {
   Future<RadioCatalog> _loadOne(
     RadioSubscription subscription,
     bool refresh,
-    CancellationToken? caller,
-  ) async {
+    CancellationToken? caller, {
+    bool refreshDue = false,
+  }) async {
     final cached = await snapshots.read(subscription);
     _check(caller);
-    if (!refresh && cached != null) return _catalog(subscription, cached);
+    if (!refresh) {
+      if (cached == null && !refreshDue) {
+        return const RadioCatalog(
+          [],
+          null,
+          notice: '暂无本地列表，请手动刷新。',
+          needsRefresh: true,
+        );
+      }
+      if (cached != null && (!refreshDue || !_expired(cached))) {
+        return _catalog(subscription, cached);
+      }
+    }
     final token = CancellationToken();
     final unlink = _lifetime.listen(token.cancel);
     final unlinkCaller = caller?.listen(token.cancel);
@@ -156,21 +179,40 @@ final class RadioRepository {
     snapshot.stations(subscription),
     snapshot.updatedAt,
     notice: notice,
-    needsRefresh:
-        DateTime.now().difference(snapshot.updatedAt) >
-        const Duration(hours: 24),
+    needsRefresh: _expired(snapshot),
   );
+
+  bool _expired(RadioSnapshot snapshot) =>
+      DateTime.now().difference(snapshot.updatedAt) > const Duration(hours: 24);
+
+  Future<int> importSubscriptions(
+    String input, {
+    CancellationToken? cancellation,
+  }) => _track(cancellation, (token) async {
+    final entries = parseRadioSubscriptions(input);
+    var added = 0;
+    await _configuration.update((items) {
+      _check(token);
+      authorize?.call();
+      final existing = items.map((s) => s.id).toSet();
+      final extra = entries.where((s) => !existing.contains(s.id)).toList();
+      added = extra.length;
+      return [...items, ...extra];
+    });
+    return added;
+  });
 
   Future<void> saveSubscription(
     String name,
     Uri url, {
     CancellationToken? cancellation,
-  }) => _track(() async {
+  }) => _track(cancellation, (token) async {
     final normalized = url.removeFragment();
     final subscription = RadioSubscription(name: name.trim(), url: normalized);
-    await _loadOne(subscription, true, cancellation);
-    _check(cancellation);
+    await _loadOne(subscription, true, token);
+    _check(token);
     await _configuration.update((items) {
+      token.check();
       authorize?.call();
       final previous = items.where((s) => s.id == subscription.id).firstOrNull;
       return [
@@ -205,7 +247,7 @@ final class RadioRepository {
   Future<RadioCatalog> refreshSubscription(
     RadioSubscription subscription, {
     CancellationToken? cancellation,
-  }) => _track(() => _loadOne(subscription, true, cancellation));
+  }) => _track(cancellation, (token) => _loadOne(subscription, true, token));
 
   Future<List<LiveChannel>> withFavorites(List<LiveChannel> stations) async {
     await preflight?.prepare(stations.expand((c) => c.entries).toList());
@@ -254,12 +296,15 @@ final class RadioRepository {
     token?.check();
   }
 
-  Future<T> _track<T>(Future<T> Function() action) async {
+  Future<T> _track<T>(
+    CancellationToken? caller,
+    Future<T> Function(CancellationToken) action,
+  ) async {
     _lifetime.check();
     final done = Completer<void>();
     _pending.add(done.future);
     try {
-      return await action();
+      return await withLinkedCancellation(moduleAccess?.call(), caller, action);
     } finally {
       done.complete();
       _pending.remove(done.future);

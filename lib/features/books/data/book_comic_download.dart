@@ -91,13 +91,14 @@ extension _ComicDownload on BooksRepository {
       }
       final content = <Uri, List<int>>{};
       var used = 0;
-      for (var index = 0; index < images.length; index += 2) {
+      final batchSize = parallelism[BookPool.images];
+      for (var index = 0; index < images.length; index += batchSize) {
         active.check();
         final remaining = BookResourceLimits.chapterImageBytes - used;
         if (remaining <= 0) {
           throw const FormatException('单章图片超过离线空间限制');
         }
-        final batch = images.skip(index).take(2);
+        final batch = images.skip(index).take(batchSize);
         final parts = await Future.wait([
           for (final image in batch)
             () async {

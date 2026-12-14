@@ -1,14 +1,21 @@
 import 'mobile_public_share.dart';
 import 'publication_share_provider.dart';
+import 'quark_public_share.dart';
 import 'tianyi_public_share.dart';
 
 final class CloudDriveAccounts {
   String? _baidu;
   MobileCloudAccount? _mobile;
   String? _tianyi;
+  QuarkAccountSession? _quark;
 
   MobileCloudAccount? get mobile => _mobile;
   String? get tianyi => _tianyi;
+  QuarkAccountSession? get quark => _quark;
+
+  void useQuark(String cookie) => _quark = QuarkAccountSession.parse(cookie);
+
+  void clearQuark() => _quark = null;
 
   void useMobile(String phone, String authorization) {
     if (!validMobileCloudAccount(phone, authorization)) {
@@ -31,6 +38,7 @@ final class CloudDriveAccounts {
     clearBaidu();
     clearMobile();
     clearTianyi();
+    clearQuark();
   }
 
   String? get baiduToken => _baidu;

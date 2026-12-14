@@ -322,82 +322,90 @@ final class AudiobookMiniPlayer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: services.audiobookPlayer,
+    listenable: services.activityServices,
     builder: (context, _) {
-      final player = services.audiobookPlayer;
-      if (!player.active) return const SizedBox.shrink();
-      if (player.book == null || !services.books.bookAllowed(player.book!)) {
-        return ListTile(
-          title: const Text('当前内容策略限制播放'),
-          trailing: IconButton(
-            tooltip: '停止听书',
-            onPressed: player.stop,
-            icon: const Icon(Icons.close),
-          ),
-        );
-      }
-      return Material(
-        color: Theme.of(context).colorScheme.surfaceContainerHigh,
-        child: SafeArea(
-          top: false,
-          bottom: false,
-          child: Row(
-            children: [
-              const Padding(
-                padding: EdgeInsets.all(12),
-                child: Icon(Icons.headphones_outlined),
-              ),
-              Expanded(
-                child: InkWell(
-                  onTap: () => _expand(context, player),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 10),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          player.book?.title ?? '',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        Text(
-                          player.error ??
-                              (player.loading
-                                  ? '正在准备音频…'
-                                  : player.playing
-                                  ? '${player.chapter?.title} · 后台播放中'
-                                  : '${player.chapter?.title} · 已暂停'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              IconButton(
-                tooltip: '展开听书播放器',
-                onPressed: () => _expand(context, player),
-                icon: const Icon(Icons.keyboard_arrow_up),
-              ),
-              IconButton(
-                tooltip: player.playing ? '暂停听书' : '播放听书',
-                onPressed: player.loading || player.error != null
-                    ? null
-                    : player.toggle,
-                icon: Icon(player.playing ? Icons.pause : Icons.play_arrow),
-              ),
-              IconButton(
-                tooltip: '停止听书',
-                onPressed: player.stop,
-                icon: const Icon(Icons.close),
-              ),
-            ],
-          ),
-        ),
+      final player = services.audiobookPlayerIfCreated;
+      if (player == null) return const SizedBox.shrink();
+      return ListenableBuilder(
+        listenable: player,
+        builder: (context, _) => _controls(context, player),
       );
     },
   );
+
+  Widget _controls(BuildContext context, AudiobookController player) {
+    if (!player.active) return const SizedBox.shrink();
+    if (player.book == null || !services.books.bookAllowed(player.book!)) {
+      return ListTile(
+        title: const Text('当前内容策略限制播放'),
+        trailing: IconButton(
+          tooltip: '停止听书',
+          onPressed: player.stop,
+          icon: const Icon(Icons.close),
+        ),
+      );
+    }
+    return Material(
+      color: Theme.of(context).colorScheme.surfaceContainerHigh,
+      child: SafeArea(
+        top: false,
+        bottom: false,
+        child: Row(
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(12),
+              child: Icon(Icons.headphones_outlined),
+            ),
+            Expanded(
+              child: InkWell(
+                onTap: () => _expand(context, player),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        player.book?.title ?? '',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      Text(
+                        player.error ??
+                            (player.loading
+                                ? '正在准备音频…'
+                                : player.playing
+                                ? '${player.chapter?.title} · 后台播放中'
+                                : '${player.chapter?.title} · 已暂停'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: '展开听书播放器',
+              onPressed: () => _expand(context, player),
+              icon: const Icon(Icons.keyboard_arrow_up),
+            ),
+            IconButton(
+              tooltip: player.playing ? '暂停听书' : '播放听书',
+              onPressed: player.loading || player.error != null
+                  ? null
+                  : player.toggle,
+              icon: Icon(player.playing ? Icons.pause : Icons.play_arrow),
+            ),
+            IconButton(
+              tooltip: '停止听书',
+              onPressed: player.stop,
+              icon: const Icon(Icons.close),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

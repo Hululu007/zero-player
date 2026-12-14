@@ -262,7 +262,7 @@ void _registerReadingTests() {
           token,
         );
         expect(previous.content, content.content);
-        expect(previous.links, ['/fixture/2.html']);
+        expect(previous.links, isEmpty);
       }
     },
   );

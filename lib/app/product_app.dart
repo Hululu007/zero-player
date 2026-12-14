@@ -26,6 +26,7 @@ import '../features/search/presentation/search_page.dart';
 import '../features/settings/presentation/settings_page.dart';
 import '../features/sources/presentation/sources_page.dart';
 import 'app_services.dart';
+import '../features/books/presentation/reader_speech_mini_player.dart';
 import 'shell.dart';
 import 'app_theme.dart';
 import 'application_fullscreen.dart';
@@ -34,6 +35,8 @@ import 'app_back_dispatcher.dart';
 import 'app_layout.dart';
 import 'media_library_hub.dart';
 import 'reading_navigation.dart';
+import 'app_destinations.dart';
+import 'app_discover_page.dart';
 
 final class ProductApp extends ConsumerStatefulWidget {
   const ProductApp({super.key});
@@ -46,12 +49,23 @@ final class _ProductAppState extends ConsumerState<ProductApp>
   late final AppServices services;
   late final GoRouter router;
   late final AppBackDispatcher backDispatcher;
+  final _moduleRouting = ValueNotifier(0);
+  ({
+    bool local,
+    (bool, bool, bool) books,
+    bool publications,
+    bool cloud,
+    (bool, bool, bool, bool) media,
+  })?
+  _modulePreferences;
+  bool? _publicationAutomaticImport, _subscriptionAutoRefresh;
   final _shellScaffold = GlobalKey<ScaffoldState>();
+  final _appMessenger = GlobalKey<ScaffoldMessengerState>();
   StreamSubscription<String>? _localOpens;
   int _openSequence = 0;
-  String _publicationParent = '/';
-  String _cloudParent = '/';
-  String _lastShellLocation = '/';
+  String _publicationParent = '/discover';
+  String _cloudParent = '/discover';
+  String _lastShellLocation = '/discover';
   StatusNotifications? _status;
   VoidCallback? _removeStatusHook;
   @override
@@ -71,31 +85,115 @@ final class _ProductAppState extends ConsumerState<ProductApp>
       platform: services.platform,
       shutdown: services.closeSafely,
       closeDrawer: _closeDrawer,
+      leaveFullscreen: () async {
+        if (services.platform.android ||
+            !services.platform.appFullscreen.value) {
+          return false;
+        }
+        await services.platform.setAppFullscreen(false);
+        return true;
+      },
+      returnToRoot: () {
+        router.go(
+          router.state.uri.path == '/cloud-resources'
+              ? _cloudParent
+              : '/discover',
+        );
+      },
     );
-    unawaited(services.subscriptions.refreshDue());
     services.sourceMonitor.start();
-    services.bookSiteMonitor.start();
-    if (!services.platform.television) {
-      final publications = services.publications;
-      publications.workflow.enableAutomaticImport(publications.output);
-    }
+    services.settings.addListener(_syncModuleSettings);
+    _syncModuleSettings();
     if (Platform.isAndroid) {
       _status = StatusNotifications(services);
       _removeStatusHook = services.addCloseHook(() async => _status?.close());
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && LocalOpenStartup.path != null) {
-        final path = LocalOpenStartup.path!;
-        LocalOpenStartup.path = null;
-        router.go(
-          Uri(path: '/local', queryParameters: {'path': path}).toString(),
-        );
-      }
-      if (mounted && services.settings.value.startFullscreen) {
+      if (!mounted) return;
+      if (services.settings.value.startFullscreen) {
         unawaited(_startFullscreen());
       }
+      if (Platform.isAndroid) unawaited(_showInterruptedBookExport());
     });
   }
+
+  Future<void> _showInterruptedBookExport() async {
+    final messenger = _appMessenger.currentState;
+    if (messenger == null) return;
+    final interrupted = await services.platform.takeInterruptedBookExport();
+    if (!mounted || !messenger.mounted || !interrupted) return;
+    messenger.showSnackBar(
+      const SnackBar(
+        content: Text('上次另存意外中断，目标文件可能不完整，请检查后重新另存'),
+        duration: Duration(seconds: 8),
+      ),
+    );
+  }
+
+  void _syncModuleSettings() {
+    final preferences = services.settings.value;
+    final next = (
+      local: preferences.localVideoEnabled,
+      books: (
+        preferences.networkNovelsEnabled,
+        preferences.networkComicsEnabled,
+        preferences.networkAudiobooksEnabled,
+      ),
+      publications: preferences.publicationsEnabled,
+      cloud: preferences.cloudResourcesEnabled,
+      media: (
+        preferences.cinemaEnabled,
+        preferences.liveEnabled,
+        preferences.radioEnabled,
+        preferences.musicEnabled,
+      ),
+    );
+    final previous = _modulePreferences;
+    _modulePreferences = next;
+    if (previous?.books != next.books) {
+      _trackModuleSettings(services.syncBookModules(), 'reading');
+    }
+    if (previous?.media != next.media ||
+        _subscriptionAutoRefresh != preferences.subscriptionAutoRefresh) {
+      _subscriptionAutoRefresh = preferences.subscriptionAutoRefresh;
+      _trackModuleSettings(services.syncMediaModules(), 'media');
+    }
+    if (previous?.publications != next.publications ||
+        _publicationAutomaticImport != preferences.publicationAutomaticImport) {
+      _publicationAutomaticImport = preferences.publicationAutomaticImport;
+      _trackModuleSettings(services.syncPublicationModule(), 'publication');
+    }
+    if (previous != null && next != previous) _refreshModuleRoute();
+  }
+
+  void _refreshModuleRoute() {
+    if (router.routerDelegate.currentConfiguration.isNotEmpty) {
+      final state = router.state;
+      if (state.uri.path == '/player') {
+        // A refresh reconstructs pushed routes from restorable state.
+        // Playback requests can own in-memory media handles.
+        if (state.extra is! PlaybackRequest) {
+          router.go('/discover');
+        } else if (_moduleRedirect(state) case final destination?) {
+          router.go(destination);
+        }
+        return;
+      }
+    }
+    _moduleRouting.value++;
+  }
+
+  void _trackModuleSettings(Future<void> pending, String area) => unawaited(
+    pending.catchError((Object error, StackTrace stack) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: '$area module lifecycle',
+        ),
+      );
+    }),
+  );
 
   bool _closeDrawer() {
     final scaffold = _shellScaffold.currentState;
@@ -109,10 +207,11 @@ final class _ProductAppState extends ConsumerState<ProductApp>
   }
 
   Future<void> _desktopBack() async {
-    if (await backDispatcher.invokeCallback(Future.value(false))) return;
-    if (mounted && router.state.uri.path == '/cloud-resources') {
-      router.go(_cloudParent);
-    }
+    await backDispatcher.invokeCallback(Future.value(false));
+  }
+
+  Future<void> _desktopEscape() async {
+    await backDispatcher.invokeEscape();
   }
 
   bool _exiting = false;
@@ -149,27 +248,41 @@ final class _ProductAppState extends ConsumerState<ProductApp>
     builder: (context, _) => BooksPage(
       services: services,
       kind: kind,
-      onOpenModule: (target) => context.go(switch (target) {
-        BookKind.text => '/reading',
-        BookKind.comic => '/comics',
-        BookKind.audio => '/audiobooks',
-      }),
+      onOpenModule: (target) => context.go(bookReadingPath(target)),
     ),
   );
 
+  String _initialLocation() {
+    final path = LocalOpenStartup.path;
+    LocalOpenStartup.path = null;
+    if (path != null) {
+      return Uri(path: '/local', queryParameters: {'path': path}).toString();
+    }
+    final home = services.settings.value.appHome;
+    return services.availableDestination(home) ? home : '/discover';
+  }
+
   GoRouter _createRouter() => GoRouter(
+    initialLocation: _initialLocation(),
+    refreshListenable: _moduleRouting,
+    redirect: (_, state) => _moduleRedirect(state),
     routes: [
       StatefulShellRoute.indexedStack(
         builder: (context, state, child) {
           final location = state.uri.toString();
-          if (state.uri.path == '/cloud-resources' &&
+          final rootEntry = state.extra == AppNavigationOrigin.root;
+          if (rootEntry && state.uri.path == '/cloud-resources') {
+            _cloudParent = '/discover';
+          } else if (state.uri.path == '/cloud-resources' &&
               Uri.parse(_lastShellLocation).path != '/cloud-resources' &&
               !(Uri.parse(_lastShellLocation).path == publicationReadingPath &&
                   Uri.parse(_publicationParent).path == '/cloud-resources')) {
             _cloudParent = _lastShellLocation;
           }
           _lastShellLocation = location;
-          if (state.uri.path != publicationReadingPath) {
+          if (rootEntry && state.uri.path == publicationReadingPath) {
+            _publicationParent = '/discover';
+          } else if (state.uri.path != publicationReadingPath) {
             _publicationParent = location;
           }
           return AppShell(
@@ -177,47 +290,64 @@ final class _ProductAppState extends ConsumerState<ProductApp>
             services: services,
             location: state.uri.path,
             onKeyboardBack: services.platform.android ? null : _desktopBack,
+            onKeyboardEscape: services.platform.android ? null : _desktopEscape,
             child: child,
           );
         },
         branches: [
           for (final route in <RouteBase>[
             GoRoute(
+              path: '/discover',
+              builder: (_, state) => AppDiscoverPage(
+                services: services,
+                unavailablePath: state.uri.queryParameters['unavailable'],
+              ),
+            ),
+            GoRoute(
               path: '/',
-              builder: (_, state) => ListenableBuilder(
-                listenable: router.routerDelegate,
-                builder: (context, _) => DiscoveryPage(
-                  services: services,
-                  visible:
-                      router.routerDelegate.state.uri.path == '/' &&
-                      (ModalRoute.isCurrentOf(context) ?? true),
+              builder: (_, state) => _enabledMedia(
+                '/',
+                () => ListenableBuilder(
+                  listenable: router.routerDelegate,
+                  builder: (context, _) => DiscoveryPage(
+                    services: services,
+                    visible:
+                        router.routerDelegate.state.uri.path == '/' &&
+                        (ModalRoute.isCurrentOf(context) ?? true),
+                  ),
                 ),
               ),
             ),
             GoRoute(
               path: '/search',
-              builder: (_, state) => PageListNavigation(
-                child: SearchPage(
-                  key: ValueKey('search:${state.uri}'),
-                  services: services,
-                  initial: state.uri.queryParameters['q'] ?? '',
-                  preferredSourceId:
-                      state.uri.queryParameters['source'] ??
-                      services.searchSourceId,
+              builder: (_, state) => _enabledMedia(
+                '/',
+                () => PageListNavigation(
+                  child: SearchPage(
+                    key: ValueKey('search:${state.uri}'),
+                    services: services,
+                    initial: state.uri.queryParameters['q'] ?? '',
+                    preferredSourceId:
+                        state.uri.queryParameters['source'] ??
+                        services.searchSourceId,
+                  ),
                 ),
               ),
             ),
             GoRoute(
               path: '/live',
-              builder: (_, state) => LivePage(services: services),
+              builder: (_, _) =>
+                  _enabledMedia('/live', () => LivePage(services: services)),
             ),
             GoRoute(
               path: '/radio',
-              builder: (_, state) => RadioPage(services: services),
+              builder: (_, _) =>
+                  _enabledMedia('/radio', () => RadioPage(services: services)),
             ),
             GoRoute(
               path: '/music',
-              builder: (_, state) => MusicPage(services: services),
+              builder: (_, _) =>
+                  _enabledMedia('/music', () => MusicPage(services: services)),
             ),
             _bookRoute('/reading', BookKind.text),
             _bookRoute('/audiobooks', BookKind.audio),
@@ -225,7 +355,10 @@ final class _ProductAppState extends ConsumerState<ProductApp>
             _publicationRoute(),
             GoRoute(
               path: '/calendar',
-              builder: (_, _) => ReleaseCalendarPage(services: services),
+              builder: (_, _) => _enabledMedia(
+                '/',
+                () => ReleaseCalendarPage(services: services),
+              ),
             ),
             GoRoute(
               path: '/history',
@@ -262,17 +395,62 @@ final class _ProductAppState extends ConsumerState<ProductApp>
     ],
   );
 
+  String? _moduleRedirect(GoRouterState state) {
+    final request = state.extra;
+    final modulePath = switch (state.uri.path) {
+      '/player' when request is PlaybackRequest => switch (request.kind) {
+        PlaybackMediaKind.local => '/local',
+        PlaybackMediaKind.live => '/live',
+        _ => '/',
+      },
+      '/sources' || '/detail' || '/search' || '/calendar' => '/',
+      final path when path.startsWith('/detail/') => '/',
+      final path => path,
+    };
+    return services.moduleEnabled(modulePath)
+        ? null
+        : Uri(
+            path: '/discover',
+            queryParameters: {'unavailable': modulePath},
+          ).toString();
+  }
+
+  Widget _enabledMedia(String path, Widget Function() page) =>
+      ListenableBuilder(
+        listenable: services.settings,
+        builder: (_, _) => services.moduleEnabled(path)
+            ? KeyedSubtree(
+                key: ObjectKey(services.mediaModuleAccess(path)),
+                child: page(),
+              )
+            : const SizedBox.shrink(),
+      );
+
   GoRoute _cloudResourcesRoute() => GoRoute(
     path: '/cloud-resources',
-    builder: (_, _) => CloudResourcesPage(
-      module: services.publications,
-      wrapList: (child) => PageListNavigation(child: child),
-      onOpenLibrary: services.platform.television
-          ? null
-          : () => router.go('$publicationReadingPath?tab=library'),
-      onOpenTasks: services.platform.television
-          ? null
-          : () => router.go('$publicationReadingPath?tab=tasks'),
+    builder: (_, _) => ListenableBuilder(
+      listenable: services.settings,
+      builder: (_, _) {
+        if (!services.moduleEnabled('/cloud-resources')) {
+          return const SizedBox.shrink();
+        }
+        final module = services.publications;
+        final available = services.availableDestination(publicationReadingPath);
+        return ValueListenableBuilder(
+          valueListenable: module.cloudAccess,
+          builder: (_, access, _) => CloudResourcesPage(
+            key: ObjectKey(access),
+            module: module,
+            wrapList: (child) => PageListNavigation(child: child),
+            onOpenLibrary: available
+                ? () => router.go('$publicationReadingPath?tab=library')
+                : null,
+            onOpenTasks: available
+                ? () => router.go('$publicationReadingPath?tab=tasks')
+                : null,
+          ),
+        );
+      },
     ),
   );
 
@@ -281,26 +459,31 @@ final class _ProductAppState extends ConsumerState<ProductApp>
     builder: (_, _) => services.platform.television
         ? const Center(child: Text('电视端暂不提供出版图书，请在手机或电脑上使用。'))
         : ListenableBuilder(
-            listenable: router.routerDelegate,
-            builder: (_, _) => PublicationsPage(
-              module: services.publications,
-              books: services.books,
-              platform: services.platform,
-              visible:
-                  router.routerDelegate.state.uri.path ==
-                  publicationReadingPath,
-              entry: switch (router
-                  .routerDelegate
-                  .state
-                  .uri
-                  .queryParameters['tab']) {
-                'library' => PublicationPageEntry.library,
-                'tasks' => PublicationPageEntry.tasks,
-                'sources' => PublicationPageEntry.sources,
-                _ => null,
-              },
-              onBack: () => router.go(_publicationParent),
-            ),
+            listenable: Listenable.merge([
+              router.routerDelegate,
+              services.settings,
+            ]),
+            builder: (_, _) => !services.moduleEnabled(publicationReadingPath)
+                ? const SizedBox.shrink()
+                : PublicationsPage(
+                    module: services.publications,
+                    books: services.books,
+                    platform: services.platform,
+                    visible:
+                        router.routerDelegate.state.uri.path ==
+                        publicationReadingPath,
+                    entry: switch (router
+                        .routerDelegate
+                        .state
+                        .uri
+                        .queryParameters['tab']) {
+                      'library' => PublicationPageEntry.library,
+                      'tasks' => PublicationPageEntry.tasks,
+                      'sources' => PublicationPageEntry.sources,
+                      _ => null,
+                    },
+                    onBack: () => router.go(_publicationParent),
+                  ),
           ),
   );
 
@@ -325,10 +508,11 @@ final class _ProductAppState extends ConsumerState<ProductApp>
     GoRoute(
       path: '/player',
       redirect: (_, state) => state.extra is PlaybackRequest ? null : '/',
-      builder: (_, state) => PlayerPage(
-        services: services,
-        request: state.extra! as PlaybackRequest,
-      ),
+      builder: (_, state) => switch (state.extra) {
+        final PlaybackRequest request when _moduleRedirect(state) == null =>
+          PlayerPage(services: services, request: request),
+        _ => const SizedBox.shrink(),
+      },
     ),
   ];
 
@@ -355,7 +539,7 @@ final class _ProductAppState extends ConsumerState<ProductApp>
     );
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
-      services.books.store.vault.lock();
+      services.lockOpenBookVault();
     }
     if (state == AppLifecycleState.detached) {
       _exiting = true;
@@ -383,10 +567,12 @@ final class _ProductAppState extends ConsumerState<ProductApp>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    services.settings.removeListener(_syncModuleSettings);
     unawaited(_localOpens?.cancel());
     _removeStatusHook?.call();
     _status?.close();
     router.dispose();
+    _moduleRouting.dispose();
     super.dispose();
   }
 
@@ -400,6 +586,7 @@ final class _ProductAppState extends ConsumerState<ProductApp>
               !usesCompactNavigation(context, services.platform));
       return MaterialApp.router(
         title: 'Zero Player',
+        scaffoldMessengerKey: _appMessenger,
         debugShowCheckedModeBanner: false,
         routerDelegate: router.routerDelegate,
         routeInformationParser: router.routeInformationParser,
@@ -426,8 +613,24 @@ final class _ProductAppState extends ConsumerState<ProductApp>
           services.settings.value.theme,
           font: services.settings.value.font,
         ),
-        builder: (context, child) =>
-            ApplicationFullscreen(platform: services.platform, child: child!),
+        builder: (context, child) => CallbackShortcuts(
+          bindings: {
+            if (!services.platform.android) ...{
+              const SingleActivator(LogicalKeyboardKey.escape): _desktopEscape,
+              const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true):
+                  _desktopBack,
+            },
+          },
+          child: ApplicationFullscreen(
+            platform: services.platform,
+            onEscape: services.platform.android ? null : _desktopEscape,
+            child: ReaderSpeechFrame(
+              activity: services.activityServices,
+              findPlayer: () => services.readerSpeechIfCreated,
+              child: child!,
+            ),
+          ),
+        ),
         themeMode: switch (services.settings.value.theme) {
           'light' => ThemeMode.light,
           'system' => ThemeMode.system,

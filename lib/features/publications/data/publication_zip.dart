@@ -180,7 +180,7 @@ T _withZip<T>(
       final format = PublicationFormat.fromName(path);
       final mode = (header.externalFileAttributes >> 16) & 0xf000;
       final key = path.toLowerCase().replaceFirst(RegExp(r'/$'), '');
-      if (!_validPath(path) ||
+      if (!isPublicationZipPath(path) ||
           file == null ||
           path != file.filename ||
           !names.add(key) ||
@@ -234,7 +234,7 @@ T _withZip<T>(
   }
 }
 
-bool _validPath(String path) =>
+bool isPublicationZipPath(String path) =>
     path.length <= 1024 &&
     path.isNotEmpty &&
     !path.startsWith('/') &&

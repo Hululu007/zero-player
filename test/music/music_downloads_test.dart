@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:zero_player/core/diagnostics/performance_counters.dart';
 import 'package:zero_player/core/network/document_client.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/network/file_response.dart';
@@ -21,6 +22,7 @@ import '../../test_support/http_test_server.dart';
 import '../../test_support/supervision_fixture.dart';
 
 void main() {
+  _removalTests();
   test('missing completed entry preserves metadata and intact file', () async {
     final f = await _Fixture.create();
     addTearDown(f.close);
@@ -100,6 +102,45 @@ MusicTrack _other(_Fixture f, String id) => MusicTrack(
 );
 
 void _concurrentRegistrationTest() {
+  test('four writers share the first scan of a 500 item queue', () async {
+    final config = SupervisionFixture();
+    await config.load();
+    addTearDown(config.close);
+    await config.settings.update({'musicDownloads': 4});
+    final f = await _Fixture.create(policy: config.policy);
+    addTearDown(f.close);
+    await f.downloads.load();
+    f.downloads.items = [
+      for (var i = 0; i < 496; i++)
+        MusicDownload(_other(f, 'stored-$i'), 'paused', 0),
+    ];
+    final previous = PerformanceCounters.enabled;
+    addTearDown(() {
+      PerformanceCounters.enabled = previous;
+      PerformanceCounters.reset();
+    });
+    PerformanceCounters.enabled = true;
+    PerformanceCounters.reset();
+    final allStarted = Completer<void>();
+    var active = 0;
+    f.beforeValidation = () async {
+      if (++active == 4) allStarted.complete();
+      await allStarted.future.timeout(const Duration(seconds: 5));
+    };
+    await Future.wait([
+      for (var i = 0; i < 4; i++) f.downloads.download(_other(f, 'new-$i')),
+    ]);
+    await f.downloads.idle;
+    expect(f.downloads.items, hasLength(500));
+    expect(
+      f.downloads.items.where((d) => d.status == 'complete'),
+      hasLength(4),
+    );
+    final counts = PerformanceCounters.snapshot();
+    expect(counts['music.downloads.pin_batches'], 1);
+    expect(counts['music.downloads.directory_scans'], 1);
+  });
+
   test('concurrent enqueue shares the last available task slot', () async {
     final f = await _Fixture.create();
     addTearDown(f.close);
@@ -121,7 +162,144 @@ void _concurrentRegistrationTest() {
   });
 }
 
+void _removalTests() {
+  test('rejected metadata deletion leaves the playable file intact', () async {
+    final f = await _Fixture.create();
+    addTearDown(f.close);
+    await f.downloads.download(f.track);
+    await f.downloads.idle;
+    await f.db.customStatement(
+      "CREATE TRIGGER reject_music BEFORE DELETE ON app_meta WHEN old.key GLOB 'music_download:*' BEGIN SELECT RAISE(ABORT,'fixture'); END",
+    );
+    await expectLater(f.downloads.remove(f.track), throwsException);
+    expect(await f.downloads.directory(f.track).exists(), isTrue);
+    await f.downloads.close();
+    f.downloads = f.createDownloads();
+    final session = await f.downloads.open(f.track);
+    expect(session, isNotNull);
+    session!.close();
+  });
+  test(
+    'interrupted cleanup resumes on restart and can download again',
+    () async {
+      final f = await _Fixture.create();
+      addTearDown(f.close);
+      await f.downloads.download(f.track);
+      await f.downloads.idle;
+      final key = f.downloads.id(f.track);
+      final dir = f.downloads.directory(f.track);
+      await f.downloads.close();
+      await f.db.write("UPDATE app_meta SET key=?,value='1' WHERE key=?", [
+        'music_cleanup:$key',
+        'music_download:$key',
+      ]);
+      f.downloads = f.createDownloads();
+      await f.downloads.load();
+      expect(f.downloads.completed(f.track), isNull);
+      expect(await dir.exists(), isFalse);
+      await f.downloads.download(f.track);
+      await f.downloads.idle;
+      expect(f.downloads.completed(f.track), isNotNull);
+    },
+  );
+  test('deferred cleanup after file deletion is idempotent', () async {
+    final f = await _Fixture.create();
+    addTearDown(f.close);
+    await f.downloads.download(f.track);
+    await f.downloads.idle;
+    await f.db.customStatement(
+      "CREATE TRIGGER reject_cleanup BEFORE DELETE ON app_meta WHEN old.key GLOB 'music_cleanup:*' BEGIN SELECT RAISE(ABORT,'fixture'); END",
+    );
+    await expectLater(f.downloads.remove(f.track), throwsException);
+    expect(f.downloads.completed(f.track), isNull);
+    await f.downloads.close();
+    await f.db.customStatement('DROP TRIGGER reject_cleanup');
+    f.downloads = f.createDownloads();
+    await f.downloads.load();
+    expect(f.downloads.items, isEmpty);
+    expect(
+      await f.db.rows(
+        "SELECT * FROM app_meta WHERE key GLOB 'music_cleanup:*'",
+      ),
+      isEmpty,
+    );
+  });
+}
+
 void _queueTests() {
+  test(
+    'music download slots are independent and pause releases one slot',
+    () async {
+      final config = SupervisionFixture();
+      await config.load();
+      await config.settings.update({'musicDownloads': 2, 'musicSearch': 1});
+      final f = await _Fixture.create(policy: config.policy);
+      final gates = <String, Completer<void>>{};
+      final second = Completer<void>(), third = Completer<void>();
+      var active = 0, peak = 0;
+      f.resolver = (track, token) async {
+        final gate = gates[track.id] = Completer<void>();
+        final unlink = token.listen(() {
+          if (!gate.isCompleted) gate.complete();
+        });
+        active++;
+        if (active > peak) peak = active;
+        if (gates.length == 2) second.complete();
+        if (gates.length == 3) third.complete();
+        try {
+          await gate.future;
+          token.check();
+          return track;
+        } finally {
+          active--;
+          unlink();
+        }
+      };
+      addTearDown(() async {
+        await f.close();
+        await config.close();
+      });
+      await f.downloads.download(f.track);
+      await f.downloads.download(_other(f, 'second'));
+      await f.downloads.download(_other(f, 'third'));
+      await second.future.timeout(const Duration(seconds: 3));
+      expect(gates.length, 2);
+      await f.downloads.pause(f.track);
+      await third.future.timeout(const Duration(seconds: 3));
+      for (final gate in gates.values) {
+        if (!gate.isCompleted) gate.complete();
+      }
+      await f.downloads.idle;
+      expect(peak, 2);
+      expect(
+        f.downloads.items.where((i) => i.status == 'complete'),
+        hasLength(2),
+      );
+    },
+  );
+
+  test('parallel downloads cannot both claim the last free bytes', () async {
+    final config = SupervisionFixture();
+    await config.load();
+    await config.settings.update({'musicDownloads': 2});
+    final f = await _Fixture.create(policy: config.policy, total: 9000);
+    addTearDown(() async {
+      await f.close();
+      await config.close();
+    });
+    await f.downloads.download(f.track);
+    await f.downloads.download(_other(f, 'other'));
+    await f.downloads.idle;
+    expect(
+      f.downloads.items.map((i) => i.status),
+      unorderedEquals(['complete', 'failed']),
+    );
+  });
+
+  _pauseAndCleanupTests();
+}
+
+void _pauseAndCleanupTests() {
   test(
     'queued pause and removal finish without waiting for another download; replacement is not lost',
     () async {
@@ -445,6 +623,7 @@ final class _Fixture {
   int limit = 1024 * 1024;
   int total = 1024 * 1024 * 1024;
   final ranges = <String?>[];
+  Future<void> Function()? beforeValidation;
   Future<MusicTrack> Function(MusicTrack, CancellationToken)? resolver;
   static Future<_Fixture> create({
     int limit = 1024 * 1024,
@@ -511,6 +690,7 @@ final class _Fixture {
     resolve: (track, token) async =>
         await resolver?.call(track, token) ?? track,
     validate: (file, token) async {
+      await beforeValidation?.call();
       expect(await file.length(), await audio.length());
     },
   );

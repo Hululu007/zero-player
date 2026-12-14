@@ -1,6 +1,6 @@
 part of 'book_discovery_view.dart';
 
-extension _BookDiscoveryToolbar on _BookDiscoveryViewState {
+extension _BookDiscoveryToolbar on BookDiscoveryViewState {
   Widget _searchField({bool autofocus = false}) => TextField(
     controller: _search,
     focusNode: _searchFocus,
@@ -52,7 +52,7 @@ extension _BookDiscoveryToolbar on _BookDiscoveryViewState {
       borderRadius: BorderRadius.circular(22),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: _openSearch,
+        onTap: focusSearch,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           child: Row(
@@ -102,7 +102,7 @@ extension _BookDiscoveryToolbar on _BookDiscoveryViewState {
                   tooltip: '搜索',
                   icon: const Icon(Icons.search),
                   onPressed: _search.text.trim().isEmpty
-                      ? _openSearch
+                      ? focusSearch
                       : _submitSearch,
                 ),
               ],

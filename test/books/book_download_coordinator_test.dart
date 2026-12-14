@@ -7,11 +7,93 @@ import 'package:zero_player/core/persistence/app_database.dart';
 import 'package:zero_player/core/persistence/installation_metadata.dart';
 import 'package:zero_player/features/books/data/book_download_coordinator.dart';
 import 'package:zero_player/features/books/domain/book.dart';
+import 'package:zero_player/features/settings/domain/book_parallelism.dart';
 import 'package:zero_player/features/books/domain/book_download_plan.dart';
 import 'package:zero_player/features/supervision/domain/supervision_rules.dart';
 
 void main() {
   _planRemovalRollbackTest();
+  test('disabled kind drains downloads and retains its resume plan', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final root = await Directory.systemTemp.createTemp('book-download-kind-');
+    final services = AppServices.scoped(root, AppDatabase.memory());
+    addTearDown(() async {
+      await services.close();
+      await root.delete(recursive: true);
+    });
+    await services.settings.load();
+    await services.supervision.load();
+    Book book(BookKind kind) => Book(
+      'source',
+      kind,
+      '下载模块测试',
+      '作者',
+      Uri.parse('https://fixture.test/${kind.name}'),
+    );
+    final text = book(BookKind.text), audio = book(BookKind.audio);
+    final chapter = BookChapter('第一章', Uri.parse('https://fixture.test/1'));
+    final textStarted = Completer<void>();
+    final audioStarted = Completer<void>();
+    final release = Completer<void>();
+    final coordinator = BookDownloadCoordinator(
+      services.books,
+      downloadChapter: (book, chapter, token) async {
+        final started = book.kind == BookKind.text ? textStarted : audioStarted;
+        if (!started.isCompleted) started.complete();
+        await release.future;
+        token.check();
+      },
+    );
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+      return coordinator.close();
+    });
+
+    const plan = BookDownloadPlan(1, 1, false);
+    final textTask = coordinator.start(text, [chapter], plan);
+    final audioTask = coordinator.start(audio, [chapter], plan);
+    await Future.wait([
+      textStarted.future,
+      audioStarted.future,
+    ]).timeout(const Duration(seconds: 5));
+    final suspending = coordinator.setActiveKinds({BookKind.audio});
+    expect(textTask.token.isCancelled, isTrue);
+    expect(audioTask.token.isCancelled, isFalse);
+    expect(
+      () => coordinator.start(text, [chapter], plan),
+      throwsFormatException,
+    );
+    await coordinator.setActiveKinds({BookKind.text, BookKind.audio});
+    expect(
+      () => coordinator.start(text, [chapter], plan),
+      throwsFormatException,
+    );
+    release.complete();
+    await suspending;
+    await audioTask.done;
+
+    expect(textTask.status, BookDownloadStatus.paused);
+    expect(textTask.error, '阅读模块已停用，下载已暂停');
+    expect(audioTask.status, BookDownloadStatus.completed);
+    expect(
+      await services.books.store.read('books_download:${text.id}'),
+      isNotNull,
+    );
+    final resumed = coordinator.start(text, [chapter], plan);
+    await resumed.done;
+    expect(resumed.status, BookDownloadStatus.completed);
+    expect(
+      await services.books.store.read('books_download:${text.id}'),
+      isNull,
+    );
+  });
+
+  _pausedResumeTests();
+  _explicitConcurrencyTests();
+  _policyCancellationTests();
+}
+
+void _pausedResumeTests() {
   test(
     'paused download resumes with bounded per-kind concurrency and cleans up',
     () async {
@@ -69,10 +151,23 @@ void main() {
         isNotNull,
       );
 
+      final limits = services.settings.value.bookParallelism.toJson();
+      expect(limits['text'], 8);
+      await expectLater(
+        services.settings.update({
+          'bookParallelism': {...limits, 'text': 99},
+        }),
+        throwsFormatException,
+      );
+      await services.settings.update({
+        'bookParallelism': {...limits, 'text': 5},
+      });
+      await services.settings.load();
+      expect(services.books.parallelism[BookPool.text], 5);
       final first = coordinator.start(book, chapters, plan);
       await firstThree.future.timeout(const Duration(seconds: 5));
       expect(coordinator.active(book), same(first));
-      expect(peak, 4);
+      expect(peak, 5);
       first.pause();
       services.contentPolicy.refresh();
       gate.complete();
@@ -93,7 +188,7 @@ void main() {
       expect(resumed.status, BookDownloadStatus.completed);
       expect(resumed.failures, 0);
       expect(resumed.finished, 6);
-      expect(peak, 4);
+      expect(peak, 5);
       expect(await services.books.store.savedText(book), hasLength(6));
       expect(
         await services.books.store.read('books_download:${book.id}'),
@@ -102,7 +197,9 @@ void main() {
       expect(coordinator.active(book), isNull);
     },
   );
+}
 
+void _explicitConcurrencyTests() {
   test('explicit concurrency cap bounds parallel chapter fetches', () async {
     TestWidgetsFlutterBinding.ensureInitialized();
     final root = await Directory.systemTemp.createTemp('book-download-cap-');
@@ -154,7 +251,9 @@ void main() {
     expect(task.finished, 5);
     expect(peak, 2);
   });
+}
 
+void _policyCancellationTests() {
   test(
     'policy revocation identifies the pause without changing user pause',
     () async {
@@ -208,6 +307,11 @@ void main() {
     },
   );
 
+  _blockedWorkerTests();
+  _shutdownTests();
+}
+
+void _blockedWorkerTests() {
   test(
     'a blocked worker keeps the policy reason when another is cancelled',
     () async {
@@ -269,7 +373,9 @@ void main() {
       expect(visited, hasLength(2));
     },
   );
+}
 
+void _shutdownTests() {
   test('closing the download service does not report a policy block', () async {
     TestWidgetsFlutterBinding.ensureInitialized();
     final root = await Directory.systemTemp.createTemp('book-close-pause-');

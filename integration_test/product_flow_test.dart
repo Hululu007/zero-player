@@ -47,6 +47,7 @@ void main() {
     await services.supervision.load();
     await services.settings.load();
     await services.settings.update({
+      'appHome': '/',
       'navigationGuideSeen': true,
       'startFullscreen': false,
       'recommendation': 'off',

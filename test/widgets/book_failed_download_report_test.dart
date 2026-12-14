@@ -67,13 +67,13 @@ void main() {
       expect(find.textContaining('计划 0/2 章 · 全书离线 1 章'), findsOneWidget);
       await tester.tap(find.byTooltip('管理下载'));
       await tester.pumpAndSettle();
-      expect(find.text('换源续传'), findsOneWidget);
+      expect(find.text('继续计划，失败后自动换源'), findsOneWidget);
       await tester.tap(find.text('失败章节与重试'));
       await tester.pumpAndSettle();
       expect(find.text('第1000章 · 色情测试章'), findsOneWidget);
       expect(find.text('书源拒绝访问（HTTP 403）'), findsOneWidget);
-      expect(find.text('重试未完成章节'), findsOneWidget);
-      final retry = find.widgetWithText(FilledButton, '所选章节自动换源重试');
+      expect(find.text('跳过原源，仅用其他书源'), findsOneWidget);
+      final retry = find.widgetWithText(FilledButton, '用原源重试所选章节');
       expect(tester.widget<FilledButton>(retry).onPressed, isNotNull);
       await tester.tap(find.byType(CheckboxListTile));
       await tester.pump();
@@ -90,7 +90,7 @@ void main() {
       await tester.tap(find.text('关闭'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('下载失败章节'), findsNothing);
+      expect(find.text('仅重试所选失败章节'), findsNothing);
     },
   );
 }

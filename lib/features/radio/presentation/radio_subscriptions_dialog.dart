@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../../../app/widgets.dart';
 import '../../../core/network/cancellation_token.dart';
 import '../data/radio_repository.dart';
+import '../data/radio_subscription_file.dart';
+import '../../../core/platform/file_transfer.dart';
 
 final class RadioSubscriptionsDialog extends StatefulWidget {
   const RadioSubscriptionsDialog({super.key, required this.repository});
@@ -65,6 +67,47 @@ final class _RadioSubscriptionsDialogState
     }
   });
 
+  Future<void> _importFile() => _operate(() async {
+    final input = await FileTransfer.readText(maxBytes: radioFileLimit);
+    if (input == null || !mounted) return;
+    final entries = parseRadioSubscriptions(input);
+    if (!await confirm(
+          context,
+          '导入广播订阅',
+          '共 ${entries.length} 个订阅。已有设置会保留，新增订阅默认停用，启用后可手动刷新电台列表。',
+        ) ||
+        !mounted) {
+      return;
+    }
+    final count = await widget.repository.importSubscriptions(
+      input,
+      cancellation: _token,
+    );
+    if (mounted) message(context, '已新增 $count 个广播订阅');
+  }, sensitive: true);
+
+  Future<void> _exportFile() => _operate(() async {
+    final guard = widget.repository.policy?.supervision;
+    await runSensitive(context, guard, SensitiveOperation.export, () async {
+      final items = await widget.repository.subscriptions();
+      if (!mounted) return;
+      final output = encodeRadioSubscriptions(items);
+      if (!await confirm(
+            context,
+            '导出广播订阅',
+            '将保存 ${items.length} 个订阅的名称和完整地址。地址可能含私人参数，请妥善保管。',
+          ) ||
+          !mounted) {
+        return;
+      }
+      await FileTransfer.saveText(
+        'radio-subscriptions.json',
+        output,
+        beforeWrite: () => guard?.require(SensitiveOperation.export),
+      );
+    });
+  });
+
   Future<void> _add() async {
     final input = await inputDialog(context, '添加广播订阅', [
       '名称',
@@ -114,6 +157,18 @@ final class _RadioSubscriptionsDialogState
       child: Column(
         children: [
           const Text('只用校验通过的列表更新成功快照；失败不会清空旧列表。'),
+          Wrap(
+            children: [
+              TextButton(
+                onPressed: _busy ? null : _importFile,
+                child: const Text('导入订阅文件'),
+              ),
+              TextButton(
+                onPressed: _busy ? null : _exportFile,
+                child: const Text('导出订阅文件'),
+              ),
+            ],
+          ),
           if (_busy) const LinearProgressIndicator(),
           Expanded(
             child: LoadView(

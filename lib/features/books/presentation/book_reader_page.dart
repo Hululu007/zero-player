@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -14,28 +14,132 @@ import '../../../core/network/source_certificate.dart';
 import 'book_certificate_dialog.dart';
 import '../../../core/platform/platform_services.dart';
 import '../../../core/platform/foreground_workload.dart';
+import '../../../core/platform/protected_book_export.dart';
+import '../../settings/data/model_scene_bindings.dart';
+import '../../settings/presentation/model_scene_bindings_page.dart';
+import '../application/book_reading_snapshot.dart';
+import '../application/book_question_search.dart';
+import '../application/book_adopted_translations.dart';
+import '../application/book_speech_background.dart';
+import '../application/book_reading_assistant.dart';
+import '../application/book_model_authorization.dart';
+import '../application/book_my_memory_request.dart';
+import '../application/book_my_memory_translation.dart';
+import '../application/book_configured_speech.dart';
+import '../application/book_configured_chapter_translation.dart';
+import '../application/book_prompt_templates.dart';
+import '../application/book_chapter_summary.dart';
+import '../application/book_summary_overview.dart';
+import '../application/book_summary_source.dart';
+import '../application/book_summary_synthesis.dart';
+import '../application/book_chapter_translation.dart';
+import '../application/book_translation_glossary.dart';
+import '../application/book_translation_settings.dart';
+import '../application/book_translation_tasks.dart';
+import '../application/book_whole_translation.dart';
+import '../application/book_chapter_variants.dart';
+import '../application/book_work_outline_plan.dart';
+import '../application/book_work_reading.dart';
+import '../application/book_work_stage.dart';
+import '../application/book_work_stage_repair.dart';
+import '../application/book_work_stage_task_open.dart';
+import '../application/book_work_stage_tasks.dart';
+import '../application/book_work_trial_context.dart';
 import '../application/reader_preloader.dart';
+import '../application/reader_offline_speech.dart';
+import '../application/reader_local_speech.dart';
 import 'reader_cleanup_sheet.dart';
 import '../data/books_repository.dart';
 import '../data/book_catalog_rebuild.dart';
+import '../data/book_creative_drafts.dart';
+import '../data/book_store.dart';
+import '../data/local_book_library.dart';
+import '../data/book_vault.dart';
 import '../data/reading_marks_store.dart';
+import '../data/book_chapter_pages.dart';
 import '../data/book_chapter_policy.dart';
 import '../../supervision/domain/supervision_rules.dart';
 import 'book_text_policy_dialog.dart';
 import '../data/book_mixed_content.dart';
 import '../domain/book.dart';
+import '../domain/book_adopted_translation.dart' show AdoptedChapterTranslation;
+import '../domain/book_assistant.dart';
+import '../domain/book_prompt_template.dart';
+import '../domain/book_question_answer.dart';
+import '../domain/book_story_candidate.dart';
+import '../domain/book_story_entry.dart';
+import '../domain/book_text_version.dart';
+import '../domain/book_work_trial_direction.dart';
 import '../domain/reading_mark.dart';
 import 'reading_mark_tools.dart';
+import 'book_ai_workbench_page.dart';
+import 'book_chapter_writing_page.dart';
+import 'book_creative_dialog.dart';
+import 'book_work_trial_dialog.dart';
+import 'book_work_trial_directions.dart';
+import 'book_work_stage_flow.dart';
+import 'book_chapter_version_dialog.dart';
+import 'book_export_format_dialog.dart';
+import 'book_chapter_translation_dialog.dart';
+import 'book_adopted_translation_flow.dart';
+import 'book_adopted_translations_dialog.dart' show ReadAdoptedTranslationAloud;
+import 'book_translation_navigation.dart';
+import 'book_chapter_summary_dialog.dart';
+import 'book_summary_overview_dialog.dart';
+import 'book_glossary_dialog.dart';
+import 'book_translation_task_list.dart';
+import 'book_translated_speech_page.dart';
+import 'book_assistant_dialog.dart';
+import 'book_configured_request_dialog.dart';
+import 'book_question_scope_dialog.dart';
+import 'book_question_search_page.dart';
+import 'book_configured_speech_dialog.dart';
+import 'book_bilingual_speech.dart';
+import 'book_configured_translation_flow.dart';
+import 'book_model_preflight_dialog.dart';
+import 'book_my_memory_dialog.dart';
+import 'book_prompt_templates_page.dart';
 import 'reader_pagination.dart';
+import 'reader_input.dart' hide ReaderTapZones;
 import 'reader_automation.dart';
 import 'reader_style.dart';
+import 'reader_speech_controls.dart';
+import 'reader_speech_cache_dialog.dart';
 import 'reader_system_ui.dart';
 import 'reader_safe_area.dart';
 import 'book_image_chapter.dart';
+import 'book_page_route.dart';
+import 'book_vault_gate.dart';
 
 part 'reader_tools.dart';
 part 'text_reader_marks.dart';
+part 'text_reader_excerpt.dart';
+part 'text_reader_original_creative.dart';
+part 'text_reader_models.dart';
+part 'text_reader_configured_translation.dart';
+part 'text_reader_speech.dart';
+part 'text_reader_speech_chapters.dart';
+part 'text_reader_model_speech.dart';
+part 'text_reader_summary.dart';
+part 'text_reader_summary_model.dart';
+part 'text_reader_branches.dart';
+part 'text_reader_translation.dart';
+part 'text_reader_adopted_translation.dart';
+part 'text_reader_translation_navigation.dart';
+part 'text_reader_bilingual_speech.dart';
+part 'text_reader_local_export.dart';
 part 'reader_session.dart';
+part 'text_reader_work_edition.dart';
+part 'text_reader_work_continuity.dart';
+part 'text_reader_work_stage.dart';
+part 'text_reader_work_story_candidates.dart';
+part 'text_reader_recovered_edit.dart';
+part 'text_reader_work_trial.dart';
+part 'text_reader_ai_workbench.dart';
+part 'text_reader_question_chapters.dart';
+part 'text_reader_ai_writing.dart';
+part 'text_reader_work_outline.dart';
+part 'reader_controls.dart';
 
 final class BookReaderPage extends StatefulWidget {
   const BookReaderPage({
@@ -45,14 +149,31 @@ final class BookReaderPage extends StatefulWidget {
     required this.chapters,
     required this.initial,
     this.platform,
+    this.offlineChapterIds,
+    this.initialLocation,
     this.temporaryCertificate,
+    this.initialTranslation,
+    this.workReading,
+    this.initialWorkOffset,
+    this.openAiWorkbench = false,
+    this.continuingAiRewrite = false,
+    this.continuingAiWritingThrough,
   });
   final BooksRepository repository;
   final Book book;
   final List<BookChapter> chapters;
   final BookChapter initial;
   final PlatformServices? platform;
+  // The snapshot filters the picker only. Each actual read rechecks local data.
+  final Set<String>? offlineChapterIds;
+  final BookLocation? initialLocation;
+  bool get offlineOnly => offlineChapterIds != null;
   final SourceCertificateFailure? temporaryCertificate;
+  final BookTranslationTask? initialTranslation;
+  final BookWorkReading? workReading;
+  final int? initialWorkOffset;
+  final bool openAiWorkbench, continuingAiRewrite;
+  final int? continuingAiWritingThrough;
 
   @override
   State<BookReaderPage> createState() => _BookReaderPageState();
@@ -74,6 +195,7 @@ final class _BookReaderPageState extends State<BookReaderPage>
       widget.temporaryCertificate;
   SourceCertificateFailure? _certificateError;
   CancellationToken? _endToken;
+  CancellationToken? _activeWorkTrial;
   Timer? _saveTimer, _clock;
   final _minute = ValueNotifier<DateTime>(DateTime.now());
   late final _releaseReading = ForegroundWorkload.instance.beginReading();
@@ -85,24 +207,38 @@ final class _BookReaderPageState extends State<BookReaderPage>
   });
   bool _foreground = true;
   bool _resumeAutomation = false;
+  RebuiltPositions? _positions;
+  bool _restoringPosition = false;
   String? _lastSavedChapter;
   ReaderProgress? _lastSavedProgress;
   late final _automation = ReaderAutomation(this, _advanceAutomatically);
   bool _autoRunning = false;
   bool _preferencesLoaded = false;
   bool _configuring = false;
+  ConfiguredChapterProvider? _chapterTranslationProvider;
+  int _chapterBindingGeneration = 0;
   ReaderPreferences _style = const ReaderPreferences();
   ReaderProgress? _retryPosition;
   bool _retryLastImage = false;
   TextRange? _highlight;
+  ReaderOfflineSpeech? _speech;
+  late final VoidCallback _speechChangeListener = _speechChanged;
+  late final VoidCallback _speechAccessListener = _speechAccessChanged;
+  TextRange? _lastSpoken;
+  CancellationToken? _speechOwner;
+  bool Function()? _speechAllowed;
+  ReaderSpeechMode? _speechChapterMode;
+  ConfiguredSpeechOptions? _speechVoiceOptions;
+  _ModelSpeechContinuation? _nextModelSpeech;
+  CancellationToken? _speechChapterHandoff;
   String _sourceStatus = '', _selection = '', _text = '';
+  String? _workProvenance;
+  bool _selecting = false;
+  final _selectionLength = ValueNotifier<int>(0);
   List<ReadingMark> _textMarks = const [];
   String? _markDigest;
-  late final _textMarkStore = ReadingMarksStore(
-    _books.store,
-    widget.book,
-    _marksAllowed,
-  );
+  final _editionMarkDigests = <ReadingMarkOrigin, String>{};
+  late final _textMarkStore = _marksStorage(_marksAllowed);
   List<Uri> _images = const [];
   Map<Uri, Document> _imageResponses = const {};
   List<BookChapterSegment>? _mixedSegments;
@@ -139,6 +275,7 @@ final class _BookReaderPageState extends State<BookReaderPage>
     _books.readingCleanup.addListener(_policyChanged);
     _books.policy.addListener(_policyChanged);
     _books.sourceRiskChanges.addListener(_policyChanged);
+    unawaited(_refreshChapterTranslationProvider());
     unawaited(_start());
     _syncClock();
   }
@@ -156,6 +293,9 @@ final class _BookReaderPageState extends State<BookReaderPage>
       }
       _restoreAutomation();
     } else {
+      _activeWorkTrial?.cancel();
+      _speechChapterHandoff?.cancel();
+      unawaited(_speech?.stopOwned(_speechOwner));
       _preloader.cancel();
       _resumeAutomation = _autoRunning;
       _stopAutomation(preserveResume: true);
@@ -168,7 +308,7 @@ final class _BookReaderPageState extends State<BookReaderPage>
   Future<void> _start() async {
     try {
       await _books.readingCleanup.load();
-      final data = await _books.store.read('books_reader_preferences');
+      final data = await _books.store.read(readerPreferencesKey);
       if (data is Map && mounted) {
         var style = ReaderPreferences.fromJson(data);
         if (!await _books.readerFonts.ensure(style.family)) {
@@ -185,7 +325,15 @@ final class _BookReaderPageState extends State<BookReaderPage>
       _systemUi.apply(_style.immersive);
     }
     if (mounted && _token == null) {
-      await _open(widget.initial, resume: true);
+      await _openInitialChapter();
+      _scheduleInitialAiWorkbench();
+      if (widget.initialTranslation case final previous?
+          when mounted && _verifiedChapterReady) {
+        await _openChapterTranslation(
+          whole: previous.whole,
+          previous: previous,
+        );
+      }
       if (mounted && _style.autoEnabled && _ready && _images.isEmpty) {
         _resumeAutomation = true;
         _restoreAutomation();
@@ -193,28 +341,23 @@ final class _BookReaderPageState extends State<BookReaderPage>
     }
   }
 
-  void _policyChanged() {
-    _imageViewport.currentState?.closePreview();
-    _stopAutomation();
-    _preloader.cancel();
-    _token?.cancel();
-    _endToken?.cancel();
-    if (mounted) {
-      unawaited(
-        _open(
-          _chapter,
-          resume: true,
-          location: _ready ? _progress.value : _retryPosition,
-          lastImage: !_ready && _retryLastImage,
-        ),
-      );
-    }
-  }
+  void _update(VoidCallback change) => setState(change);
 
   void _moved(ReaderProgress progress) {
     if (!_ready) return;
-    if (_controls && progress.offset != _progress.value.offset) {
+    // A long chapter can finish layout while a toolbar popup is open.
+    // Resolving a fraction to its first text offset must keep its owner mounted.
+    final previous = _progress.value.offset;
+    final initialLayout = progress.pages > 0 && previous == null;
+    if (_controls && !initialLayout && progress.offset != previous) {
       setState(() => _controls = false);
+    }
+    // Layout can report page zero for a short resumed chapter. Only actual
+    // navigation should replace a more precise saved location.
+    if (_restoringPosition &&
+        _progress.value.pages > 0 &&
+        previous != progress.offset) {
+      _restoringPosition = false;
     }
     _progress.value = progress;
     _saveTimer ??= Timer(const Duration(seconds: 3), () {
@@ -224,8 +367,11 @@ final class _BookReaderPageState extends State<BookReaderPage>
   }
 
   void _savePosition() {
-    if (!_ready) return;
+    if (!_ready || (widget.workReading != null && !_marksAllowed())) return;
+    if (_restoringPosition) return;
     final progress = _progress.value;
+    final location = _shelfLocation(_chapter, progress);
+    if (location == null) return;
     if (_lastSavedChapter == _chapter.id &&
         _lastSavedProgress?.offset == progress.offset &&
         _lastSavedProgress?.fraction == progress.fraction) {
@@ -237,9 +383,11 @@ final class _BookReaderPageState extends State<BookReaderPage>
       _books.store
           .saveReadingPosition(
             widget.book,
-            _chapter,
-            progress.fraction,
-            progress.offset,
+            location.chapter,
+            location.fraction,
+            location.offset,
+            editionScope: widget.workReading?.scope,
+            allowed: _editionPositionAccess(),
           )
           .onError((_, _) {
             _lastSavedChapter = null;
@@ -252,37 +400,21 @@ final class _BookReaderPageState extends State<BookReaderPage>
     bool resume = false,
     ReaderProgress? location,
     bool lastImage = false,
+    bool savedTextOnly = false,
   }) async {
-    _imageViewport.currentState?.closePreview();
-    _saveTimer?.cancel();
-    _saveTimer = null;
-    _savePosition();
-    _token?.cancel();
-    final token = _token = CancellationToken();
-    _retryPosition = location;
-    _retryLastImage = lastImage;
-    setState(() {
-      _chapter = chapter;
-      _viewport = GlobalKey();
-      _imageViewport = GlobalKey();
-      _loading = true;
-      _error = null;
-      _certificateError = null;
-      _blockedChapter = null;
-      _text = _selection = _sourceStatus = '';
-      _markDigest = null;
-      _images = const [];
-      _imageResponses = const {};
-      _mixedSegments = null;
-      _imageBook = null;
-      _imageSourceChapter = null;
-      _controls = false;
-      _highlight = null;
-      _seeking = null;
-    });
-    _progress.value = readerProgress(0);
+    final token = _beginChapter(chapter, location, lastImage: lastImage);
+    _positions = null;
+    _restoringPosition = false;
     try {
-      await _preloader.enter(chapter, token);
+      if (widget.workReading case final work?) {
+        await _loadWorkChapter(work, chapter, token, location);
+        return;
+      }
+      if (savedTextOnly) {
+        await _loadSavedTextChapter(chapter, token, location);
+        return;
+      }
+      if (!widget.offlineOnly) await _preloader.enter(chapter, token);
       final saved = resume && location == null
           ? await _books.store.entry(widget.book)
           : null;
@@ -296,6 +428,10 @@ final class _BookReaderPageState extends State<BookReaderPage>
                 )
               : readerProgress(0));
       _progress.value = restored;
+      _restoringPosition =
+          resume &&
+          (saved?.last == chapter.id || location != null) &&
+          widget.book.kind == BookKind.text;
       if (widget.book.kind == BookKind.comic) {
         if (!await _loadImageChapter(chapter, token)) {
           _fail(token, '章节没有可阅读的图片');
@@ -311,7 +447,12 @@ final class _BookReaderPageState extends State<BookReaderPage>
     } on ContentBlocked catch (error) {
       _fail(token, error.message);
     } on FormatException catch (error) {
-      if (widget.book.kind == BookKind.comic) {
+      if (error is BookChapterPageException ||
+          widget.offlineOnly ||
+          isRebuiltBookChapter(chapter) ||
+          savedTextOnly ||
+          widget.workReading != null ||
+          widget.book.kind == BookKind.comic) {
         _fail(token, error.message);
         return;
       }
@@ -329,7 +470,11 @@ final class _BookReaderPageState extends State<BookReaderPage>
         _fail(token, error.message);
       }
     } on RemoteFailure catch (error) {
-      if (widget.book.kind != BookKind.comic &&
+      if (!widget.offlineOnly &&
+          !isRebuiltBookChapter(chapter) &&
+          !savedTextOnly &&
+          widget.workReading == null &&
+          widget.book.kind != BookKind.comic &&
           error.kind == FailureKind.invalid &&
           error.message.contains('大小限制')) {
         try {
@@ -359,6 +504,10 @@ final class _BookReaderPageState extends State<BookReaderPage>
         chapter,
         token,
         automatic: _style.automatic,
+        onPositions: (map) {
+          if (!token.isCancelled) _positions = map;
+        },
+        offlineOnly: widget.offlineOnly,
       ),
     );
     if (!mounted || token.isCancelled) return;
@@ -371,7 +520,7 @@ final class _BookReaderPageState extends State<BookReaderPage>
           )
         : const <Uri>[];
     var mixed = <BookChapterSegment>[];
-    if (images.isEmpty) {
+    if (images.isEmpty && !widget.offlineOnly) {
       try {
         mixed = await _books.mixedReading(
           result.sourceBook,
@@ -408,26 +557,46 @@ final class _BookReaderPageState extends State<BookReaderPage>
         _imageBook = result.sourceBook;
         _imageSourceChapter = result.sourceChapter;
       } else if (images.isEmpty) {
-        _text = _chapterText(chapter.title, body);
-        _markDigest = _textVersion(chapter, _text);
+        _text = _chapterPresentation(chapter.title, body).text;
+        _setTextMarkVersion(chapter);
         unawaited(_reloadTextMarks());
       } else {
         _images = images;
         _imageBook = result.sourceBook;
         _imageSourceChapter = result.sourceChapter;
       }
-      _sourceStatus = result.sourceBook.id == widget.book.id
+      _sourceStatus = widget.offlineOnly
+          ? '仅离线'
+          : result.sourceBook.id == widget.book.id
           ? ''
           : '已换源 · ${result.sourceBook.uri.host}';
       _loading = false;
     });
+    if (_images.isNotEmpty) _restoringPosition = false;
     _applyLastImagePosition();
     _schedulePreload();
     _restoreAutomation();
     _rememberChapterCatalog(chapter, _progress.value);
   }
 
+  BookLocation? _shelfLocation(BookChapter chapter, ReaderProgress progress) {
+    if (widget.workReading == null && isRebuiltBookChapter(chapter)) {
+      return _positions?.original(progress.fraction, progress.offset);
+    }
+    return (
+      chapter: chapter,
+      fraction: progress.fraction,
+      offset: progress.offset,
+    );
+  }
+
   void _rememberChapterCatalog(BookChapter chapter, ReaderProgress progress) {
+    final location = _shelfLocation(chapter, progress);
+    if (location == null) {
+      _readerNotice('原文与显示正文无法准确对应，已保留上次进度。');
+      return;
+    }
+    if (_restoringPosition && isRebuiltBookChapter(chapter)) return;
     final catalog = _chapters;
     final persistCatalog =
         widget.book.sourceId != 'local' &&
@@ -440,9 +609,9 @@ final class _BookReaderPageState extends State<BookReaderPage>
             widget.book,
             chapters: persistCatalog ? catalog : null,
             preserveCatalog: true,
-            last: chapter,
-            position: progress.fraction,
-            textOffset: progress.offset,
+            last: location.chapter,
+            position: location.fraction,
+            textOffset: location.offset,
           )
           .onError((_, _) {
             if (persistCatalog && identical(_storedCatalog, catalog)) {
@@ -464,6 +633,7 @@ final class _BookReaderPageState extends State<BookReaderPage>
         widget.book,
         chapter,
         token,
+        offlineOnly: widget.offlineOnly,
         onImageResponse: (uri, document) => imageResponses[uri] = document,
       ),
     );
@@ -491,7 +661,7 @@ final class _BookReaderPageState extends State<BookReaderPage>
     final last =
         _mixedSegments?.lastIndexWhere((part) => part is BookImageSegment) ??
         count - 1;
-    _progress.value = readerProgress(last / count);
+    _progress.value = readerProgress(last / count, offset: last);
   }
 
   void _fail(CancellationToken token, String message) {
@@ -504,6 +674,15 @@ final class _BookReaderPageState extends State<BookReaderPage>
     }
   }
 
+  bool get _canCheckEnd =>
+      !widget.offlineOnly &&
+      _ready &&
+      widget.workReading == null &&
+      !_checkingEnd &&
+      !isRebuiltBookChapter(_chapter) &&
+      _index == _chapters.length - 1 &&
+      widget.book.sourceId != 'local';
+
   bool _canCross(int direction) {
     final index = _index + direction;
     return _ready &&
@@ -514,6 +693,7 @@ final class _BookReaderPageState extends State<BookReaderPage>
 
   void _cross(int direction, {bool lastPage = true}) {
     if (_canCross(direction)) {
+      if (_selection.isNotEmpty) _readerNotice('已离开选区所在章节');
       unawaited(
         _open(
           _chapters[_index + direction],
@@ -521,12 +701,7 @@ final class _BookReaderPageState extends State<BookReaderPage>
           lastImage: direction < 0 && lastPage,
         ),
       );
-    } else if (direction > 0 &&
-        _ready &&
-        !_checkingEnd &&
-        !isRebuiltBookChapter(_chapter) &&
-        _index == _chapters.length - 1 &&
-        widget.book.sourceId != 'local') {
+    } else if (direction > 0 && _selection.isEmpty && _canCheckEnd) {
       unawaited(_checkEnd());
     }
   }
@@ -578,11 +753,19 @@ final class _BookReaderPageState extends State<BookReaderPage>
         // Other channels may still be available.
       }
       try {
-        editions = await _books.alternatives(widget.book, token);
+        if (_chapters.length <= current && !token.isCancelled) {
+          editions = await _books.alternatives(
+            widget.book,
+            token,
+            timeLimit: const Duration(seconds: 30),
+          );
+        }
       } on Exception {
         // The current channel's result is still useful.
       }
-      if (!mounted || !_books.bookAllowed(widget.book)) return;
+      if (!mounted || token.isCancelled || !_books.bookAllowed(widget.book)) {
+        return;
+      }
       final newer = editions.where((edition) {
         final match = _books.matchingChapter(edition.chapters, _chapter);
         return match != null &&
@@ -604,34 +787,69 @@ final class _BookReaderPageState extends State<BookReaderPage>
     }
   }
 
-  void _page(int direction) {
+  void _endSelectionForTurn() {
+    if (_selecting) {
+      _setSelecting(false);
+    } else if (_selection.isNotEmpty) {
+      _viewport.currentState?.clearSelection();
+      _imageViewport.currentState?.clearSelection();
+    }
+  }
+
+  void _page(int direction, {bool immediate = false}) {
     _stopAutomation();
+    _endSelectionForTurn();
     if (_controls) {
       setState(() => _controls = false);
-      _paperFocus.requestFocus();
+      if (_selection.isEmpty && !_selecting) _paperFocus.requestFocus();
     }
     if (_images.isNotEmpty) {
-      _imageViewport.currentState?.turn(direction);
+      _imageViewport.currentState?.turn(direction, immediate: immediate);
     } else if (_ready) {
-      _viewport.currentState?.turn(direction);
+      _viewport.currentState?.turn(direction, immediate: immediate);
     }
   }
 
   void _toggleControls() {
     _stopAutomation();
+    if (_selection.isEmpty) ContextMenuController.removeAny();
     setState(() => _controls = !_controls);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) (_controls ? _contentsFocus : _paperFocus).requestFocus();
+      if (mounted && _selection.isEmpty && !_selecting) {
+        (_controls ? _contentsFocus : _paperFocus).requestFocus();
+      }
     });
   }
 
-  void _showMatch(TextRange match) {
+  void _setSelecting(bool value) {
+    if (!_ready || _selecting == value) return;
+    _stopAutomation();
+    if (!value) {
+      _viewport.currentState?.clearSelection();
+      _imageViewport.currentState?.clearSelection();
+    }
     setState(() {
-      _highlight = match;
+      _selecting = value;
       _controls = false;
     });
-    _viewport.currentState?.jumpToOffset(match.start);
+    _selectionLength.value = _selection.characters.length;
     _paperFocus.requestFocus();
+  }
+
+  void _selectionChanged(String value) {
+    _selection = value;
+    if (_selecting) _selectionLength.value = value.characters.length;
+  }
+
+  void _escapeReading() {
+    if (_selecting) {
+      _setSelecting(false);
+    } else if (_selection.isNotEmpty) {
+      _viewport.currentState?.clearSelection();
+      _imageViewport.currentState?.clearSelection();
+    } else if (_controls) {
+      _toggleControls();
+    }
   }
 
   void _readerNotice(String message) {
@@ -645,25 +863,26 @@ final class _BookReaderPageState extends State<BookReaderPage>
   }
 
   KeyEventResult _readingKey(FocusNode node, KeyEvent event) {
-    if (_controls || event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (_controls || event is KeyUpEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.select || key == LogicalKeyboardKey.enter) {
-      _toggleControls();
+      if (event is KeyDownEvent) _toggleControls();
       return KeyEventResult.handled;
     }
     if (HardwareKeyboard.instance.isAltPressed ||
         HardwareKeyboard.instance.isControlPressed) {
       return KeyEventResult.ignored;
     }
-    if (key == LogicalKeyboardKey.arrowRight ||
-        key == LogicalKeyboardKey.arrowDown ||
-        key == LogicalKeyboardKey.space) {
-      _page(1);
+    if (readerKeyDirection(key) case final direction?) {
+      if (event is KeyDownEvent) _page(direction);
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.arrowLeft ||
-        key == LogicalKeyboardKey.arrowUp) {
-      _page(-1);
+    if (key == LogicalKeyboardKey.home || key == LogicalKeyboardKey.end) {
+      final end = key == LogicalKeyboardKey.end;
+      _stopAutomation();
+      if (_selecting) _setSelecting(false);
+      _viewport.currentState?.jump(end ? 1 : 0);
+      _imageViewport.currentState?.jump(end);
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -676,6 +895,7 @@ final class _BookReaderPageState extends State<BookReaderPage>
     _style,
     _applyStyle,
     fontStore: _books.readerFonts,
+    comic: _images.isNotEmpty,
     onCleanupRules: () => showReadingCleanupRules(context, _books, widget.book),
     onClearCache: () async {
       _preloader.cancel();
@@ -688,30 +908,13 @@ final class _BookReaderPageState extends State<BookReaderPage>
     },
   );
 
-  Future<void> _cleanupSelection() async {
-    _stopAutomation();
-    try {
-      await editReadingCleanup(
-        context,
-        _books,
-        widget.book,
-        selected: _selection,
-        body: _text,
-      );
-    } on Exception {
-      if (mounted) _readerNotice('无法打开阅读净化规则');
-    }
-  }
-
-  String _cleanText(Book book, BookChapter chapter, String original) {
-    final cleaned = _books.readingCleanup.apply(widget.book, original);
-    // The original has already passed readWithFallback; check the result too.
-    if (cleaned == original) return original;
-    return _books.chapterPolicy.checkPrepared(book, chapter, cleaned);
-  }
+  String _cleanText(Book book, BookChapter chapter, String original) =>
+      cleanPreparedReadingText(_books, widget.book, book, chapter, original);
 
   void _schedulePreload() {
-    if (!_ready ||
+    if (widget.offlineOnly ||
+        !_ready ||
+        widget.workReading != null ||
         !_foreground ||
         _style.preloadChapters == 0 ||
         widget.book.sourceId == 'local' ||
@@ -771,7 +974,12 @@ final class _BookReaderPageState extends State<BookReaderPage>
   }
 
   Future<void> _quickStyle() => _editStyle(() async {
-    final more = await showReaderQuickStyle(context, _style, _applyStyle);
+    final more = await showReaderQuickStyle(
+      context,
+      _style,
+      _applyStyle,
+      paragraphs: _images.isEmpty,
+    );
     if (mounted && more == true) {
       await _fullSettings();
     }
@@ -794,15 +1002,29 @@ final class _BookReaderPageState extends State<BookReaderPage>
       _startAutomation();
     }
     try {
-      await _books.store.write('books_reader_preferences', _style.toJson());
+      await _books.store.write(readerPreferencesKey, _style.toJson());
     } on Exception {
       if (mounted) _readerNotice('阅读设置保存失败，请重试');
     }
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_speechOwner != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _speechAccessChanged();
+      });
+    }
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (_speech != null) {
+      _speech!.removeListener(_speechChangeListener);
+      _books.store.vault.removeListener(_speechAccessListener);
+    }
     _automation.dispose();
     _systemUi.restore();
     _saveTimer?.cancel();
@@ -812,12 +1034,15 @@ final class _BookReaderPageState extends State<BookReaderPage>
     _releaseReading();
     _books.readingCleanup.removeListener(_policyChanged);
     _savePosition();
+    _speechChapterHandoff?.cancel();
     _token?.cancel();
     _endToken?.cancel();
     _books.policy.removeListener(_policyChanged);
     _books.sourceRiskChanges.removeListener(_policyChanged);
+    unawaited(_speech?.stopOwned(_speechOwner));
     _paperFocus.dispose();
     _contentsFocus.dispose();
+    _selectionLength.dispose();
     _progress.dispose();
     super.dispose();
   }
@@ -861,10 +1086,30 @@ final class _BookReaderPageState extends State<BookReaderPage>
               _skipChapter(1),
           const SingleActivator(LogicalKeyboardKey.keyF, control: true):
               _showFind,
+          const SingleActivator(LogicalKeyboardKey.escape): _escapeReading,
+          const SingleActivator(
+            LogicalKeyboardKey.keyA,
+            control: true,
+            shift: true,
+            includeRepeats: false,
+          ): () =>
+              _setSelecting(!_selecting),
         },
-        child: Scaffold(
-          backgroundColor: palette.paper,
-          body: _readerBody(palette),
+        child: ReaderWakeScope(
+          active: _ready,
+          child: Scaffold(
+            backgroundColor: palette.paper,
+            body: PopScope(
+              canPop: !_selecting,
+              onPopInvokedWithResult: (popped, _) {
+                if (!popped && _selecting) _setSelecting(false);
+              },
+              child: BookBackGesture(
+                onBack: () => unawaited(Navigator.maybePop(context)),
+                child: _readerBody(palette),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -879,7 +1124,9 @@ final class _BookReaderPageState extends State<BookReaderPage>
       ReaderSafeArea(
         preferences: _style,
         child: Listener(
-          onPointerDown: (_) => _stopAutomation(),
+          onPointerDown: (event) {
+            _stopAutomation();
+          },
           onPointerSignal: (_) => _stopAutomation(),
           child: RepaintBoundary(child: _content(palette)),
         ),
@@ -891,6 +1138,17 @@ final class _BookReaderPageState extends State<BookReaderPage>
           right: 0,
           child: SafeArea(bottom: false, child: _topBar(palette)),
         ),
+      if (_selecting && !_controls && _ready)
+        Positioned(
+          right: 12,
+          top: 0,
+          child: SafeArea(
+            child: FilledButton.tonal(
+              onPressed: () => _setSelecting(false),
+              child: const Text('完成选择'),
+            ),
+          ),
+        ),
       if (_ready)
         Positioned(
           bottom: 0,
@@ -898,7 +1156,33 @@ final class _BookReaderPageState extends State<BookReaderPage>
           right: 0,
           child: SafeArea(
             top: false,
-            child: _controls ? _menu(palette) : _footer(palette),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ..._readerSpeechBars(palette),
+                if (_selecting)
+                  IgnorePointer(
+                    child: ValueListenableBuilder<int>(
+                      valueListenable: _selectionLength,
+                      builder: (_, count, _) => Text(
+                        count > 0
+                            ? '已选 $count 字'
+                            : readerUsesMouseSelection(context)
+                            ? '拖动鼠标选择文字'
+                            : '长按选词，拖动手柄调整',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: palette.ink,
+                          backgroundColor: palette.paper,
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  _controls ? _menu(palette) : _footer(palette),
+              ],
+            ),
           ),
         ),
     ],
@@ -955,6 +1239,9 @@ final class _BookReaderPageState extends State<BookReaderPage>
                 },
                 child: const Text('临时加载'),
               ),
+            if ((widget.offlineOnly || widget.workReading != null) &&
+                _marksAllowed())
+              TextButton(onPressed: _showChapters, child: const Text('打开章节目录')),
             if (_blockedChapter case final block?) ...[
               TextButton(
                 onPressed: () async {
@@ -991,313 +1278,102 @@ final class _BookReaderPageState extends State<BookReaderPage>
     if (_error != null) {
       return _readingError(palette);
     }
-    if (_images.isNotEmpty) {
-      return Focus(
-        focusNode: _paperFocus,
-        autofocus: !_controls,
-        onKeyEvent: _readingKey,
-        child: BookImageChapter(
-          key: _imageViewport,
-          loadImage: (address, token) => _books.chapterImageBytes(
-            _imageBook ?? widget.book,
-            address,
-            token,
-            chapter: _imageSourceChapter,
-            imageResponse: _imageResponses[address],
-          ),
-          images: _images,
-          segments: _mixedSegments,
-          mode: _style.mode,
-          animate: _style.animate,
-          textStyle: _style.bodyStyle.copyWith(color: palette.ink),
-          textAlign: _style.justify ? TextAlign.justify : TextAlign.start,
-          margin: _style.margin,
-          onMenu: _toggleControls,
-          initialFraction: _progress.value.fraction,
-          onProgress: (fraction) => _moved(readerProgress(fraction)),
-          onPrevious: () => _cross(-1),
-          onNext: () => _cross(1),
-        ),
-      );
-    }
     return Focus(
       focusNode: _paperFocus,
       autofocus: !_controls,
       onKeyEvent: _readingKey,
-      child: ReaderTapZones(
-        horizontal: _style.mode.horizontal,
-        selectionActive: () => _selection.isNotEmpty,
-        onTurn: _page,
-        onMenu: _toggleControls,
-        child: ReaderViewport(
-          key: _viewport,
-          text: _text,
-          titleLength: _chapter.title.length,
-          style: _style.bodyStyle.copyWith(color: palette.ink),
-          palette: palette,
-          mode: _style.mode,
-          animate: _style.animate,
-          texture: _style.texture,
-          margin: _style.margin,
-          align: _style.justify ? TextAlign.justify : TextAlign.start,
-          initial: _progress.value,
-          highlight: _highlight,
-          onProgress: _moved,
-          canCross: _canCross,
-          onBoundary: _cross,
-          onSelection: (selection) => _selection = selection,
-          onAnnotate: _addAnnotation,
-          onMark: _editTextMark,
-          marks: [
-            for (final mark in _textMarks)
-              if (mark.digest == _markDigest && mark.matches(_text)) mark,
-          ],
-          onCleanup: _cleanupSelection,
-        ),
-      ),
+      child: _images.isNotEmpty
+          ? _imageContent(palette)
+          : _textContent(palette),
     );
   }
 
-  Widget _topBar(ReaderPalette palette) => Material(
-    color: palette.paper,
-    elevation: 2,
-    child: Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 900),
-        child: Row(
-          children: [
-            BackButton(color: palette.ink),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      _books.bookAllowed(widget.book) ? _chapter.title : '阅读',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: palette.ink,
-                      ),
-                    ),
-                    if (_sourceStatus.isNotEmpty)
-                      Text(
-                        _sourceStatus,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11, color: palette.accent),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-            if (_ready) ...[
-              IconButton(
-                tooltip: '字号与排版',
-                color: palette.ink,
-                icon: const Icon(Icons.format_size),
-                onPressed: _quickStyle,
-              ),
-              IconButton(
-                tooltip: '标注与关联书签',
-                color: palette.ink,
-                icon: const Icon(Icons.border_color_outlined),
-                onPressed: _text.isEmpty ? null : _openTextMarks,
-              ),
-              IconButton(
-                tooltip: '书签与笔记',
-                color: palette.ink,
-                icon: const Icon(Icons.bookmarks_outlined),
-                onPressed: _annotations,
-              ),
-              IconButton(
-                tooltip: '添加书签或笔记',
-                color: palette.ink,
-                icon: const Icon(Icons.bookmark_add_outlined),
-                onPressed: _addAnnotation,
-              ),
-            ],
-          ],
-        ),
-      ),
+  Widget _imageContent(ReaderPalette palette) => BookImageChapter(
+    key: _imageViewport,
+    loadImage: (address, token) => _books.chapterImageBytes(
+      _imageBook ?? widget.book,
+      address,
+      token,
+      chapter: _imageSourceChapter,
+      offlineOnly: widget.offlineOnly,
+      imageResponse: _imageResponses[address],
     ),
+    images: _images,
+    segments: _mixedSegments,
+    mode: _style.mode.comicMode,
+    animate: _style.animate,
+    textStyle: _style.bodyStyle.copyWith(color: palette.ink),
+    textAlign: _style.justify ? TextAlign.justify : TextAlign.start,
+    margin: _style.margin,
+    selecting: _selecting,
+    onSelectionChanged: _selectionChanged,
+    onMenu: _toggleControls,
+    onTurn: _page,
+    onEndSelection: _endSelectionForTurn,
+    onWheelTurn: (direction) => _page(direction, immediate: true),
+    initialFraction: _progress.value.fraction,
+    initialPart: _progress.value.offset,
+    onPartChanged: (part) {
+      if (part == _progress.value.offset) return;
+      _moved(readerProgress(part / _comicPartCount, offset: part));
+    },
+    onPrevious: _canCross(-1) ? () => _cross(-1) : null,
+    onNext: _canCross(1) || _canCheckEnd ? () => _cross(1) : null,
+    nextLabel: _canCheckEnd ? '检测更新' : '下一章',
+    onContents: _showChapters,
   );
 
-  Widget _footer(ReaderPalette palette) => Center(
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 800),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 15),
-        child: ValueListenableBuilder<ReaderProgress>(
-          valueListenable: _progress,
-          builder: (context, progress, _) {
-            final label = !_style.status || !_ready
-                ? ''
-                : _images.isNotEmpty
-                ? '${_images.length} 张图片'
-                : _style.mode == ReaderTurnMode.scroll
-                ? '${(progress.fraction * 100).round()}%'
-                : '${progress.page} / ${progress.pages} 页';
-            return Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: palette.ink.withValues(alpha: .76),
-                    ),
-                  ),
-                ),
-                IconButton(
-                  tooltip: _autoRunning ? '停止自动阅读' : '阅读菜单',
-                  iconSize: 20,
-                  color: palette.ink,
-                  onPressed: !_ready
-                      ? null
-                      : _autoRunning
-                      ? _stopAutomation
-                      : _toggleControls,
-                  icon: Icon(
-                    _autoRunning
-                        ? Icons.pause_circle_outline
-                        : Icons.more_horiz,
-                  ),
-                ),
-                Expanded(
-                  child: ValueListenableBuilder<DateTime>(
-                    valueListenable: _minute,
-                    builder: (context, now, _) => Text(
-                      _style.status
-                          ? MaterialLocalizations.of(context).formatTimeOfDay(
-                              TimeOfDay.fromDateTime(now),
-                              alwaysUse24HourFormat: true,
-                            )
-                          : '',
-                      textAlign: TextAlign.right,
-                      maxLines: 1,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: palette.ink.withValues(alpha: .76),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            );
-          },
-        ),
-      ),
+  Widget _textContent(ReaderPalette palette) => ReaderTapZones(
+    horizontal: _style.mode.horizontal,
+    selecting: _selecting,
+    mouseBodyInset: (width) => readerBodyInset(width, _style.margin),
+    mouseTopGutter: 8,
+    mouseBottomGutter: 30,
+    turnOnWheel: (direction) =>
+        _viewport.currentState?.turnOnWheel(direction) == true,
+    prioritizeWheel: _style.mode != ReaderTurnMode.scroll,
+    selectionActive: () => _selection.isNotEmpty,
+    onEndSelection: _endSelectionForTurn,
+    onTurn: _page,
+    onWheelTurn: (direction) => _page(direction, immediate: true),
+    onMenu: _toggleControls,
+    child: ReaderViewport(
+      key: _viewport,
+      text: _text,
+      titleLength: _chapter.title.length,
+      style: _style.bodyStyle.copyWith(color: palette.ink),
+      palette: palette,
+      mode: _style.mode,
+      selecting: _selecting,
+      animate: _style.animate,
+      texture: _style.texture,
+      margin: _style.margin,
+      paragraphSpacing: _style.paragraphSpacing,
+      align: _style.justify ? TextAlign.justify : TextAlign.start,
+      initial: _progress.value,
+      highlight: _speech?.highlight == true
+          ? _lastSpoken ?? _highlight
+          : _highlight,
+      onProgress: _moved,
+      canCross: _canCross,
+      onBoundary: _cross,
+      onSelection: _selectionChanged,
+      onReadSelection: _readSelectionAction,
+      onCreativeSelection: _originalCreativeAvailable
+          ? _openOriginalCreative
+          : null,
+      onStorySelection:
+          _workContinuityReady && widget.workReading?.canEditStory == true
+          ? _openChapterContinuity
+          : null,
+      readingSelectionLabel: _readSelectionLabel,
+      onSpeakSelection: _canSpeak
+          ? (range) => _startSpeech(range.start, range.end)
+          : null,
+      onAnnotate: _addAnnotation,
+      onMark: _editTextMark,
+      marks: _marksOnCurrentText,
+      onCleanup: _cleanupSelection,
     ),
   );
-
-  Widget _menu(ReaderPalette palette) => Material(
-    color: palette.paper,
-    elevation: 4,
-    child: Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 800),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ValueListenableBuilder<ReaderProgress>(
-              valueListenable: _progress,
-              builder: (context, progress, _) {
-                final value = _seeking ?? progress.fraction;
-                return Row(
-                  children: [
-                    const SizedBox(width: 16),
-                    Text(
-                      '${_index + 1}/${_chapters.length} 章',
-                      style: TextStyle(color: palette.ink, fontSize: 12),
-                    ),
-                    Expanded(
-                      child: Slider(
-                        value: value,
-                        label: '${(value * 100).round()}%',
-                        activeColor: palette.accent,
-                        onChanged: _images.isNotEmpty
-                            ? null
-                            : (value) => setState(() => _seeking = value),
-                        onChangeEnd: _images.isNotEmpty
-                            ? null
-                            : (value) {
-                                setState(() => _seeking = null);
-                                _viewport.currentState?.jump(value);
-                              },
-                      ),
-                    ),
-                    Text(
-                      '${(value * 100).round()}%',
-                      style: TextStyle(color: palette.ink, fontSize: 12),
-                    ),
-                    const SizedBox(width: 16),
-                  ],
-                );
-              },
-            ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                IconButton(
-                  tooltip: '上一章',
-                  icon: const Icon(Icons.skip_previous_outlined),
-                  onPressed: _canCross(-1)
-                      ? () => _cross(-1, lastPage: false)
-                      : null,
-                ),
-                IconButton(
-                  focusNode: _contentsFocus,
-                  tooltip: '章节目录',
-                  icon: const Icon(Icons.list_alt_outlined),
-                  onPressed: _showChapters,
-                ),
-                if (_ready && _images.isEmpty && _text.isNotEmpty)
-                  IconButton(
-                    tooltip: '章内查找',
-                    icon: const Icon(Icons.search),
-                    onPressed: _showFind,
-                  ),
-                IconButton(
-                  tooltip: '阅读样式',
-                  icon: const Icon(Icons.format_size_outlined),
-                  onPressed: _settings,
-                ),
-                IconButton(
-                  tooltip: '下一章',
-                  icon: const Icon(Icons.skip_next_outlined),
-                  onPressed:
-                      _canCross(1) ||
-                          (_ready &&
-                              !_checkingEnd &&
-                              !isRebuiltBookChapter(_chapter) &&
-                              _index == _chapters.length - 1 &&
-                              widget.book.sourceId != 'local')
-                      ? () => _cross(1, lastPage: false)
-                      : null,
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
-}
-
-String _chapterText(String title, String body) {
-  final newline = body.indexOf('\n');
-  final first = newline == -1 ? body : body.substring(0, newline);
-  if (first.trim() != title.trim()) return '$title\n\n$body';
-  if (newline == -1) return title;
-  final rest = body
-      .substring(newline + 1)
-      .replaceFirst(RegExp(r'^(?:[ \t]*\r?\n)+'), '');
-  return rest.isEmpty ? title : '$title\n\n$rest';
 }

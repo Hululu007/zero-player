@@ -12,7 +12,12 @@ typedef MusicSourceSearch =
 
 /// Each source owns its deadline; slow sources never hold back partial results.
 final class MusicMultiSearch {
-  MusicMultiSearch(this.search, {this.timeout = const Duration(seconds: 12)});
+  MusicMultiSearch(
+    this.search, {
+    this.timeout = const Duration(seconds: 12),
+    this.concurrency = 3,
+  });
+  final int concurrency;
   final MusicSourceSearch search;
   final Duration timeout;
   static const providers = [
@@ -29,11 +34,14 @@ final class MusicMultiSearch {
     required CancellationToken cancellation,
     required void Function(String, MusicSearchResult?, Object?) onResult,
     Set<String> favorites = const {},
+    Set<String>? only,
   }) async {
+    final selected = providers.where((id) => only == null || only.contains(id));
     final ordered = [
-      ...providers.where(favorites.contains),
-      ...providers.where((id) => !favorites.contains(id)),
+      ...selected.where(favorites.contains),
+      ...selected.where((id) => !favorites.contains(id)),
     ];
+    if (ordered.isEmpty) return;
     var next = 0;
     Future<void> worker() async {
       while (!cancellation.isCancelled && next < ordered.length) {
@@ -70,6 +78,8 @@ final class MusicMultiSearch {
       }
     }
 
-    await Future.wait(List.generate(3, (_) => worker()));
+    await Future.wait(
+      List.generate(concurrency.clamp(1, ordered.length), (_) => worker()),
+    );
   }
 }

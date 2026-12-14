@@ -6,12 +6,21 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../../../core/network/cancellation_token.dart';
+import '../../../core/platform/android_book_document.dart';
+import '../../books/data/book_creative_drafts.dart';
+import '../../books/data/book_site_check.dart';
+import '../../books/domain/book.dart';
+import '../../books/domain/book_original.dart';
 import '../data/publication_catalogue.dart';
+import '../data/publication_documents.dart';
 import '../data/publication_share.dart';
 import '../data/publication_space.dart';
 import '../data/publication_store.dart';
 import '../data/publication_transfer.dart';
 import '../data/publication_website_target.dart';
+import '../data/publication_work_archive.dart';
+import '../data/publication_work_file.dart';
+import '../data/publication_zlibrary_catalogue.dart';
 import '../data/publication_zip.dart';
 import '../domain/acquisition_task.dart';
 import '../domain/publication.dart';
@@ -21,6 +30,8 @@ import 'publication_discovery.dart';
 import 'publication_library.dart';
 import 'publication_output.dart';
 import 'publication_website_access.dart';
+
+part 'publication_work_packages.dart';
 
 typedef PublicationFileSelection = ({PublicationSharedFile file, String? code});
 
@@ -57,7 +68,6 @@ final class PublicationWorkflow {
   final PublicationTransfer transfer;
   final bool android;
   static const channel = MethodChannel('zero_player/publications_worker');
-  static const _filePicker = MethodChannel('zero_player/publications_files');
   late final StreamSubscription<void> _sourceSubscription;
   final _imports = <String, CancellationToken>{};
   final _userCancelledImports = <String>{};
@@ -72,6 +82,14 @@ final class PublicationWorkflow {
   PublicationOutput? _autoOutput;
   Timer? _autoQueueTimer, _androidImportPoll;
   Future<void>? _autoRun;
+  Future<void>? _moduleSuspension;
+  bool _autoImportPaused = false;
+
+  bool get _canRunAutomaticImport =>
+      !_disposed &&
+      library.enabled &&
+      !_autoImportPaused &&
+      _autoOutput != null;
 
   void enableAutomaticImport(PublicationOutput output) {
     if (_autoOutput != null || _disposed) return;
@@ -83,8 +101,24 @@ final class PublicationWorkflow {
     _pollAndroidImports();
   }
 
+  /// Stops dispatch after the current file's import and save reach completion.
+  /// Keep staged files and their existing task generations available on resume.
+  void setAutomaticImportPaused(bool paused) {
+    if (_disposed || _autoImportPaused == paused) return;
+    _autoImportPaused = paused;
+    if (paused) {
+      _autoQueueTimer?.cancel();
+      _autoQueueTimer = null;
+      _androidImportPoll?.cancel();
+      _androidImportPoll = null;
+    } else {
+      _queueAutomaticImport();
+      _pollAndroidImports();
+    }
+  }
+
   void _queueAutomaticImport() {
-    if (_disposed || _autoOutput == null) return;
+    if (!_canRunAutomaticImport) return;
     _autoQueueTimer ??= Timer(const Duration(milliseconds: 250), () {
       _autoQueueTimer = null;
       if (_autoRun != null) {
@@ -96,14 +130,16 @@ final class PublicationWorkflow {
   }
 
   Future<void> _importPending() async {
+    final revision = library.moduleRevision;
     try {
-      if (_disposed || !discovery.allowed('')) return;
+      if (!_canRunAutomaticImport || !discovery.allowed('')) return;
       final pending = await store.pendingImports();
+      if (!_canRunAutomaticImport) return;
       if (pending.isNotEmpty) await initialize();
       final eligible = {for (final task in pending) (task.id, task.generation)};
       _autoAttempts.removeWhere((task) => !eligible.contains(task));
       for (final task in pending) {
-        if (_disposed || !discovery.allowed('')) return;
+        if (!_canRunAutomaticImport || !discovery.allowed('')) return;
         if (task.state != AcquisitionState.downloaded ||
             task.candidate.format == PublicationFormat.zip ||
             !_autoAttempts.add((task.id, task.generation))) {
@@ -119,6 +155,9 @@ final class PublicationWorkflow {
             await _autoOutput!.autoSave(digest, password: password);
           }
         } catch (_) {
+          if (!library.moduleAllowed(revision)) {
+            _autoAttempts.remove((task.id, task.generation));
+          }
           // finish records problems that need user input on the task.
         }
       }
@@ -128,13 +167,14 @@ final class PublicationWorkflow {
   }
 
   void _pollAndroidImports() {
-    if (!android || _autoOutput == null || _disposed) return;
+    if (!android || !_canRunAutomaticImport) return;
     _androidImportPoll ??= Timer(const Duration(seconds: 2), () async {
       _androidImportPoll = null;
-      if (_disposed) return;
+      if (!_canRunAutomaticImport) return;
       _queueAutomaticImport();
       try {
         await store.initialize();
+        if (!_canRunAutomaticImport) return;
         final active = await store.db.rows(
           "SELECT 1 FROM publication_tasks WHERE state IN ('resolving','downloading') "
           "OR (state='waiting' AND problem IS NULL) LIMIT 1",
@@ -198,7 +238,9 @@ final class PublicationWorkflow {
     String? code,
     String? baiduAccessToken,
     String? pdfPassword,
+    CancellationToken? entryAccess,
   }) {
+    entryAccess?.check();
     library.requireImport('$link ${file.name}');
     final edition = PublicationEdition(
       id: publicationId('share:$link:${file.id}'),
@@ -222,6 +264,7 @@ final class PublicationWorkflow {
       code: code,
       baiduAccessToken: baiduAccessToken,
       pdfPassword: pdfPassword,
+      entryAccess: entryAccess,
     );
   }
 
@@ -325,17 +368,27 @@ final class PublicationWorkflow {
     String? baiduAccessToken,
     String? pdfPassword,
     PublicationFailure? preflightFailure,
+    CancellationToken? entryAccess,
   }) async {
+    final revision = library.moduleRevision;
+    library.requireEnabled(revision);
     await initialize();
+    library.requireEnabled(revision);
     library.requireImport('${edition.title} ${edition.author}');
     if (preflightFailure == null || candidates.length > 1) {
       await runner.checkDownload?.call();
     }
+    library.requireEnabled(revision);
     final id = await store.addTask(
       edition,
       candidates,
       preflightFailure: preflightFailure,
+      validate: entryAccess?.check,
     );
+    if (!library.moduleAllowed(revision)) {
+      await runner.pause(id);
+      library.requireEnabled(revision);
+    }
     if (pdfPassword != null) _autoImportPasswords[id] = pdfPassword;
     if (preflightFailure == null || candidates.length > 1) {
       await start(
@@ -421,10 +474,15 @@ final class PublicationWorkflow {
     String? codeFor,
     String? baiduAccessToken,
   }) async {
+    final revision = library.moduleRevision;
+    library.requireEnabled(revision);
+    await waitForModuleSuspension();
+    library.requireEnabled(revision);
     await initialize();
     library.requireImport('');
     final task = await store.task(id);
     if (task == null ||
+        task.owner != null ||
         task.state == AcquisitionState.complete ||
         task.state == AcquisitionState.downloaded) {
       return;
@@ -436,12 +494,15 @@ final class PublicationWorkflow {
       );
     }
     await runner.checkDownload?.call();
+    library.requireEnabled(revision);
+    library.requireImport('');
     final bound = code == null && baiduAccessToken == null
         ? null
         : codeFor ?? task.candidate.id;
-    if (!android) {
-      runner.start(
+    if (!android || _needsForegroundAccount(task)) {
+      await runner.start(
         id,
+        generation: task.generation,
         code: code,
         codeFor: bound,
         baiduAccessToken: baiduAccessToken,
@@ -451,6 +512,7 @@ final class PublicationWorkflow {
     try {
       await channel.invokeMethod<void>('start', {
         'id': id,
+        'generation': task.generation,
         'code': ?code,
         'codeFor': ?bound,
         'baiduAccessToken': ?baiduAccessToken,
@@ -458,6 +520,10 @@ final class PublicationWorkflow {
       });
       _pollAndroidImports();
     } on PlatformException catch (error) {
+      if (!library.moduleAllowed(revision)) {
+        await runner.pause(id, generation: task.generation);
+        library.requireEnabled(revision);
+      }
       final problem = error.code == 'system_wait'
           ? PublicationProblem.systemWait
           : PublicationProblem.storage;
@@ -471,6 +537,8 @@ final class PublicationWorkflow {
   }
 
   Future<String> downloadFromWebsite(PublicationWebsiteSession session) async {
+    final revision = library.moduleRevision;
+    library.requireEnabled(revision);
     await initialize();
     await session.check();
     final target = session.target;
@@ -491,6 +559,8 @@ final class PublicationWorkflow {
         PublicationWebsiteTarget.forTask(target.source, current) == null) {
       throw const PublicationFailure(PublicationProblem.inUse);
     }
+    await waitForModuleSuspension();
+    library.requireEnabled(revision);
     await runner.resumeWebsite(current, session.lifetime, (
       candidate,
       source,
@@ -515,7 +585,7 @@ final class PublicationWorkflow {
   }
 
   Future<void> pause(AcquisitionTask task) async {
-    if (android) {
+    if (android && !_needsForegroundAccount(task)) {
       try {
         await channel.invokeMethod<void>('pause', {
           'id': task.id,
@@ -526,17 +596,16 @@ final class PublicationWorkflow {
           throw const FormatException('后台下载服务尚未就绪，请稍后暂停');
         }
         if (error.code != 'worker_unavailable') rethrow;
-        await store.db.write(
-          "UPDATE publication_tasks SET owner=NULL,state='paused',problem=? "
-          "WHERE id=? AND generation=? AND state IN ('waiting','resolving','downloading')",
-          [PublicationProblem.systemWait.name, task.id, task.generation],
-        );
+        await store.pauseUnavailableWorker(task);
         throw const FormatException('后台下载服务已停止，可继续下载');
       }
     } else {
       await runner.pause(task.id, generation: task.generation);
     }
   }
+
+  bool _needsForegroundAccount(AcquisitionTask task) =>
+      task.candidates.any((candidate) => isZlibrarySource(candidate.source));
 
   Future<void> removeTask(AcquisitionTask task) async {
     if (_imports.containsKey(task.id) || _archivesInUse.contains(task.id)) {
@@ -606,14 +675,27 @@ final class PublicationWorkflow {
     );
   });
 
-  Future<void> deleteRetainedArchive(AcquisitionTask task) =>
-      _withArchive(task, (current) async {
-        await space.removeTemporaries(current.id);
-        await store.db.write(
-          'UPDATE publication_tasks SET archive_kept=0 WHERE id=?',
-          [current.id],
-        );
-      });
+  Future<void> deleteRetainedArchive(
+    AcquisitionTask task,
+  ) => _withArchive(task, (current) async {
+    await space.removeTemporaries(current.id);
+    await store.db.write(
+      'UPDATE publication_tasks SET archive_kept=0,archive_evidence=NULL WHERE id=?',
+      [current.id],
+    );
+  });
+
+  Future<void> exportRetainedArchive(
+    AcquisitionTask task,
+    PublicationOutput output,
+  ) => _withArchive(task, (current) async {
+    if (current.candidate.format != PublicationFormat.zip) {
+      throw const PublicationFailure(PublicationProblem.invalid);
+    }
+    final evidence = current.archiveEvidence;
+    if (evidence == null) throw const FormatException('原 ZIP 缺少已登记的下载摘要');
+    await output.exportArchive(current, transfer.part(current.id), evidence);
+  });
 
   Future<T> _withArchive<T>(
     AcquisitionTask task,
@@ -636,6 +718,18 @@ final class PublicationWorkflow {
     }
   }
 
+  Future<File> _downloadedArchive(
+    AcquisitionTask task,
+    CancellationToken token, {
+    required bool keep,
+  }) async {
+    final file = transfer.part(task.id);
+    if (task.archiveEvidence case final evidence? when keep) {
+      await verifyPublicationArchive(file, evidence, token);
+    }
+    return file;
+  }
+
   Future<void> _confirmCandidate(AcquisitionCandidate candidate) async {
     if (candidate.source == 'manual') return;
     final source = await discovery.enabledSource(candidate.source);
@@ -656,9 +750,12 @@ final class PublicationWorkflow {
     String? pdfPassword,
     bool retainArchive = false,
   }) async {
+    final revision = library.moduleRevision;
+    library.requireEnabled(revision);
     await initialize();
     if (_imports.containsKey(task.id)) return;
     final current = await store.task(task.id);
+    library.requireEnabled(revision);
     if (current == null ||
         current.generation != task.generation ||
         current.state != AcquisitionState.downloaded ||
@@ -677,7 +774,7 @@ final class PublicationWorkflow {
       await _confirmCandidate(task.candidate);
       token.check();
       await store.updateTask(task, AcquisitionState.importing);
-      final archive = transfer.part(task.id);
+      final archive = await _downloadedArchive(current, token, keep: keep);
       final file = entry == null
           ? archive
           : await _extract(archive, entry, task.id, token, zipPassword);
@@ -698,6 +795,7 @@ final class PublicationWorkflow {
         task.id,
         token,
         edition: edition,
+        originalName: entry?.path,
         pdfPassword: pdfPassword,
         downloaded: true,
         task: task,
@@ -714,8 +812,13 @@ final class PublicationWorkflow {
       ]);
     } catch (error) {
       final current = await store.task(task.id);
+      final moduleRevoked = !library.moduleAllowed(revision);
       final cancelled =
-          error is RequestCancelled && _userCancelledImports.contains(task.id);
+          (error is RequestCancelled &&
+              (_userCancelledImports.contains(task.id) || moduleRevoked)) ||
+          (moduleRevoked &&
+              error is PublicationFailure &&
+              error.problem == PublicationProblem.moduleDisabled);
       if (current?.state != AcquisitionState.complete) {
         await _releaseExtracted(task.id, entry);
         await store.updateTask(
@@ -777,37 +880,36 @@ final class PublicationWorkflow {
     CancellationToken token, {
     required bool backup,
   }) async {
-    Future<void> release() => _filePicker
-        .invokeMethod<void>('release', owner)
-        .catchError((Object _) {});
-    final unlisten = token.listen(() => unawaited(release()));
     try {
       library.requireImport('');
-      final picked = await _filePicker.invokeMapMethod<String, Object?>(
-        'choose',
-        {'id': owner, 'backup': backup},
-      );
-      token.check();
-      if (picked == null) return null;
-      final rawName = picked['name'] as String? ?? '';
-      final name = p.posix.basename(rawName.replaceAll('\\', '/'));
-      final limit = backup
-          ? (name.toLowerCase().endsWith('.json')
-                ? PublicationBackup.maxBytes
-                : null)
-          : PublicationFormat.fromName(name)?.maxBytes;
-      if (limit == null) {
-        throw const PublicationFailure(PublicationProblem.unsupported);
-      }
-      library.requireImport(name);
-      final staged = await _stageAndroidDocument(
-        owner,
+      return await AndroidBookDocument.use(
+        backup
+            ? AndroidBookSelection.publicationBackup
+            : AndroidBookSelection.publication,
         token,
-        name,
-        limit,
-        picked['size'] as int?,
+        (document) async {
+          final name = document.name;
+          final limit = backup
+              ? (name.toLowerCase().endsWith('.json')
+                    ? PublicationBackup.maxBytes
+                    : null)
+              : PublicationWorkFile.hasExtension(name)
+              ? PublicationWorkFile.maxBytes
+              : PublicationFormat.fromName(name)?.maxBytes;
+          if (limit == null) {
+            throw const PublicationFailure(PublicationProblem.unsupported);
+          }
+          library.requireImport(name);
+          final staged = await _stageAndroidDocument(
+            owner,
+            token,
+            document,
+            limit,
+          );
+          return PublicationLocalDocument._(staged, name, owner);
+        },
+        owner: owner,
       );
-      return PublicationLocalDocument._(staged, name, owner);
     } on PlatformException catch (error) {
       token.check();
       throw PublicationFailure(
@@ -815,19 +917,17 @@ final class PublicationWorkflow {
             ? PublicationProblem.inUse
             : PublicationProblem.missing,
       );
-    } finally {
-      unlisten();
-      await release();
     }
   }
 
   Future<File> _stageAndroidDocument(
     String owner,
     CancellationToken token,
-    String name,
+    AndroidBookDocument document,
     int limit,
-    int? expected,
   ) async {
+    final name = document.name;
+    final expected = document.size;
     if (expected != null && (expected < 1 || expected > limit)) {
       throw const PublicationFailure(PublicationProblem.invalid);
     }
@@ -837,7 +937,15 @@ final class PublicationWorkflow {
     }
 
     var reserved = expected ?? math.min(limit, PublicationSpace.growthWindow);
-    await space.reserve(owner, reserved, authorize: authorize);
+    final evict =
+        !PublicationWorkFile.hasExtension(name) &&
+        PublicationFormat.fromName(name) != PublicationFormat.zip;
+    await space.reserve(
+      owner,
+      reserved,
+      authorize: authorize,
+      allowEviction: evict,
+    );
     final target = transfer.part(owner);
     await target.parent.create(recursive: true);
     final sink = await target.open(mode: FileMode.write);
@@ -846,7 +954,7 @@ final class PublicationWorkflow {
     try {
       while (true) {
         authorize();
-        final block = await _filePicker.invokeMethod<Uint8List>('read', owner);
+        final block = await document.readChunk();
         authorize();
         if (block == null) {
           throw const PublicationFailure(PublicationProblem.missing);
@@ -866,6 +974,7 @@ final class PublicationWorkflow {
             reserved,
             used: written,
             authorize: authorize,
+            allowEviction: evict,
           );
         }
         authorize();
@@ -893,7 +1002,16 @@ final class PublicationWorkflow {
     PublicationZipEntry? entry,
     String? zipPassword,
     String? pdfPassword,
+    bool retainArchive = false,
   }) {
+    if (retainArchive && entry != null) {
+      return importLocalWithArchive(
+        document,
+        entry,
+        zipPassword: zipPassword,
+        pdfPassword: pdfPassword,
+      );
+    }
     final owner = document._owner;
     if (owner == null) {
       return importLocal(
@@ -975,6 +1093,7 @@ final class PublicationWorkflow {
       type,
       owner,
       token,
+      originalName: entry?.path ?? document.name,
       pdfPassword: pdfPassword,
       confirmSource: source == null ? null : () => _confirmCandidate(source),
     );
@@ -984,7 +1103,10 @@ final class PublicationWorkflow {
     Future<T> Function(String owner, CancellationToken token) action, {
     String? source,
   }) async {
+    final revision = library.moduleRevision;
+    library.requireEnabled(revision);
     await initialize();
+    library.requireEnabled(revision);
     final id = newPublicationId();
     final token = _imports[id] = CancellationToken();
     _importFinished[id] = Completer<void>();
@@ -1006,15 +1128,21 @@ final class PublicationWorkflow {
     File file,
     PublicationFormat type,
     String id,
-    CancellationToken token,
-  ) async {
+    CancellationToken token, {
+    bool allowEviction = true,
+  }) async {
     final size = await file.length();
     if (size < 1 || size > type.maxBytes) {
       throw const PublicationFailure(PublicationProblem.invalid);
     }
     final target = transfer.part(id);
     await target.parent.create(recursive: true);
-    await space.reserve(id, size, authorize: () => library.requireImport(''));
+    await space.reserve(
+      id,
+      size,
+      authorize: () => library.requireImport(''),
+      allowEviction: allowEviction,
+    );
     final output = await target.open(mode: FileMode.write);
     var copied = 0;
     try {
@@ -1042,6 +1170,7 @@ final class PublicationWorkflow {
     CancellationToken token,
     String? key, {
     bool external = false,
+    bool allowEviction = true,
   }) async {
     await _releaseExtracted(id, entry);
     final staged = File(
@@ -1054,6 +1183,7 @@ final class PublicationWorkflow {
       occupied + entry.bytes,
       used: occupied,
       authorize: () => library.requireImport(''),
+      allowEviction: allowEviction,
     );
     await PublicationZip.extract(source, entry, staged, token, password: key);
     await space.checkpoint(id, occupied + entry.bytes);
@@ -1073,12 +1203,35 @@ final class PublicationWorkflow {
     );
   }
 
-  void revoke() {
-    if (_disposed) return;
+  static Future<void> pauseAndroidModule() =>
+      channel.invokeMethod<void>('pauseModule');
+
+  Future<void> waitForModuleSuspension() async => await _moduleSuspension;
+
+  Future<void> suspendModule() => _moduleSuspension ??= _suspendModule()
+      .whenComplete(() => _moduleSuspension = null);
+
+  Future<void> _suspendModule() async {
+    setAutomaticImportPaused(true);
+    await Future.wait([
+      Future<void>.sync(_cancelImports),
+      runner.pauseModule(),
+      if (android) pauseAndroidModule(),
+      for (final pending in _importFinished.values) pending.future,
+      ?_autoRun,
+    ]);
+  }
+
+  void _cancelImports() {
     _autoImportPasswords.clear();
     for (final token in _imports.values) {
       token.cancel();
     }
+  }
+
+  void revoke() {
+    if (_disposed) return;
+    _cancelImports();
     runner.cancelRunning();
     if (android) {
       unawaited(
@@ -1097,8 +1250,11 @@ final class PublicationWorkflow {
     for (final token in _imports.values) {
       token.cancel();
     }
-    await runner.close();
-    await Future.wait(_importFinished.values.map((pending) => pending.future));
-    await _autoRun;
+    await Future.wait([
+      runner.close(),
+      ?_moduleSuspension,
+      for (final pending in _importFinished.values) pending.future,
+      ?_autoRun,
+    ]);
   }
 }

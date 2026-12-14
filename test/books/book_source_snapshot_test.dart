@@ -73,6 +73,22 @@ void _sourceCommitRaces() {
 }
 
 void _configurationAndSuspensionRaces() {
+  test('a transaction refuses an unpublished source snapshot', () async {
+    final f = await _Fixture.create();
+    final paused = await f.pauseReload();
+    try {
+      await expectLater(
+        f.services.db.transaction(f.services.books.ensureSourceRiskLoaded),
+        throwsA(isA<ContentBlocked>()),
+      );
+    } finally {
+      paused.release.complete();
+      await paused.done;
+    }
+    await f.services.db.transaction(f.services.books.ensureSourceRiskLoaded);
+    expect(f.services.books.sourceAllowed(f.source), isTrue);
+  });
+
   test(
     'a configuration commit invalidates an older source and group snapshot',
     () async {

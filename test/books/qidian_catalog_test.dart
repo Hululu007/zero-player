@@ -273,62 +273,63 @@ void _mobileWork() {
     expect(small.weeklyRecommendations, '0');
   });
 
-  test('work page cover replaces the list thumbnail with the hi-res rendition', () {
-    String page(String head) =>
-        '<html><head>$head</head><body>'
-        '<script id="vite-plugin-ssr_pageContext" type="application/json">'
-        '${jsonEncode({
-          'pageContext': {
-            'pageProps': {
-              'pageData': {
-                'bookInfo': {'authorName': '辰东', 'bookName': '夜无疆'},
+  test(
+    'work page cover replaces the list thumbnail with the hi-res rendition',
+    () {
+      String page(String head) =>
+          '<html><head>$head</head><body>'
+          '<script id="vite-plugin-ssr_pageContext" type="application/json">'
+          '${jsonEncode({
+            'pageContext': {
+              'pageProps': {
+                'pageData': {
+                  'bookInfo': {'authorName': '辰东', 'bookName': '夜无疆'},
+                },
               },
             },
-          },
-        })}</script></body></html>';
-    const real = 'https://bookcover.yuewen.com/qdbimg/349573/1040765595/600';
-    expect(
-      parseQidianInfo(
-        page(
+          })}</script></body></html>';
+      const real = 'https://bookcover.yuewen.com/qdbimg/349573/1040765595/600';
+      expect(
+        parseQidianInfo(
+          page(
+            '<meta property="og:image" '
+            'content="//bookcover.yuewen.com/qdbimg/349573/1040765595/180">',
+          ),
+        ).cover,
+        real,
+      );
+      expect(
+        parseQidianInfo(
+          page('<script type="application/ld+json">{"image":"$real"}</script>'),
+        ).cover,
+        real,
+      );
+      expect(
+        parseQidianInfo(
+          page(
+            '<img src="//bookcover.yuewen.com/qdbimg/349573/1040765595/180" '
+            'class="detail__header-cover__img" alt="夜无疆">',
+          ),
+        ).cover,
+        real,
+      );
+      expect(
+        parseQidianInfo(
+          page('<meta property="og:image" content="//evil.test/cover.jpg">'),
+        ).cover,
+        isEmpty,
+      );
+      expect(
+        parseQidianInfo(
+          '<meta property="og:novel:book_name" content="夜无疆">'
           '<meta property="og:image" '
-          'content="//bookcover.yuewen.com/qdbimg/349573/1040765595/180">',
-        ),
-      ).cover,
-      real,
-    );
-    expect(
-      parseQidianInfo(
-        page(
-          '<script type="application/ld+json">{"image":"$real"}</script>',
-        ),
-      ).cover,
-      real,
-    );
-    expect(
-      parseQidianInfo(
-        page(
-          '<img src="//bookcover.yuewen.com/qdbimg/349573/1040765595/180" '
-          'class="detail__header-cover__img" alt="夜无疆">',
-        ),
-      ).cover,
-      real,
-    );
-    expect(
-      parseQidianInfo(
-        page('<meta property="og:image" content="//evil.test/cover.jpg">'),
-      ).cover,
-      isEmpty,
-    );
-    expect(
-      parseQidianInfo(
-        '<meta property="og:novel:book_name" content="夜无疆">'
-        '<meta property="og:image" '
-        'content="//bookcover.yuewen.com/qdbimg/349573/1040765595/180">'
-        '<div class="book-info"><h1>夜无疆</h1></div>',
-      ).cover,
-      real,
-    );
-  });
+          'content="//bookcover.yuewen.com/qdbimg/349573/1040765595/180">'
+          '<div class="book-info"><h1>夜无疆</h1></div>',
+        ).cover,
+        real,
+      );
+    },
+  );
 }
 
 void _cachedDiscovery() {
@@ -373,6 +374,7 @@ void _cachedDiscovery() {
           time.millisecondsSinceEpoch,
         ],
       );
+      await services.books.store.write('books_discovery_aggregate:text', false);
       await save(DateTime.now());
       String? opened;
       await tester.pumpWidget(

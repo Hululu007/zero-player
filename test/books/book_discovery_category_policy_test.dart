@@ -6,9 +6,14 @@ import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/app/app_services.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
+import 'package:zero_player/core/network/document_client.dart' show Document;
 import 'package:zero_player/core/persistence/app_database.dart';
 import 'package:zero_player/core/platform/protected_book_export.dart';
+import 'package:zero_player/features/books/data/book_chapter_pages.dart';
+import 'package:zero_player/features/books/data/book_download_coordinator.dart';
+import 'package:zero_player/features/books/data/book_download_source_health.dart';
 import 'package:zero_player/features/books/data/book_offline_export.dart';
+import 'package:zero_player/features/books/domain/book_download_plan.dart';
 import 'package:zero_player/core/persistence/installation_metadata.dart';
 import 'package:zero_player/features/books/data/books_repository.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
@@ -20,10 +25,12 @@ import 'package:zero_player/features/supervision/domain/supervision_rules.dart';
 import '../../test_support/verified_temp_directory.dart';
 import '../../test_support/comic_source_authorization.dart';
 
+part 'book_chapter_paging_cases.dart';
 part 'book_discovery_category_reading_cases.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  _chapterPagingTests();
   _mixedBookAccessTests();
   _staticBookAccessTests();
   _detailsTargetTests();
@@ -931,6 +938,7 @@ Future<void> _withFixture(Future<void> Function(_Fixture) body) async {
   final nextLinks = <String, String>{};
   final redirects = <String, String>{};
   final pages = <String, String>{};
+  final failures = <String, List<int>>{};
   final referers = <String, String?>{};
   final media = <String, (ContentType, List<int>)>{};
   final shuyinNavigation = <Map<String, String>>[];
@@ -965,6 +973,12 @@ Future<void> _withFixture(Future<void> Function(_Fixture) body) async {
       referers[request.uri.path] = request.headers.value(
         HttpHeaders.refererHeader,
       );
+      final errors = failures[request.uri.path];
+      if (errors != null && errors.isNotEmpty) {
+        request.response.statusCode = errors.removeAt(0);
+        await request.response.close();
+        return;
+      }
       final redirect = redirects[request.uri.path];
       if (redirect != null) {
         request.response.statusCode = 302;
@@ -1024,6 +1038,7 @@ Future<void> _withFixture(Future<void> Function(_Fixture) body) async {
               nextLinks,
               redirects,
               pages,
+              failures,
               referers,
               media,
               shuyinNavigation,
@@ -1061,6 +1076,7 @@ final class _Fixture {
     this.nextLinks,
     this.redirects,
     this.pages,
+    this.failures,
     this.referers,
     this.media,
     this.shuyinNavigation,
@@ -1072,6 +1088,7 @@ final class _Fixture {
   final Map<String, String> nextLinks;
   final Map<String, String> redirects;
   final Map<String, String> pages;
+  final Map<String, List<int>> failures;
   final Map<String, String?> referers;
   final Map<String, (ContentType, List<int>)> media;
   final List<Map<String, String>> shuyinNavigation, formRequests;

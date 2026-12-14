@@ -1,5 +1,5 @@
 import 'live_channel.dart';
-import 'channel_identity.dart';
+import 'channel_search.dart';
 import 'live_health.dart';
 import 'sports_channels.dart';
 
@@ -60,21 +60,10 @@ int compareChannels(LiveChannel a, LiveChannel b) {
   return result != 0 ? result : a.listId.compareTo(b.listId);
 }
 
-bool matchesChannel(LiveChannel c, String group, String query) {
-  final sports = sportsChannelTags(c);
-  if (!channelMatchesQuery(c.name, query) &&
-      !c.entries.any((entry) => channelMatchesQuery(entry.name, query)) &&
-      ![
-        c.listName,
-        ...c.categories,
-        ...c.languages,
-        ...c.resolutions,
-        ...sports,
-      ].any(
-        (text) => text.toLowerCase().contains(query.trim().toLowerCase()),
-      )) {
-    return false;
-  }
+bool matchesChannel(LiveChannel c, String group, String query) =>
+    matchesChannelGroup(c, group) && ChannelSearch(query).matches(c);
+
+bool matchesChannelGroup(LiveChannel c, String group) {
   if (group == '已移除') return c.health.removed;
   if (c.health.removed) return false;
   if (group == '已停用') return !c.health.enabled;
@@ -82,7 +71,9 @@ bool matchesChannel(LiveChannel c, String group, String query) {
     return {'unavailable', 'inconclusive'}.contains(c.health.availability.name);
   }
   if (!c.health.enabled) return false;
-  if (group == sportsChannelGroup) return sports.contains(sportsChannelGroup);
+  if (group == sportsChannelGroup) {
+    return sportsChannelTags(c).contains(sportsChannelGroup);
+  }
   return group == '全部' ||
       group == '收藏' && c.favorite ||
       group == '最近' && c.recent ||

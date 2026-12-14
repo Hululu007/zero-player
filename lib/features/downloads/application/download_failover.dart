@@ -1,3 +1,4 @@
+import '../../settings/domain/task_pool.dart';
 import 'dart:async';
 import 'dart:convert';
 import '../../../core/network/cancellation_token.dart';
@@ -124,7 +125,7 @@ final class DownloadFailover {
         List.generate(
           candidates.length.clamp(
             0,
-            settings.value.searchConcurrency.clamp(1, 4),
+            settings.value.limit(TaskPool.cinemaDownloadFallback),
           ),
           (_) => worker(),
         ),

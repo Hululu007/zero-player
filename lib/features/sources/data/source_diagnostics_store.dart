@@ -12,13 +12,25 @@ final class SourceDiagnosticsStore {
     SourceDiagnostics result, {
     bool applyPolicy = false,
   }) => db.atomic(() async {
-    final exists = await db.rows('SELECT id FROM sources WHERE id=?', [id]);
+    final exists = await db.rows(
+      'SELECT kind,endpoint,manual FROM sources WHERE id=?',
+      [id],
+    );
     if (exists.isEmpty) return;
     await db.customStatement('INSERT OR REPLACE INTO app_meta VALUES(?,?)', [
       'source_diagnostic:$id',
       jsonEncode(result.toJson()),
     ]);
     if (!applyPolicy) return;
+    // Keep the built-in Kanju choice on transient failures. A timeout or
+    // rate limit is not evidence that the source has gone away.
+    final source = exists.single;
+    if (result.state == 'inconclusive' &&
+        source['manual'] == 0 &&
+        source['kind'] == 'kanju' &&
+        source['endpoint'] == 'https://kanju3.com/') {
+      return;
+    }
     if (result.state == 'missingDomain') {
       await db.customStatement(
         'UPDATE source_overrides SET enabled=0 WHERE source_id=?',

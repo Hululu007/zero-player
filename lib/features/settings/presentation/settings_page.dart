@@ -4,6 +4,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'book_parallelism_dialog.dart';
+import '../domain/task_pool.dart';
+import '../domain/settings_validation.dart';
 import 'package:flutter/services.dart';
 import '../../../core/diagnostics/local_error_log.dart';
 import '../../playback/application/playback_journal.dart';
@@ -11,9 +14,15 @@ import 'package:go_router/go_router.dart';
 import '../../../app/app_services.dart';
 import '../../../app/app_version.dart';
 import '../../../app/app_layout.dart';
+import '../../../app/app_destinations.dart';
+import '../../../app/list_keyboard_navigation.dart';
+import '../../../app/module_sources.dart';
 import '../../../app/widgets.dart';
 import '../../../core/platform/file_transfer.dart';
 import 'home_preferences.dart';
+import 'app_home_preference.dart';
+import 'offline_speech_setting.dart';
+import 'model_services_page.dart';
 import '../domain/app_fonts.dart';
 import '../../../app/navigation_guide.dart';
 import 'disclaimer_dialog.dart';
@@ -22,110 +31,495 @@ import 'content_filter_setting.dart';
 import 'lan_access_dialog.dart';
 import '../../music/domain/music_match.dart';
 import 'book_cover_cache_setting.dart';
+import '../../books/application/book_prompt_templates.dart';
+import '../../books/presentation/book_prompt_templates_page.dart';
 import '../../books/presentation/book_text_policy_dialog.dart';
+import '../../books/presentation/reader_speech_cache_dialog.dart';
+import '../../books/presentation/reader_style.dart';
+
+enum SettingsModule {
+  cinema('/'),
+  live('/live'),
+  radio('/radio'),
+  music('/music'),
+  reading('/reading'),
+  comics('/comics'),
+  audiobooks('/audiobooks'),
+  publications('/publications'),
+  cloud('/cloud-resources'),
+  local('/local');
+
+  const SettingsModule(this.path);
+
+  final String path;
+
+  static SettingsModule? forPath(String path) =>
+      values.where((module) => module.path == path).firstOrNull;
+
+  String get label =>
+      appDestinations.firstWhere((entry) => entry.$1 == path).$2;
+
+  IconData get icon =>
+      appDestinations.firstWhere((entry) => entry.$1 == path).$3;
+}
+
+Future<void> showModuleSettings(
+  BuildContext context,
+  AppServices services,
+  SettingsModule module,
+) {
+  final page = SettingsPage(services: services);
+  return page._open(
+    context,
+    '${module.label}设置',
+    (context) => page._moduleOptions(context, module),
+  );
+}
 
 final class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key, required this.services});
   final AppServices services;
+
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: services.settings,
-    builder: (context, _) {
-      final settings = services.settings.value;
-      return ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          ListTile(
-            leading: const Icon(Icons.dns_outlined),
-            title: const Text('视频源与订阅'),
-            subtitle: const Text('候选、手动接口、导入、健康状态'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => context.push('/sources'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.shield_outlined),
-            title: const Text('监管模式'),
-            subtitle: const Text('密码保护、屏蔽频道和关键词、恢复码'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => context.push('/supervision'),
-          ),
-          ..._appearanceOptions(context),
-          ListTile(
-            leading: const Icon(Icons.lan_outlined),
-            title: const Text('局域网访问授权'),
-            subtitle: const Text('仅允许明确授权的局域网媒体服务'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => showLanAccess(context, services),
-          ),
-          _choice(
-            context,
-            '发现页推荐',
-            'recommendation',
-            settings.recommendation,
-            const {'douban': '豆瓣', 'off': '关闭'},
-          ),
-          _toggle(context, '自动播放下一集', 'autoplay', settings.autoplay),
-          HomePreferences(services: services),
-          ..._musicOptions(context),
-          _toggle(
-            context,
-            '片段自动跳过',
-            'skip',
-            settings.skip,
-            subtitle: '仅适用于同一来源、线路与接近的剧集时长',
-          ),
-          _toggle(
-            context,
-            '过滤显式广告分片',
-            'adFilter',
-            settings.adFilter,
-            subtitle: '实验功能：只处理无加密静态 TS 单清单的成对 CUE 标记；不支持时保留原视频。离线文件保留完整原片。',
-          ),
-          AdultFilterSetting(
-            policy: services.contentPolicy,
-            access: services.installationAccess,
-          ),
-          ContentFilterSetting(services: services),
-          ListTile(
-            leading: const Icon(Icons.find_replace),
-            title: const Text('小说文本敏感替换'),
-            subtitle: const Text('验证监管密码后管理关键词或整段替换，保留原文'),
-            onTap: () => showBookTextReplacements(context, services.books),
-          ),
-          const Divider(),
-          _toggle(context, '边播边缓存 HLS 分片', 'cache', settings.cache),
-          ..._cacheOptions(context),
-          _choice(context, '可淘汰缓存容量', 'cacheMiB', '${settings.cacheMiB}', {
-            for (final value in {128, 256, 512, 1024, 2048, settings.cacheMiB})
-              '$value': '$value MiB',
-          }, numeric: true),
-          ..._readingOptions(context),
-          _downloadLimit(context, settings.downloadMiB),
-          _toggle(
-            context,
-            '允许计费网络下载',
-            'allowMetered',
-            settings.allowMetered,
-            subtitle: 'Android 离开前台会暂停下载，返回后可手动恢复',
-          ),
-          ListTile(
-            title: const Text('清理可淘汰缓存'),
-            subtitle: const Text(
-              '包含书籍封面；保留下载任务和正在使用的媒体。清理 Android 本地视频副本后需重新选择',
-            ),
-            trailing: const Icon(Icons.cleaning_services_outlined),
-            onTap: () => perform(context, _clearCache, success: '缓存已清理'),
-          ),
-          const Divider(),
-          ..._performanceOptions(context),
-          ..._runtimeOptions(context),
-          ..._dataActions(context),
-          const Divider(),
-          ..._helpActions(context),
-        ],
-      );
-    },
+  Widget build(BuildContext context) => ListView(
+    padding: const EdgeInsets.all(20),
+    children: [
+      _section(context, '通用', Icons.tune, _generalOptions),
+      _section(context, '监管', Icons.shield_outlined, _supervisionOptions),
+      _section(context, '模块设置', Icons.apps_outlined, _moduleList),
+    ],
   );
+
+  Future<void> _open(
+    BuildContext context,
+    String title,
+    List<Widget> Function(BuildContext) options,
+  ) => Navigator.of(context, rootNavigator: true).push<void>(
+    MaterialPageRoute<void>(
+      builder: (_) => Scaffold(
+        appBar: AppBar(title: Text(title)),
+        body: SafeArea(
+          child: PageListNavigation(
+            child: ListenableBuilder(
+              listenable: Listenable.merge([
+                services.settings,
+                services.supervision,
+              ]),
+              builder: (context, _) => ListView(
+                padding: const EdgeInsets.all(20),
+                children: options(context),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Widget _section(
+    BuildContext context,
+    String title,
+    IconData icon,
+    List<Widget> Function(BuildContext) options,
+  ) => ListTile(
+    leading: Icon(icon),
+    title: Text(title),
+    trailing: const Icon(Icons.chevron_right),
+    onTap: () => _open(context, title, options),
+  );
+
+  List<Widget> _generalOptions(BuildContext context) => [
+    _section(context, '启动与模块', Icons.home_outlined, _startupOptions),
+    _section(context, '外观与输入', Icons.palette_outlined, _appearanceOptions),
+    _section(context, '网络与存储', Icons.storage_outlined, _networkOptions),
+    if (services.platform.android || Platform.isWindows)
+      ListTile(
+        leading: const Icon(Icons.settings_ethernet),
+        title: const Text('模型服务'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => Navigator.of(context, rootNavigator: true).push<void>(
+          MaterialPageRoute(
+            builder: (_) => ModelServicesPage(
+              store: services.modelServices,
+              supervision: services.supervision,
+            ),
+          ),
+        ),
+      ),
+    ListTile(
+      leading: const Icon(Icons.notes_outlined),
+      title: const Text('阅读提示词'),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => Navigator.of(context, rootNavigator: true).push<void>(
+        MaterialPageRoute(
+          builder: (_) => BookPromptTemplatesPage(
+            templates: BookPromptTemplates.global(
+              services.db,
+              authorizeChange: () =>
+                  services.supervision.require(SensitiveOperation.settings),
+            ),
+            authorize: (context, change) => runSensitive(
+              context,
+              services.supervision,
+              SensitiveOperation.settings,
+              change,
+            ),
+            textAllowed: services.contentPolicy.textAllowed,
+            accessChanges: services.contentPolicy,
+            assistantUsesTemplates:
+                services.bookReadingAssistant?.supportsCustomPrompts == true,
+          ),
+        ),
+      ),
+    ),
+    _section(context, '备份与诊断', Icons.monitor_heart_outlined, _backupOptions),
+    _section(context, '帮助', Icons.help_outline, _helpActions),
+  ];
+
+  List<Widget> _startupOptions(BuildContext context) => [
+    AppHomePreference(services: services),
+    for (final module in SettingsModule.values)
+      if (module != SettingsModule.publications ||
+          !services.platform.television)
+        _moduleEnabled(context, module),
+    if (!usesCompactNavigation(context, services.platform))
+      _toggle(
+        context,
+        '启动时沉浸全屏',
+        'startFullscreen',
+        services.settings.value.startFullscreen,
+        subtitle: '下次启动生效；当前会话可用 Esc、F11 或顶部按钮退出全屏',
+      ),
+  ];
+
+  List<Widget> _supervisionOptions(BuildContext context) => [
+    ListTile(
+      leading: const Icon(Icons.admin_panel_settings_outlined),
+      title: const Text('监管模式'),
+      subtitle: const Text('密码保护、屏蔽频道和关键词、恢复码'),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => context.push('/supervision'),
+    ),
+    AdultFilterSetting(
+      policy: services.contentPolicy,
+      access: services.installationAccess,
+    ),
+    ContentFilterSetting(services: services),
+    ListTile(
+      leading: const Icon(Icons.find_replace),
+      title: const Text('小说文本敏感替换'),
+      subtitle: const Text('验证监管密码后管理关键词或整段替换，保留原文'),
+      onTap: () => showBookTextReplacements(context, services.books),
+    ),
+  ];
+
+  List<Widget> _moduleList(BuildContext context) => [
+    for (final module in SettingsModule.values)
+      ListTile(
+        leading: Icon(module.icon),
+        title: Text(module.label),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => showModuleSettings(context, services, module),
+      ),
+  ];
+
+  List<Widget> _moduleOptions(BuildContext context, SettingsModule module) {
+    final options = switch (module) {
+      SettingsModule.cinema => [
+        _moduleEnabled(context, module),
+        ..._cinemaOptions(context),
+      ],
+      SettingsModule.music => [
+        _moduleEnabled(context, module),
+        _moduleSourcesEntry(context, module),
+        ..._musicOptions(context),
+      ],
+      SettingsModule.reading => [
+        _moduleEnabled(context, module),
+        _moduleSourcesEntry(context, module),
+        _readerStyleEntry(context),
+        if (services.platform.android || Platform.isWindows)
+          const OfflineSpeechSetting(),
+        if (services.platform.android || Platform.isWindows)
+          ListTile(
+            title: const Text('朗读缓存'),
+            trailing: const Icon(Icons.chevron_right),
+            enabled: services.settings.value.networkNovelsEnabled,
+            onTap: () => _showSpeechCache(context),
+          ),
+        _readingSourcesEntry(context),
+      ],
+      SettingsModule.comics => [
+        _moduleEnabled(context, module),
+        _moduleSourcesEntry(context, module),
+        _readerStyleEntry(context, comic: true),
+        _readingSourcesEntry(context),
+      ],
+      SettingsModule.audiobooks => [
+        _moduleEnabled(context, module),
+        _moduleSourcesEntry(context, module),
+        _readingSourcesEntry(context),
+      ],
+      SettingsModule.publications => [
+        if (services.platform.television)
+          const ListTile(title: Text('电视端暂不提供出版图书'))
+        else ...[
+          _moduleEnabled(context, module),
+          _readerStyleEntry(context, rich: true),
+          if (services.platform.android || Platform.isWindows)
+            const OfflineSpeechSetting(),
+          _toggle(
+            context,
+            '自动将出版下载任务入库',
+            'publicationAutomaticImport',
+            services.settings.value.publicationAutomaticImport,
+            subtitle: services.settings.value.publicationsEnabled
+                ? '关闭后，已下载文件保留在任务中，可手动入库。正在入库的文件会继续处理完成。'
+                : '出版图书已停用，重新启用后将应用这里保存的偏好。',
+            enabled: services.settings.value.publicationsEnabled,
+          ),
+        ],
+        _networkEntry(context),
+      ],
+      SettingsModule.local => [
+        _moduleEnabled(context, module),
+        _videoGestures(context),
+        _networkEntry(context),
+      ],
+      SettingsModule.live || SettingsModule.radio => [
+        _moduleEnabled(context, module),
+        _moduleSourcesEntry(context, module),
+        _networkEntry(context),
+      ],
+      SettingsModule.cloud => [
+        _moduleEnabled(context, module),
+        _networkEntry(context),
+      ],
+    };
+    if (module != SettingsModule.local &&
+        !(module == SettingsModule.publications &&
+            services.platform.television)) {
+      final group = TaskGroup.values.byName(module.name);
+      options.insert(1, parallelismEntry(context, services.settings, group));
+    }
+    return options;
+  }
+
+  Future<void> _showSpeechCache(BuildContext context) async {
+    bool allowed() => services.settings.value.networkNovelsEnabled;
+    if (!allowed()) return;
+    await showReaderSpeechCache(
+      context,
+      cache: services.books.speechCache,
+      allowed: allowed,
+      changes: services.settings,
+    );
+  }
+
+  Widget _moduleSourcesEntry(BuildContext context, SettingsModule module) =>
+      ListTile(
+        leading: const Icon(Icons.dns_outlined),
+        title: const Text('渠道管理'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: services.availableDestination(module.path)
+            ? () => showModuleSources(context, services, module.path)
+            : null,
+      );
+
+  Widget _networkEntry(BuildContext context) =>
+      _section(context, '网络与存储', Icons.storage_outlined, _networkOptions);
+
+  Widget _readingSourcesEntry(BuildContext context) =>
+      _section(context, '阅读来源', Icons.source_outlined, _readingSourceOptions);
+
+  Widget _moduleEnabled(BuildContext context, SettingsModule module) {
+    final settings = services.settings.value;
+    const readingEffect = '关闭后拦截模块入口并暂停下载，已保存的阅读进度会保留。';
+    final (key, enabled, effect) = switch (module) {
+      SettingsModule.cinema => (
+        'cinemaEnabled',
+        settings.cinemaEnabled,
+        '关闭后暂停点播、下载和渠道检测，保留已保存的进度。',
+      ),
+      SettingsModule.live => (
+        'liveEnabled',
+        settings.liveEnabled,
+        '关闭后停止直播播放和直播频道更新。',
+      ),
+      SettingsModule.radio => (
+        'radioEnabled',
+        settings.radioEnabled,
+        '关闭后停止广播播放和频道更新，保留收藏。',
+      ),
+      SettingsModule.music => (
+        'musicEnabled',
+        settings.musicEnabled,
+        '关闭后停止播放并暂停下载，保留播放记录和文件。',
+      ),
+      SettingsModule.cloud => (
+        'cloudResourcesEnabled',
+        settings.cloudResourcesEnabled,
+        '关闭后取消网盘搜索和下载，保留已保存文件和适用的续传分片。',
+      ),
+      SettingsModule.reading => (
+        'networkNovelsEnabled',
+        settings.networkNovelsEnabled,
+        readingEffect,
+      ),
+      SettingsModule.comics => (
+        'networkComicsEnabled',
+        settings.networkComicsEnabled,
+        readingEffect,
+      ),
+      SettingsModule.audiobooks => (
+        'networkAudiobooksEnabled',
+        settings.networkAudiobooksEnabled,
+        '关闭后拦截模块入口并暂停下载，当前听书进度会保留。',
+      ),
+      SettingsModule.publications => (
+        'publicationsEnabled',
+        settings.publicationsEnabled,
+        '关闭后暂停出版图书任务，保留已下载文件及阅读进度。网盘可继续浏览和直接保存。',
+      ),
+      SettingsModule.local => (
+        'localVideoEnabled',
+        settings.localVideoEnabled,
+        '关闭后暂停本地播放并保留进度，也会拦截系统打开文件。',
+      ),
+    };
+    return _toggle(
+      context,
+      '启用${module.label}',
+      key,
+      enabled,
+      subtitle: effect,
+    );
+  }
+
+  Widget _readerStyleEntry(
+    BuildContext context, {
+    bool rich = false,
+    bool comic = false,
+  }) => ListTile(
+    leading: const Icon(Icons.text_fields),
+    title: const Text('默认阅读样式'),
+    subtitle: const Text('与阅读器共用设置，保存后在下次打开的阅读器中生效'),
+    trailing: const Icon(Icons.chevron_right),
+    onTap: () => perform(context, () async {
+      final books = services.books;
+      var initial = const ReaderPreferences();
+      try {
+        final data = await books.store.read(readerPreferencesKey);
+        if (data is Map) initial = ReaderPreferences.fromJson(data);
+      } on FormatException {
+        // A malformed record can be replaced after the reader changes a value.
+      }
+      if (!context.mounted) return;
+      var selected = initial;
+      await showReaderSettings(
+        context,
+        initial,
+        (value) => selected = value,
+        rich: rich,
+        comic: comic,
+        fontStore: books.readerFonts,
+      );
+      if (!identical(initial, selected)) {
+        await books.store.write(readerPreferencesKey, selected.toJson());
+      }
+    }),
+  );
+
+  List<Widget> _cinemaOptions(BuildContext context) {
+    final settings = services.settings.value;
+    return [
+      ListTile(
+        leading: const Icon(Icons.dns_outlined),
+        title: const Text('视频源与订阅'),
+        subtitle: const Text('候选、手动接口、导入、健康状态'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => context.push('/sources'),
+      ),
+      _choice(
+        context,
+        '影院推荐',
+        'recommendation',
+        settings.recommendation,
+        const {'douban': '豆瓣', 'off': '关闭'},
+      ),
+      HomePreferences(services: services),
+      _toggle(context, '自动播放下一集', 'autoplay', settings.autoplay),
+      _toggle(
+        context,
+        '片段自动跳过',
+        'skip',
+        settings.skip,
+        subtitle: '仅适用于同一来源、线路与接近的剧集时长',
+      ),
+      _toggle(
+        context,
+        '过滤显式广告分片',
+        'adFilter',
+        settings.adFilter,
+        subtitle: '实验功能：只处理无加密静态 TS 单清单的成对 CUE 标记；不支持时保留原视频。离线文件保留完整原片。',
+      ),
+      _toggle(context, '边播边缓存 HLS 分片', 'cache', settings.cache),
+      ..._cacheOptions(context),
+      ..._videoDownloadOptions(context),
+      _videoGestures(context),
+    ];
+  }
+
+  List<Widget> _networkOptions(BuildContext context) {
+    final settings = services.settings.value;
+    return [
+      ListTile(
+        leading: const Icon(Icons.lan_outlined),
+        title: const Text('局域网访问授权'),
+        subtitle: const Text('仅允许明确授权的局域网媒体服务'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => showLanAccess(context, services),
+      ),
+      _section(context, '自动刷新与检测', Icons.sync, _automaticOptions),
+      _section(
+        context,
+        '分模块并发设置',
+        Icons.tune,
+        (context) => [
+          for (final group in TaskGroup.values)
+            if (group != TaskGroup.publications ||
+                !services.platform.television)
+              parallelismEntry(context, services.settings, group),
+        ],
+      ),
+      ..._performanceOptions(context),
+      _downloadLimit(context, settings.downloadMiB),
+      _toggle(
+        context,
+        '允许计费网络下载',
+        'allowMetered',
+        settings.allowMetered,
+        subtitle: 'Android 离开前台会暂停下载，返回后可手动恢复',
+      ),
+      _choice(context, '可淘汰缓存容量', 'cacheMiB', '${settings.cacheMiB}', {
+        for (final value in {128, 256, 512, 1024, 2048, settings.cacheMiB})
+          '$value': '$value MiB',
+      }, numeric: true),
+      ..._bookCoverCacheOptions(context),
+      ListTile(
+        title: const Text('清理可淘汰缓存'),
+        subtitle: const Text('包含书籍封面；保留下载任务和正在使用的媒体。清理 Android 本地视频副本后需重新选择'),
+        trailing: const Icon(Icons.cleaning_services_outlined),
+        onTap: () => perform(context, _clearCache, success: '缓存已清理'),
+      ),
+    ];
+  }
+
+  List<Widget> _backupOptions(BuildContext context) => [
+    ..._dataActions(context),
+    ..._runtimeOptions(context),
+  ];
+
   List<Widget> _runtimeOptions(BuildContext context) => [
     if (services.platform.android)
       ListTile(
@@ -189,7 +583,7 @@ final class SettingsPage extends StatelessWidget {
           '$value': '$value MiB',
       }, numeric: true);
 
-  List<Widget> _readingOptions(BuildContext context) {
+  List<Widget> _bookCoverCacheOptions(BuildContext context) {
     final limit = services.settings.value.bookCoverCacheMiB;
     return [
       _choice(context, '书籍封面缓存容量', 'bookCoverCacheMiB', '$limit', {
@@ -197,12 +591,32 @@ final class SettingsPage extends StatelessWidget {
           '$value': value == 0 ? '关闭' : '$value MiB',
       }, numeric: true),
       BookCoverCacheSetting(services: services, limitMiB: limit),
+    ];
+  }
+
+  List<Widget> _readingSourceOptions(BuildContext context) {
+    final settings = services.settings.value;
+    final supervision = services.supervision;
+    final certificatesRequired = supervision.enabled || supervision.corrupted;
+    return [
+      _toggle(
+        context,
+        '书源自动网页抽查',
+        'bookSiteAutoCheck',
+        settings.bookSiteAutoCheck,
+        subtitle: !settings.backgroundProbe
+            ? '已保存的偏好。请先在「网络与存储 → 自动刷新与检测」开启后台检测源可用性。'
+            : '定期检查已启用书源的首页；管理书源期间暂停。',
+      ),
       _toggle(
         context,
         '阅读聚合使用已确认的证书',
         'bookAggregateCertificateExceptions',
-        services.settings.value.bookAggregateCertificateExceptions,
-        subtitle: '证书失效时默认跳过。可在单个渠道记住证书后开启；监管模式下始终校验。',
+        settings.bookAggregateCertificateExceptions && !certificatesRequired,
+        subtitle: certificatesRequired
+            ? '当前监管策略强制校验证书。'
+            : '证书失效时默认跳过。可在单个渠道记住证书后开启。',
+        enabled: !certificatesRequired,
       ),
     ];
   }
@@ -261,14 +675,6 @@ final class SettingsPage extends StatelessWidget {
           leading: Icon(Icons.phone_android),
           title: Text('手机导航'),
           subtitle: Text('浏览时保留系统栏；向下浏览隐藏底栏，向上浏览恢复。视频播放仍可全屏。'),
-        )
-      else
-        _toggle(
-          context,
-          '启动时沉浸全屏',
-          'startFullscreen',
-          settings.startFullscreen,
-          subtitle: '下次启动生效；当前会话可用 Esc、F11 或顶部按钮退出全屏',
         ),
       _choice(
         context,
@@ -323,7 +729,70 @@ final class SettingsPage extends StatelessWidget {
       subtitle: const Text('项目定位、第三方资源及版权反馈渠道'),
       onTap: () => showResourceDisclaimer(context),
     ),
+    ListTile(
+      title: const Text('Zero Player $appVersion'),
+      subtitle: const Text('AGPL-3.0-or-later · 本地数据 · 无需独立后端'),
+      onTap: () => showLicensePage(
+        context: context,
+        applicationName: 'Zero Player',
+        applicationVersion: appBuildVersion,
+        applicationLegalese: 'AGPL-3.0-or-later\n媒体依赖许可见源码 NOTICE.md',
+      ),
+    ),
   ];
+
+  List<Widget> _automaticOptions(BuildContext context) {
+    final s = services.settings.value;
+    return [
+      const ListTile(
+        title: Text('关闭后仍可手动刷新和检测'),
+        subtitle: Text('刷新广播或直播列表时会逐条检测需要复查的线路，可能产生较多网络请求。'),
+      ),
+      _toggle(
+        context,
+        '自动刷新广播列表',
+        'radioAutoRefresh',
+        s.radioAutoRefresh,
+        subtitle: '打开广播时，更新缺少本地列表或超过 24 小时的订阅。',
+      ),
+      _toggle(
+        context,
+        '自动刷新内置直播列表',
+        'liveAutoRefresh',
+        s.liveAutoRefresh,
+        subtitle: '打开直播时，更新缺少本地列表或超过 24 小时的内置订阅。',
+      ),
+      _toggle(
+        context,
+        '自动刷新点播订阅',
+        'subscriptionAutoRefresh',
+        s.subscriptionAutoRefresh,
+        subtitle: '启动或启用影院时，按订阅周期更新到期的来源。其中的直播列表仅在开启直播自动刷新后更新。',
+      ),
+      _toggle(
+        context,
+        '后台检测源可用性',
+        'backgroundProbe',
+        s.backgroundProbe,
+        subtitle: '定期复检影院渠道，包括暂未启用的渠道。书源首页抽查还需在「阅读来源」中开启。',
+      ),
+      _toggle(
+        context,
+        '选源时自动测速',
+        'cinemaPickerAutoCheck',
+        s.cinemaPickerAutoCheck,
+        subtitle: '选择影片来源时，检测候选渠道的接口延迟。',
+      ),
+      if (!services.platform.television)
+        _toggle(
+          context,
+          '自动检测出版图书渠道',
+          'publicationAutoCheckEnabled',
+          s.publicationAutoCheckEnabled,
+          subtitle: '打开出版图书的渠道页时，检查超过 24 小时未检测的已启用渠道。',
+        ),
+    ];
+  }
 
   List<Widget> _performanceOptions(BuildContext context) {
     final s = services.settings.value;
@@ -335,19 +804,18 @@ final class SettingsPage extends StatelessWidget {
           '当前允许 HTTP 来源及 HTTPS 降级为 HTTP 的跳转。观看内容、搜索词和为同源配置的凭据可能明文传输；请优先选择可信的 HTTPS 来源。跨源跳转不会转发源站凭据。',
         ),
       ),
-      _choice(context, '搜索并发数', 'searchConcurrency', '${s.searchConcurrency}', {
-        for (var i = 1; i <= 16; i++) '$i': '$i 路',
-      }, numeric: true),
-      _toggle(
-        context,
-        '后台检测源可用性',
-        'backgroundProbe',
-        s.backgroundProbe,
-        subtitle: '低优先级检测来源，并定期抽查已启用书源首页；监管期间仅检查允许的内置文字源',
-      ),
       _choice(
         context,
-        '渠道接口检测并发数',
+        '影院搜索并发数',
+        'searchConcurrency',
+        '${s.searchConcurrency}',
+        {for (var i = 1; i <= 16; i++) '$i': '$i 路'},
+        numeric: true,
+      ),
+
+      _choice(
+        context,
+        '影院手动渠道检测并发数',
         'probeConcurrency',
         '${s.probeConcurrency}',
         {for (var i = 1; i <= 16; i++) '$i': '$i 路'},
@@ -355,12 +823,26 @@ final class SettingsPage extends StatelessWidget {
       ),
       _choice(
         context,
-        '片内线路检测并发数',
+        '影院片内线路检测并发数',
         'lineProbeConcurrency',
         '${s.lineProbeConcurrency}',
         {for (var i = 1; i <= 16; i++) '$i': '$i 路'},
         numeric: true,
       ),
+    ];
+  }
+
+  Widget _videoGestures(BuildContext context) => _toggle(
+    context,
+    '播放屏幕手势',
+    'gestures',
+    services.settings.value.gestures,
+    subtitle: '在线与本地视频共用；横滑快进，竖滑调节音量或亮度，长按倍速。',
+  );
+
+  List<Widget> _videoDownloadOptions(BuildContext context) {
+    final s = services.settings.value;
+    return [
       _toggle(
         context,
         '下载失败自动换源',
@@ -384,13 +866,6 @@ final class SettingsPage extends StatelessWidget {
           {for (var i = 1; i <= 4; i++) '$i': '$i 集'},
           numeric: true,
         ),
-      _toggle(
-        context,
-        '播放屏幕手势',
-        'gestures',
-        s.gestures,
-        subtitle: '横滑快进，右侧竖滑音量，左侧竖滑画面亮度，长按倍速',
-      ),
     ];
   }
 
@@ -443,16 +918,6 @@ final class SettingsPage extends StatelessWidget {
       subtitle: const Text('先校验预览，再替换本地配置；下载文件保留'),
       onTap: () => _restore(context),
     ),
-    ListTile(
-      title: const Text('Zero Player $appVersion'),
-      subtitle: const Text('AGPL-3.0-or-later · 本地数据 · 无需独立后端'),
-      onTap: () => showLicensePage(
-        context: context,
-        applicationName: 'Zero Player',
-        applicationVersion: appBuildVersion,
-        applicationLegalese: 'AGPL-3.0-or-later\n媒体依赖许可见源码 NOTICE.md',
-      ),
-    ),
   ];
   Widget _choice(
     BuildContext context,
@@ -497,24 +962,26 @@ final class SettingsPage extends StatelessWidget {
     String key,
     bool value, {
     String? subtitle,
+    bool enabled = true,
   }) => SwitchListTile(
     title: Text(title),
     subtitle: subtitle == null ? null : Text(subtitle),
     value: value,
-    onChanged: (v) => perform(
-      context,
-      () => runSensitive(
-        context,
-        services.supervision,
-        SensitiveOperation.settings,
-        () => services.settings.update({key: v}),
-        needed:
-            key == 'filterAdult' && !v ||
-            key == 'backgroundProbe' ||
-            key == 'bookSiteAutoCheck' ||
-            key == 'bookAggregateCertificateExceptions',
-      ),
-    ),
+    onChanged: !enabled
+        ? null
+        : (v) => perform(
+            context,
+            () => runSensitive(
+              context,
+              services.supervision,
+              SensitiveOperation.settings,
+              () => services.settings.update({key: v}),
+              needed:
+                  key == 'filterAdult' && !v ||
+                  automaticCheckSettings.contains(key) ||
+                  key == 'bookAggregateCertificateExceptions',
+            ),
+          ),
   );
   Future<void> _backup(BuildContext context) => perform(context, () async {
     if (!await confirm(

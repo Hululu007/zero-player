@@ -1,10 +1,57 @@
 part of 'books_repository.dart';
 
 extension _BookRepositoryMediaAccess on BooksRepository {
+  Future<List<int>> _coverBytes(Book book, CancellationToken token) async {
+    await ensureSourceRiskLoaded();
+    final qidianBook = book.sourceId == qidianRecommendationId;
+    final source = qidianBook ? null : await _active(book);
+    final uri = qidianBook
+        ? qidian.coverUri(book)
+        : source!.resolve(book.uri, book.cover, media: true);
+    Future<void> validate(CancellationToken cancellation) async {
+      cancellation.check();
+      if (!bookAllowed(book) ||
+          (qidianBook ? !qidian.allows(book) : !sourceAllowed(source!)) ||
+          await _blocked(book.sourceId)) {
+        throw const ContentBlocked();
+      }
+      cancellation.check();
+    }
+
+    await validate(token);
+    final key = coverCache.key(book.title, book.author, uri);
+    final bytes = await coverCache.obtain(
+      key,
+      scope: (book.id, _sourceConfigurationRevision),
+      token: token,
+      fetch: (cancellation) async {
+        await validate(cancellation);
+        final bytes = await withRequestPriority(
+          RequestPriority.background,
+          () async {
+            if (qidianBook) return qidian.cover(book, cancellation);
+            return (await client.fetch(
+              source!,
+              uri,
+              cancellation,
+              media: true,
+              maxBytes: 2 * 1024 * 1024,
+            )).bytes;
+          },
+        );
+        await validate(cancellation);
+        return bytes;
+      },
+    );
+    await validate(token);
+    return bytes;
+  }
+
   Future<List<Uri>> _guardedChapterImages(
     Book book,
     BookChapter chapter,
     CancellationToken token, {
+    bool offlineOnly = false,
     void Function(Uri, Document)? onImageResponse,
   }) async {
     await ensureSourceRiskLoaded();
@@ -14,6 +61,9 @@ extension _BookRepositoryMediaAccess on BooksRepository {
     if (offline != null && offline.isNotEmpty) {
       await _authorizeOfflineImages(book, offline, token, chapter);
       return offline;
+    }
+    if (offlineOnly) {
+      throw const FormatException('本章没有离线图片，请返回详情页下载。');
     }
     final source = await _active(book);
     return _withBookRequestGuard(
@@ -64,6 +114,7 @@ extension _BookRepositoryMediaAccess on BooksRepository {
     Book book,
     Uri image,
     CancellationToken token, {
+    bool offlineOnly = false,
     BookChapter? chapter,
     int maxBytes = BookResourceLimits.imageBytes,
     bool fresh = false,
@@ -90,6 +141,9 @@ extension _BookRepositoryMediaAccess on BooksRepository {
         maxBytes,
       );
       if (offline != null) return offline;
+    }
+    if (offlineOnly) {
+      throw const FormatException('本机图片缺失或损坏，请重新下载。');
     }
     final source = await _active(book);
     final uri = source.requestTarget(image, media: true);

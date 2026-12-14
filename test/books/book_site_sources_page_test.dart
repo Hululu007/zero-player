@@ -10,18 +10,176 @@ import 'package:zero_player/core/persistence/installation_metadata.dart';
 import 'package:zero_player/features/books/application/book_site_checks.dart';
 import 'package:zero_player/features/books/data/aoaostar_book_catalog.dart';
 import 'package:zero_player/features/books/data/book_site_inspection.dart';
+import 'package:zero_player/features/books/data/book_store.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 import 'package:zero_player/features/books/presentation/book_sources_page.dart';
 
 import '../../test_support/verified_temp_directory.dart';
 
 void main() {
+  _maintenanceTests();
   _siteRecordStatusTests();
   _quarantineReviewPageTests();
   _sourceListPolicyRaceTests();
   _ruleCluePageTests();
   _pageScriptClueTests();
   _domainSaleCluePageTests();
+}
+
+void _maintenanceTests() {
+  test(
+    'management reuses unchanged rows only, never a removed or replaced source',
+    () async {
+      final db = AppDatabase.memory();
+      addTearDown(db.close);
+      final store = BookStore(db);
+      final cache = BookSourceRowCache();
+      final source = _source('原始渠道', 'row-cache.example');
+      final key = 'books_source:${source.id}';
+      Future<List<BookSourceEntry>> read() =>
+          store.sources(const [], rowCache: cache);
+      await store.write(key, {'source': source.toJson(), 'enabled': true});
+      final first = (await read()).single;
+      expect((await read()).single, same(first));
+      await store.write(key, {
+        'source': {...source.toJson(), 'name': '更新后的渠道'},
+        'group': '本机标签',
+        'enabled': false,
+      });
+      final replaced = (await read()).single;
+      expect(replaced.source.name, '更新后的渠道');
+      expect(replaced.group, '本机标签');
+      expect(replaced.enabled, isFalse);
+      expect(
+        await store.sources(const [], enabledOnly: true, rowCache: cache),
+        isEmpty,
+      );
+      final builtin = BookSource.fromJson(source.toJson(), builtin: true);
+      expect(
+        (await store.sources([builtin], rowCache: cache)).single.source,
+        same(builtin),
+      );
+      expect((await read()).single.source.name, '更新后的渠道');
+      await store.write(key, {'source': source.toJson(), 'removed': true});
+      expect(await read(), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'rapid maintenance toggles keep a single refresh and selection follows the category',
+    (tester) async {
+      late VerifiedTempDirectory temp;
+      late AppServices services;
+      final sources = [
+        for (var i = 0; i < 120; i++)
+          _source('维护样本$i', 'maintenance-$i.example'),
+      ];
+      final assessed = _source('现场标记样本', 'assessed-source.example');
+      await tester.runAsync(() async {
+        temp = await VerifiedTempDirectory.create('book-maintenance-ui-');
+        services = AppServices.scoped(temp.directory, AppDatabase.memory());
+        await services.db.write(
+          'INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)',
+          [installationAccessKey, upgradedInstallationAccess],
+        );
+        await services.supervision.load();
+        await services.settings.load();
+        await services.settings.update({'filterAdult': false});
+        await _skipCatalogSeed(services);
+        await services.books.importSources([...sources, assessed]);
+        await services.books.markSourceRisk(assessed, adult: true);
+      });
+      final release = Completer<void>();
+      var hold = false;
+      var active = 0;
+      var reads = 0;
+      addTearDown(() async {
+        if (!release.isCompleted) release.complete();
+        await _close(tester, services, temp);
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: BookSourcesPage(
+            services: services,
+            kind: BookKind.text,
+            afterSourceReadForTesting: () async {
+              reads++;
+              if (!hold) return;
+              active++;
+              await release.future;
+              active--;
+            },
+          ),
+        ),
+      );
+      await _openSourceSearch(tester);
+      await tester.enterText(find.byType(TextField).first, '维护样本');
+      await _waitFor(tester, () => find.text('维护样本0').evaluate().isNotEmpty);
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('来源操作').evaluate().length, lessThan(20));
+      final initial = reads;
+      for (var i = 0; i < 20; i++) {
+        await tester.tap(find.text('渠道维护'));
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(find.text('网页抽查'), i.isEven ? findsOneWidget : findsNothing);
+      }
+      expect(reads, initial);
+      hold = true;
+      await tester.runAsync(
+        () => services.books.store.write('books_refresh_test', 1),
+      );
+      await _waitFor(tester, () => active == 1);
+      for (var i = 2; i < 5; i++) {
+        await tester.runAsync(
+          () => services.books.store.write('books_refresh_test', i),
+        );
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        expect(active, 1);
+      }
+      hold = false;
+      release.complete();
+      await _waitFor(tester, () => reads >= initial + 2);
+      await tester.tap(find.text('批量选择'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('全选筛选结果'));
+      await tester.pumpAndSettle();
+      expect(find.text('清空 120 项'), findsOneWidget);
+      await tester.tap(find.text('来源分类'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('普通'));
+      await tester.pumpAndSettle();
+      expect(find.text('没有符合条件的来源'), findsOneWidget);
+      expect(find.text('清空 0 项'), findsOneWidget);
+      await tester.tap(find.widgetWithText(ActionChip, '普通'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('待核实'));
+      await tester.pumpAndSettle();
+      expect(find.text('维护样本0'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).first, assessed.name);
+      await tester.pumpAndSettle();
+      expect(find.text('没有符合条件的来源'), findsOneWidget);
+      await tester.tap(find.text('待核实'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('可能含成人内容'));
+      await tester.pumpAndSettle();
+      expect(
+        find.widgetWithText(CheckboxListTile, assessed.name),
+        findsOneWidget,
+      );
+      await tester.runAsync(
+        () => services.settings.update({'filterAdult': true}),
+      );
+      await tester.pump();
+      expect(
+        find.widgetWithText(CheckboxListTile, assessed.name),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
 
 void _siteRecordStatusTests() {

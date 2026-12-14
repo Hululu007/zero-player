@@ -154,7 +154,7 @@ void _renderAndAdvance() {
     expect(find.textContaining('格式无法解码', skipOffstage: false), findsNothing);
     await tester.dragUntilVisible(
       find.text('下一章'),
-      find.byType(ListView),
+      find.byType(CustomScrollView),
       const Offset(0, -400),
     );
     await tester.pump(const Duration(milliseconds: 300));
@@ -192,7 +192,7 @@ void _scrollProgress() {
     await tester.pump(const Duration(milliseconds: 16));
     await tester.pump(const Duration(milliseconds: 250));
     expect(fraction, greaterThan(0));
-    await tester.drag(find.byType(ListView), const Offset(0, -500));
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -500));
     await tester.pump(const Duration(milliseconds: 300));
     expect(fraction, greaterThan(0));
     final saved = fraction;

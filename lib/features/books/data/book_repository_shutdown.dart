@@ -30,11 +30,18 @@ Future<void> _closeBooksRepository(BooksRepository books) async {
   // Register shutdown and cancel in the same event-loop segment; waiting for
   // one batch must not delay cancelling another already registered scan.
   synchronousStep(() => books._sourceRiskChanges.value++);
+  for (final token in books._moduleTokens.keys.toList()) {
+    synchronousStep(token.cancel);
+  }
   final siteScan = books._siteScanLease;
   if (siteScan != null) synchronousStep(siteScan.token.cancel);
   for (final token in books._supervisedScans.toList()) {
     synchronousStep(token.cancel);
   }
+  await step(() => books.configuredSpeech?.close());
+  await step(() async {
+    await Future.wait(books._chapterModelWork.map((done) => done.future));
+  });
   if (siteScan != null) await step(() => siteScan.done.future);
   await step(() async {
     await Future.wait(books._supervisedScanDone.map((done) => done.future));
@@ -44,6 +51,9 @@ Future<void> _closeBooksRepository(BooksRepository books) async {
       books._pendingEvidenceMutations.map((done) => done.future),
     );
   });
+  await step(() async {
+    await Future.wait(books._sourceRiskReloads.map((done) => done.future));
+  });
   await step(() => books.policy.removeListener(books._coverPolicyChanged));
   await step(() => books.policy.removeListener(books._discoveryPolicyChanged));
   await step(
@@ -52,9 +62,12 @@ Future<void> _closeBooksRepository(BooksRepository books) async {
   await step(() => books._downloadGuard?.dispose());
   await step(books._bookPolicy.dispose);
   await step(books._sourceRiskChanges.dispose);
+  await step(books._moduleChanges.dispose);
+  synchronousStep(books._requests.close);
   await step(books._http.close);
   await step(books.audioFiles.close);
   synchronousStep(books.readingCleanup.dispose);
+  await step(books.store.finishReadingPositionWrites);
   synchronousStep(books.store.vault.dispose);
   await step(books.coverCache.waitForIdle);
 

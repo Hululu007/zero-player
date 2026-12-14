@@ -566,7 +566,7 @@ final class _PlayerPageState extends State<PlayerPage>
       await controller.select(
         index,
         matches.single,
-        position: controller.originalPosition,
+        position: controller.reopenPosition,
       );
     } else {
       final selected = await showDialog<int>(

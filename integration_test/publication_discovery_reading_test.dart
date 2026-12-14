@@ -10,6 +10,7 @@ import 'package:zero_player/features/books/presentation/rich_reader_page.dart';
 import 'package:zero_player/features/publications/application/publication_workflow.dart';
 import 'package:zero_player/features/publications/data/publication_aozora_catalogue.dart';
 import 'package:zero_player/features/publications/data/publication_dushupai_catalogue.dart';
+import 'package:zero_player/features/publications/data/publication_zlibrary_catalogue.dart';
 import 'package:zero_player/features/publications/domain/acquisition_task.dart';
 import 'package:zero_player/features/publications/domain/publication.dart';
 import 'package:zero_player/features/publications/presentation/publications_page.dart';
@@ -19,6 +20,41 @@ import '../test_support/publication_catalogue_fixture.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets(
+    'Z-Library channel logs in from its failed task and downloads the same book',
+    (tester) => withPublicationCatalogue(
+      (fixture) => _withApp(tester, (_) async {
+        await _selectChannel(tester, 'Z-Library · .sk');
+        await _tap(tester, find.text('下载 PDF'));
+        await _tap(tester, find.text('查看任务'));
+        await _tap(tester, find.text('登录并重试'));
+        await _wait(tester, find.text('https://zh.z-library.sk'));
+        await tester.enterText(
+          find.widgetWithText(TextField, '邮箱'),
+          'reader@example.org',
+        );
+        await tester.enterText(find.widgetWithText(TextField, '密码'), 'fixture');
+        await _tap(tester, find.widgetWithText(FilledButton, '登录'));
+        await _tap(tester, find.text('打开图书'));
+        await _wait(tester, find.byType(RichReaderPage));
+        await _wait(tester, find.text('1 / 2'));
+        expect(
+          fixture.requests.where((uri) => uri.path == '/eapi/user/login'),
+          hasLength(1),
+        );
+        expect(
+          fixture.requests.any(
+            (uri) =>
+                uri.host == 'download.example.org' && uri.path == '/book.pdf',
+          ),
+          isTrue,
+        );
+      }, builtin: zlibrarySkSource),
+      host: 'zh.z-library.sk',
+      extraHosts: {'download.example.org'},
+      respond: _serveZlibrary,
+    ),
+  );
   testWidgets(
     'aggregate search keeps its active requests when source settings change',
     (tester) => withPublicationCatalogue(
@@ -176,6 +212,51 @@ void main() {
       respond: _serve,
     ),
   );
+}
+
+Future<void> _serveZlibrary(HttpRequest request) async {
+  final response = request.response;
+  final path = request.uri.path;
+  if (path == '/book.pdf' && request.cookies.isEmpty) {
+    await _serve(request);
+    return;
+  }
+  final body = await utf8.decoder.bind(request).join();
+  final data = switch (path) {
+    '/eapi/book/most-popular' => {
+      'success': 1,
+      'books': [
+        {
+          'id': 123,
+          'hash': 'aabbcc',
+          'title': 'Reference PDF',
+          'extension': 'pdf',
+        },
+      ],
+    },
+    '/eapi/user/login'
+        when Uri.splitQueryString(body)['email'] == 'reader@example.org' &&
+            Uri.splitQueryString(body)['password'] == 'fixture' =>
+      {
+        'success': 1,
+        'user': {'id': 42, 'remix_userkey': 'fixture_session'},
+      },
+    '/eapi/book/123/aabbcc/file'
+        when request.cookies.any(
+          (cookie) => cookie.value == 'fixture_session',
+        ) =>
+      {
+        'success': 1,
+        'file': {
+          'downloadLink': 'https://download.example.org/book.pdf',
+          'extension': 'pdf',
+        },
+      },
+    _ => {'success': 0, 'error': 'Please login'},
+  };
+  response.headers.contentType = ContentType.json;
+  response.write(jsonEncode(data));
+  await response.close();
 }
 
 Future<void> _seedWebsiteTask(AppServices services) async {

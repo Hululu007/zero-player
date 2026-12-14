@@ -1,9 +1,67 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:zero_player/features/publications/data/publication_download_filter.dart';
 import 'package:zero_player/features/publications/domain/publication.dart';
 import 'package:zero_player/features/publications/presentation/publication_catalog_cards.dart';
 
 void main() {
+  test('format and download route must match the same entry', () {
+    final edition = PublicationEdition(
+      id: 'mixed',
+      title: 'Mixed',
+      candidates: [
+        AcquisitionCandidate(
+          source: 'direct',
+          format: PublicationFormat.pdf,
+          link: Uri.https('catalogue.test', '/file'),
+        ),
+      ],
+      resources: [
+        PublicationResource(
+          source: 'share',
+          label: '夸克网盘',
+          format: PublicationFormat.epub,
+          link: Uri.https('pan.quark.cn', '/s/example'),
+        ),
+        PublicationResource(
+          source: 'direct',
+          label: 'Kindle',
+          link: Uri.https('catalogue.test', '/ebook.AZW3'),
+        ),
+        PublicationResource.lookup(
+          source: 'lookup',
+          link: Uri.https('catalogue.test', '/detail.zip'),
+        ),
+      ],
+    );
+    bool found(PublicationDownloadFilter route, PublicationFormat format) =>
+        route.matches(edition, format: format);
+    expect(
+      found(PublicationDownloadFilter.direct, PublicationFormat.pdf),
+      isTrue,
+    );
+    expect(
+      found(PublicationDownloadFilter.direct, PublicationFormat.epub),
+      isFalse,
+    );
+    expect(
+      found(PublicationDownloadFilter.quark, PublicationFormat.epub),
+      isTrue,
+    );
+    expect(
+      found(PublicationDownloadFilter.cloud, PublicationFormat.pdf),
+      isFalse,
+    );
+    expect(
+      found(PublicationDownloadFilter.direct, PublicationFormat.mobi),
+      isTrue,
+    );
+    expect(
+      found(PublicationDownloadFilter.all, PublicationFormat.zip),
+      isFalse,
+    );
+  });
+
   testWidgets('catalogue cards open deferred and secondary guest entries', (
     tester,
   ) async {

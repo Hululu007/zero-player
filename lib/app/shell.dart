@@ -7,17 +7,19 @@ import 'app_services.dart';
 import 'application_fullscreen.dart';
 import 'app_layout.dart';
 import 'mobile_bottom_navigation.dart';
-import 'navigation_guide.dart';
 import 'reading_navigation.dart';
+import 'app_destinations.dart';
 import 'module_sources.dart';
-import '../features/books/domain/book.dart';
+import 'module_search.dart';
 import '../features/books/presentation/book_download_management_page.dart';
 import '../features/books/presentation/book_page_route.dart';
 import '../features/radio/presentation/radio_mini_player.dart';
 import '../features/music/presentation/music_player.dart';
 import '../features/books/presentation/audiobook_player_page.dart';
+import '../features/settings/presentation/settings_page.dart';
 
 const _destinations = [
+  ('/discover', '发现', Icons.explore_outlined),
   ('/', '影院', Icons.movie_outlined),
   ('/live', '直播', Icons.live_tv),
   ('/radio', '广播', Icons.radio_outlined),
@@ -38,12 +40,14 @@ final class AppShell extends StatefulWidget {
     required this.child,
     required this.scaffoldKey,
     this.onKeyboardBack,
+    this.onKeyboardEscape,
   });
   final AppServices services;
   final String location;
   final Widget child;
   final GlobalKey<ScaffoldState> scaffoldKey;
   final VoidCallback? onKeyboardBack;
+  final VoidCallback? onKeyboardEscape;
   @override
   State<AppShell> createState() => _AppShellState();
 }
@@ -51,6 +55,7 @@ final class AppShell extends StatefulWidget {
 final class _AppShellState extends State<AppShell> {
   GlobalKey<ScaffoldState> get _scaffold => widget.scaffoldKey;
   final _focus = FocusNode();
+  final _search = ModuleSearchDispatcher();
   Timer? _hoverTimer;
   bool _hoverOpened = false;
   bool _barVisible = true;
@@ -61,17 +66,6 @@ final class _AppShellState extends State<AppShell> {
   void initState() {
     super.initState();
     widget.services.platform.appFullscreen.addListener(_fullscreenChanged);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !widget.services.settings.value.navigationGuideSeen) {
-        unawaited(
-          showNavigationGuide(
-            context,
-            widget.services.settings,
-            platform: widget.services.platform,
-          ),
-        );
-      }
-    });
   }
 
   void _fullscreenChanged() {
@@ -97,30 +91,47 @@ final class _AppShellState extends State<AppShell> {
 
   void _navigate(String path) {
     _scaffold.currentState?.closeDrawer();
-    context.go(path);
+    if (!widget.services.moduleEnabled(path) ||
+        (isReadingDestination(path) &&
+            !widget.services.availableDestination(path))) {
+      return;
+    }
+    context.go(path, extra: AppNavigationOrigin.root);
+  }
+
+  void _focusSearch() {
+    _scaffold.currentState?.closeDrawer();
+    if (!widget.services.moduleEnabled(widget.location)) return;
+    if (_search.focusSearch(widget.location)) return;
+    if (widget.location == '/' || widget.location == '/discover') {
+      context.push('/search');
+    }
   }
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
     valueListenable: widget.services.platform.appFullscreen,
-    builder: (context, full, _) {
-      final wide = !usesCompactNavigation(context, widget.services.platform);
-      return _appFrame(full: full, wide: wide);
-    },
+    builder: (context, full, _) => ListenableBuilder(
+      listenable: widget.services.settings,
+      builder: (context, _) {
+        final wide = !usesCompactNavigation(context, widget.services.platform);
+        return _appFrame(full: full, wide: wide);
+      },
+    ),
   );
 
   Widget _appFrame({required bool full, required bool wide}) {
     return CallbackShortcuts(
       bindings: {
         if (widget.onKeyboardBack case final back?) ...{
-          const SingleActivator(LogicalKeyboardKey.escape): back,
+          const SingleActivator(LogicalKeyboardKey.escape):
+              widget.onKeyboardEscape ?? back,
           const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): back,
         },
         const SingleActivator(LogicalKeyboardKey.keyM, control: true): _open,
         const SingleActivator(LogicalKeyboardKey.contextMenu): _open,
-        const SingleActivator(LogicalKeyboardKey.keyK, control: true): () {
-          if (widget.location != '/search') context.push('/search');
-        },
+        const SingleActivator(LogicalKeyboardKey.keyK, control: true):
+            _focusSearch,
       },
       child: Focus(
         focusNode: _focus,
@@ -150,13 +161,25 @@ final class _AppShellState extends State<AppShell> {
                   ),
                 ),
                 _pageBody(wide),
-                if (widget.location != '/radio')
-                  RadioMiniPlayer(controller: widget.services.radioPlayer),
-                if (widget.location != '/music')
-                  MusicPlayer(
-                    controller: widget.services.musicPlayer,
-                    compact: true,
-                  ),
+                ListenableBuilder(
+                  listenable: widget.services.activityServices,
+                  builder: (context, _) {
+                    final radio = widget.services.radioPlayerIfCreated;
+                    final music = widget.services.musicPlayerIfCreated;
+                    return Column(
+                      children: [
+                        if (widget.location != '/radio' &&
+                            radio != null &&
+                            widget.services.moduleEnabled('/radio'))
+                          RadioMiniPlayer(controller: radio),
+                        if (widget.location != '/music' &&
+                            music != null &&
+                            widget.services.moduleEnabled('/music'))
+                          MusicPlayer(controller: music, compact: true),
+                      ],
+                    );
+                  },
+                ),
                 AudiobookMiniPlayer(services: widget.services),
               ],
             ),
@@ -176,8 +199,14 @@ final class _AppShellState extends State<AppShell> {
     if (wide || MediaQuery.viewInsetsOf(context).bottom > 0) return null;
     return MobileBottomNavigation(
       location: widget.location,
-      showPublications: !widget.services.platform.television,
-      onNavigate: (route) => context.go(route),
+      primaryOptions: [
+        for (final destination in _destinations)
+          if (const {'/discover', '/', '/music'}.contains(destination.$1) &&
+              widget.services.moduleEnabled(destination.$1))
+            destination,
+      ],
+      readingOptions: _readingOptions,
+      onNavigate: _navigate,
       onMore: _open,
     );
   }
@@ -187,7 +216,12 @@ final class _AppShellState extends State<AppShell> {
       onNotification: _onScroll,
       child: Stack(
         children: [
-          Positioned.fill(child: FocusTraversalGroup(child: widget.child)),
+          Positioned.fill(
+            child: ModuleSearchScope(
+              dispatcher: _search,
+              child: FocusTraversalGroup(child: widget.child),
+            ),
+          ),
           if (wide && !_barVisible)
             Positioned(
               left: 12,
@@ -254,6 +288,16 @@ final class _AppShellState extends State<AppShell> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.location != widget.location) {
       _barVisible = true;
+      final location = widget.location;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || widget.location != location) return;
+        final focusedContext = FocusManager.instance.primaryFocus?.context;
+        if (focusedContext == null ||
+            !focusedContext.mounted ||
+            !TickerMode.getValuesNotifier(focusedContext).value.enabled) {
+          _focus.requestFocus();
+        }
+      });
       if (widget.location == '/') {
         final channel = widget.services.settings.value.homeChannel;
         widget.services.searchSourceId = channel.isEmpty ? null : channel;
@@ -297,8 +341,14 @@ final class _AppShellState extends State<AppShell> {
     ),
     actions: [
       if (wide) AppFullscreenButton(platform: widget.services.platform),
+      if (SettingsModule.forPath(widget.location) case final module?)
+        IconButton(
+          tooltip: '本模块设置',
+          icon: const Icon(Icons.settings_outlined),
+          onPressed: () => showModuleSettings(context, widget.services, module),
+        ),
       if (widget.location == publicationReadingPath &&
-          !widget.services.platform.television) ...[
+          widget.services.availableDestination(publicationReadingPath)) ...[
         IconButton(
           tooltip: '下载任务',
           icon: const Icon(Icons.download_outlined),
@@ -319,16 +369,13 @@ final class _AppShellState extends State<AppShell> {
             BookPageRoute<void>(
               builder: (_) => BookDownloadManagementPage(
                 services: widget.services,
-                initialKind: switch (widget.location) {
-                  '/audiobooks' => BookKind.audio,
-                  '/comics' => BookKind.comic,
-                  _ => null,
-                },
+                initialKind: bookReadingKind(widget.location),
               ),
             ),
           ),
         ),
-      if (widget.location != publicationReadingPath)
+      if (widget.location != publicationReadingPath &&
+          widget.location != '/discover')
         IconButton(
           tooltip: '渠道管理',
           onPressed: () =>
@@ -366,9 +413,11 @@ final class _AppShellState extends State<AppShell> {
             ),
             const SizedBox(height: 24),
             for (final destination in _destinations)
-              if (destination == readingDestinations.first)
+              if (destination == readingDestinations.first &&
+                  _readingOptions.isNotEmpty)
                 _readingMenu()
-              else if (!isReadingDestination(destination.$1))
+              else if (!isReadingDestination(destination.$1) &&
+                  widget.services.moduleEnabled(destination.$1))
                 _navigationTile(destination),
           ],
         ),
@@ -376,22 +425,22 @@ final class _AppShellState extends State<AppShell> {
     ),
   );
 
-  Widget _readingMenu() {
-    final television = widget.services.platform.television;
-    return ExpansionTile(
-      key: const PageStorageKey('reading-navigation'),
-      initiallyExpanded: isReadingDestination(widget.location),
-      leading: const Icon(readingIcon),
-      title: const Text('阅读'),
-      expandedAlignment: Alignment.centerLeft,
-      childrenPadding: const EdgeInsets.only(left: 24),
-      children: [
-        for (final destination in readingDestinations)
-          if (!television || destination.$1 != publicationReadingPath)
-            _navigationTile(destination),
-      ],
-    );
-  }
+  List<(String, String, IconData)> get _readingOptions => [
+    for (final destination in readingDestinations)
+      if (widget.services.availableDestination(destination.$1)) destination,
+  ];
+
+  Widget _readingMenu() => ExpansionTile(
+    key: const PageStorageKey('reading-navigation'),
+    initiallyExpanded: isReadingDestination(widget.location),
+    leading: const Icon(readingIcon),
+    title: const Text('阅读'),
+    expandedAlignment: Alignment.centerLeft,
+    childrenPadding: const EdgeInsets.only(left: 24),
+    children: [
+      for (final destination in _readingOptions) _navigationTile(destination),
+    ],
+  );
 
   Widget _navigationTile((String, String, IconData) destination) {
     final (path, label, icon) = destination;

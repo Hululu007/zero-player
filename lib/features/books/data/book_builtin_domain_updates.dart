@@ -40,7 +40,8 @@ bool supersededBundledBookSource(BookSourceEntry entry) {
 Future<List<BookSource>> loadReviewedBookDomains(
   BookStore store,
   BookSourceRiskStore risks, {
-  required bool migratePreferences,
+  required bool Function() migratePreferences,
+  bool enableDefaults = false,
 }) async {
   final data =
       jsonDecode(
@@ -52,10 +53,14 @@ Future<List<BookSource>> loadReviewedBookDomains(
   final updates = (data['updates'] as List).cast<Map>();
   final sources = [
     for (final row in updates)
-      BookSource.fromJson(row['source'] as Map, builtin: true),
+      BookSource.fromJson({
+        ...row['source'] as Map,
+        if (enableDefaults) 'defaultEnabled': true,
+      }, builtin: true),
   ];
-  if (!migratePreferences) return sources;
+  if (!migratePreferences()) return sources;
   await store.db.transaction(() async {
+    if (!migratePreferences()) return;
     final blocked = await store.blockedSources();
     final assessments = await risks.all();
     for (final (index, source) in sources.indexed) {

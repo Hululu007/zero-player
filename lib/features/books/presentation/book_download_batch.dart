@@ -1,6 +1,14 @@
 part of 'book_download_management_page.dart';
 
-enum _DownloadBatchAction { retry, pause, settings, move, remove, delete }
+enum _DownloadBatchAction {
+  resume,
+  retry,
+  pause,
+  settings,
+  move,
+  remove,
+  delete,
+}
 
 extension _BookDownloadBatch on _BookDownloadManagementPageState {
   Widget _batchBar(List<_DownloadItem> visible) => bookBatchBar(
@@ -23,8 +31,12 @@ extension _BookDownloadBatch on _BookDownloadManagementPageState {
     ),
     actions: [
       const PopupMenuItem(
+        value: _DownloadBatchAction.resume,
+        child: Text('继续原计划未完成章节'),
+      ),
+      const PopupMenuItem(
         value: _DownloadBatchAction.retry,
-        child: Text('继续下载或重试'),
+        child: Text('仅原源重试失败章节'),
       ),
       const PopupMenuItem(
         value: _DownloadBatchAction.pause,
@@ -132,8 +144,14 @@ extension _BookDownloadBatch on _BookDownloadManagementPageState {
     final books = widget.services.books;
     final store = books.store;
     switch (action) {
+      case _DownloadBatchAction.resume:
       case _DownloadBatchAction.retry:
-        return retryBookDownload(books, _manager, item.entry);
+        return retryBookDownload(
+          books,
+          _manager,
+          item.entry,
+          failedOnly: action == _DownloadBatchAction.retry,
+        );
       case _DownloadBatchAction.pause:
         if (_manager.active(book) == null) return false;
         await _manager.pause(book);

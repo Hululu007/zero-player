@@ -74,12 +74,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('在线广播 · 实验阶段'), findsOneWidget);
       await _categoryFilters(tester);
-      await tester.enterText(find.byType(TextField), '不存在');
-      await tester.pumpAndSettle();
-      expect(find.text('没有匹配的电台'), findsOneWidget);
-      await tester.enterText(find.byType(TextField), '测试');
-      await tester.pumpAndSettle();
+      await _search(tester);
       await tester.tap(find.text('测试广播'));
+      await tester.pump();
+      expect(services.radioPlayer.selected?.name, '测试广播');
       final controller = tester
           .widget<RadioPlayerControls>(find.byType(RadioPlayerControls))
           .controller;
@@ -151,4 +149,12 @@ Future<void> _expandAndReturn(WidgetTester tester) async {
   await tester.pumpAndSettle();
   expect(find.text('在线广播 · 实验阶段'), findsNothing);
   expect(find.byTooltip('展开广播页面'), findsOneWidget);
+}
+
+Future<void> _search(WidgetTester tester) async {
+  await tester.enterText(find.byType(TextField), '不存在');
+  await tester.pumpAndSettle();
+  expect(find.text('没有匹配的电台'), findsOneWidget);
+  await tester.enterText(find.byType(TextField), '测试');
+  await tester.pumpAndSettle();
 }

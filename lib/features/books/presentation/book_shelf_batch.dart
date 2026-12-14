@@ -4,6 +4,7 @@ enum _ShelfBatchAction {
   organize,
   follow,
   unfollow,
+  resume,
   retry,
   move,
   remove,
@@ -46,8 +47,13 @@ extension _BookShelfBatch on _BookShelfViewState {
       ],
       if (widget.downloads != null)
         const PopupMenuItem(
+          value: _ShelfBatchAction.resume,
+          child: Text('继续原计划未完成章节'),
+        ),
+      if (widget.downloads != null)
+        const PopupMenuItem(
           value: _ShelfBatchAction.retry,
-          child: Text('重试下载'),
+          child: Text('仅原源重试失败章节'),
         ),
       PopupMenuItem(
         value: _ShelfBatchAction.move,
@@ -137,8 +143,14 @@ extension _BookShelfBatch on _BookShelfViewState {
           book,
           following: action == _ShelfBatchAction.follow,
         );
+      case _ShelfBatchAction.resume:
       case _ShelfBatchAction.retry:
-        return retryBookDownload(widget.repository, widget.downloads!, entry);
+        return retryBookDownload(
+          widget.repository,
+          widget.downloads!,
+          entry,
+          failedOnly: action == _ShelfBatchAction.retry,
+        );
       case _ShelfBatchAction.move:
         if (widget.pauseDownload case final pause?) await pause(book);
         if (!_bookVisible(book)) return false;

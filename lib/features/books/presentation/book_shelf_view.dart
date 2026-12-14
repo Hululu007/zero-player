@@ -7,7 +7,9 @@ import '../../../core/platform/protected_book_export.dart';
 import '../data/book_catalog_rebuild.dart';
 import '../data/book_download_coordinator.dart';
 import '../data/book_offline_export.dart';
+import 'book_export_format_dialog.dart';
 import '../data/book_shelf_lists.dart';
+import 'book_library_whole_translation.dart';
 import '../data/book_store.dart';
 import '../data/books_repository.dart';
 import '../domain/book.dart';
@@ -43,6 +45,7 @@ class BookShelfView extends StatefulWidget {
     this.pauseDownload,
     this.onOpenPrivate,
     this.downloads,
+    this.onTranslateWhole,
   });
   final BooksRepository repository;
   final BookKind kind;
@@ -60,6 +63,7 @@ class BookShelfView extends StatefulWidget {
   final Future<void> Function(Book)? pauseDownload;
   final VoidCallback? onOpenPrivate;
   final BookDownloadCoordinator? downloads;
+  final Future<void> Function(Book)? onTranslateWhole;
 
   @override
   State<BookShelfView> createState() => _BookShelfViewState();
@@ -301,6 +305,8 @@ class _BookShelfViewState extends State<BookShelfView> {
         await _maintain(entry, rebuild: false);
       case 'rebuild':
         await _maintain(entry, rebuild: true);
+      case 'translate_whole':
+        await widget.onTranslateWhole?.call(entry.book);
       case 'lists':
         await _assign(entry.book);
       case 'history':
@@ -336,14 +342,19 @@ class _BookShelfViewState extends State<BookShelfView> {
         final selected = await showChapterRebuildRules(context, rules);
         if (selected == null || !visible()) return;
         final current = await books.store.entry(book) ?? entry;
+        var skipped = 0;
         final result = await service.rebuild(
           current,
           selected,
           token,
+          onSkipped: (n) => skipped = n,
           available: () => visible() && widget.downloads?.active(book) == null,
         );
-        if (visible()) _toast('已重建 ${result.length} 章');
+        if (visible()) _toast('已重建 ${result.length} 章，跳过 $skipped 章');
       } else {
+        final format = await chooseOfflineBookExportFormat(context, book.kind);
+        if (format == null || !visible()) return;
+        token.check();
         final current = await books.store.entry(book) ?? entry;
         final rebuilt = await BookCatalogRebuild(books).catalog(book);
         final count = await BookOfflineExport(books).save(
@@ -351,6 +362,7 @@ class _BookShelfViewState extends State<BookShelfView> {
           rebuilt.isEmpty ? current.chapters : rebuilt,
           token,
           visible: visible,
+          textFormat: format,
         );
         if (visible()) _toast('已导出 $count 章');
       }
@@ -912,6 +924,14 @@ class _BookShelfViewState extends State<BookShelfView> {
                     (book.sourceId != 'local' || _bookType(book) == 'TXT') &&
                     entry.chapters.isNotEmpty)
                   const PopupMenuItem(value: 'rebuild', child: Text('重建离线目录')),
+                if (widget.onTranslateWhole != null &&
+                    !widget.private &&
+                    entry.chapters.isNotEmpty &&
+                    canInspectDownloadedBook(widget.repository, book))
+                  const PopupMenuItem(
+                    value: 'translate_whole',
+                    child: Text(translateDownloadedBookLabel),
+                  ),
                 if (entry.last != null)
                   const PopupMenuItem(value: 'history', child: Text('删除阅读历史')),
                 const PopupMenuItem(value: 'lists', child: Text('归入分组、集合或书单')),

@@ -102,7 +102,9 @@ Future<void> _dedupLifecycle() async {
   expect(await repo.all(includeSuppressed: true), hasLength(2));
   expect(await repo.preferredId(old.id), keep.id);
   expect(
-    (await repo.db.rows('SELECT value FROM settings')).single['value'],
+    (await repo.db.rows(
+      "SELECT value FROM settings WHERE key='homeChannel'",
+    )).single['value'],
     jsonEncode(keep.id),
   );
   expect(

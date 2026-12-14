@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'package:flutter/services.dart';
 import '../data/source_repository.dart';
 import '../data/source_identity_store.dart';
 import '../data/source_diagnostics_store.dart';
@@ -8,13 +7,6 @@ import '../domain/source_diagnostics.dart';
 final class SourceCuration {
   const SourceCuration(this.repository);
   final SourceRepository repository;
-
-  Future<void> initialize({bool restore = false}) async {
-    final report =
-        jsonDecode(await rootBundle.loadString('assets/source_audit.json'))
-            as Map;
-    await apply(report, restore: restore);
-  }
 
   Future<void> apply(Map report, {bool restore = false}) async {
     final version = '${report['checkedAt']}:automatic-v2';

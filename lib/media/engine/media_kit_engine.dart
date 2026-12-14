@@ -20,6 +20,8 @@ final class MediaKitEngine implements PlayerEngine, VideoRecoveryEngine {
     this.isFilteredPlaylist,
     this.networkTimeout = const Duration(seconds: 30),
     this.audioReadAhead,
+    this.drainAudioOnEnd = false,
+    this.stateInterval = const Duration(milliseconds: 50),
   }) {
     if (videoOutput) video = VideoController(player);
     if (videoOutput) {
@@ -67,6 +69,8 @@ final class MediaKitEngine implements PlayerEngine, VideoRecoveryEngine {
   /// A gateway may need more than mpv's five-second default to contact upstream.
   final Duration? networkTimeout;
   final Duration? audioReadAhead;
+  final bool drainAudioOnEnd;
+  final Duration stateInterval;
   GatewaySession? _session;
   late final _security = PlayerSecurity(
     setProperty: (key, value) =>
@@ -135,7 +139,11 @@ final class MediaKitEngine implements PlayerEngine, VideoRecoveryEngine {
 
   void _scheduleState() {
     if (_disposing != null || _states.isClosed) return;
-    _stateTimer ??= Timer(const Duration(milliseconds: 50), () {
+    if (stateInterval == Duration.zero) {
+      _states.add(snapshot);
+      return;
+    }
+    _stateTimer ??= Timer(stateInterval, () {
       _stateTimer = null;
       if (!_states.isClosed) _states.add(snapshot);
     });
@@ -180,6 +188,12 @@ final class MediaKitEngine implements PlayerEngine, VideoRecoveryEngine {
     final revision = ++_openRevision;
     await _security.ensureReady();
     if (!_current(revision)) return;
+    if (drainAudioOnEnd) {
+      // Speech releases each sentence at EOF. With gapless output mpv can
+      // signal completion while audio is still queued for the next item.
+      await _setVerified('gapless-audio', 'no');
+      if (!_current(revision)) return;
+    }
     _releaseSession();
     try {
       await _openMedia(uri, headers, revision);

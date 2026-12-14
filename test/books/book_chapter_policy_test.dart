@@ -331,7 +331,15 @@ void main() {
     },
   );
 
+  _comicGrantTests(() => services, verified);
+}
+
+void _comicGrantTests(
+  AppServices Function() current,
+  Future<T> Function<T>(Future<T> Function() action) verified,
+) {
   test('one scoped grant enables a batch of exact comic rules', () async {
+    final services = current();
     final a = bookFixtureSource('first-comic.test', kind: BookKind.comic);
     final b = bookFixtureSource('second-comic.test', kind: BookKind.comic);
     final repo = services.books;
@@ -365,6 +373,7 @@ void main() {
   });
 
   test('comic approval needs password and exact source fingerprint', () async {
+    final services = current();
     final source = bookFixtureSource('comic.test', kind: BookKind.comic);
     final access = services.books.comicAccess;
     await access.load();

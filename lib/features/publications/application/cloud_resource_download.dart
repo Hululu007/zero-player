@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -5,12 +6,21 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../../core/network/cancellation_token.dart';
+import '../../../core/network/media_http_client.dart';
 import '../../../core/platform/publish_file.dart';
 import '../../../core/platform/video_files.dart';
+import '../data/baidu_account_download.dart';
+import '../data/cloud_range_checkpoint.dart';
+import '../data/cloud_resource_ranges.dart';
 import '../data/cloud_shared_file.dart';
 import '../data/publication_http.dart';
+import '../data/publication_ranges.dart';
 import '../data/publication_share.dart';
+import '../data/publication_share_provider.dart';
 import '../data/publication_space.dart';
+import '../data/publication_website_markup.dart';
+import '../data/publication_website_target.dart';
+import '../data/quark_public_share.dart';
 import '../domain/publication.dart';
 
 typedef CloudBatchProgress = ({
@@ -28,18 +38,101 @@ typedef CloudBatchResult = ({
   Object? failure,
 });
 
+typedef CloudAccountSave = ({
+  CloudShareItem item,
+  String path,
+  String destination,
+});
+
 final class CloudResourceDownload {
-  CloudResourceDownload(this.shares, this.authorize, {this.checkDownload});
+  CloudResourceDownload(
+    this.shares,
+    this.authorize, {
+    this.checkDownload,
+    this.authorizeCheckpoint,
+    this.rangeConcurrency,
+    this.authorizeCheckpointAddress,
+    Future<Directory> Function()? checkpointDirectory,
+  }) : _checkpointDirectory = checkpointDirectory ?? getTemporaryDirectory;
 
   final PublicationShareResolver shares;
+  final int Function()? rangeConcurrency;
   final void Function(String) authorize;
   final Future<void> Function()? checkDownload;
+  final void Function(String)? authorizeCheckpoint;
+  final void Function(Uri)? authorizeCheckpointAddress;
+  final Future<Directory> Function() _checkpointDirectory;
   CancellationToken? _current;
   static const _reserve = 16 << 20;
-  static const _unknownLengthLimit = 512 << 20;
   static const _spaceCheckInterval = 4 << 20;
 
   void cancel() => _current?.cancel();
+
+  Future<CloudAccountSave?> saveBaiduAccountFile(
+    String path,
+    String accessToken,
+    void Function(CloudBatchProgress) onProgress,
+  ) {
+    final baidu = BaiduAccountDownload(shares.http);
+    return _saveAccountFile(
+      BaiduAccountDownload.origin,
+      path,
+      onProgress,
+      (token) => baidu.find(path, accessToken, token),
+      (file, token) => baidu.resolve(file, path, accessToken, token),
+    );
+  }
+
+  Future<CloudAccountSave?> saveQuarkAccountFile(
+    String path,
+    QuarkAccountSession account,
+    void Function(CloudBatchProgress) onProgress,
+  ) {
+    final quark = QuarkPublicShare(shares.http);
+    return _saveAccountFile(
+      QuarkPublicShare.accountOrigin,
+      path,
+      onProgress,
+      (token) => quark.findAccountFile(path, account, token),
+      (file, token) => quark.resolveAccountFile(file, account, token),
+    );
+  }
+
+  Future<CloudAccountSave?> _saveAccountFile(
+    Uri origin,
+    String path,
+    void Function(CloudBatchProgress) onProgress,
+    Future<CloudSharedFile> Function(CancellationToken) find,
+    Future<PublicationDownload> Function(CloudSharedFile, CancellationToken)
+    resolve,
+  ) => _run((token) async {
+    authorize('$origin $path');
+    await checkDownload?.call();
+    token.check();
+    final file = await find(token);
+    token.check();
+    authorize('$origin $path ${file.name}');
+    final destination = await VideoFiles.chooseDirectory();
+    token.check();
+    if (destination == null) return null;
+    final item = CloudShareItem(file, const []);
+    final saved = await _saveFile(
+      origin,
+      item,
+      destination,
+      token,
+      (received, total) => onProgress((
+        index: 0,
+        count: 1,
+        name: file.name,
+        received: received,
+        total: total,
+      )),
+      () => resolve(file, token),
+      accountPath: path,
+    );
+    return (item: item, path: saved, destination: destination);
+  });
 
   Future<List<CloudSharedFile>> inspect(Uri link, String? code) async =>
       (await inspectTree(link, code)).files.map((item) => item.file).toList();
@@ -72,17 +165,25 @@ final class CloudResourceDownload {
   }) => _run((token) async {
     authorize('$link ${file.name}');
     await checkDownload?.call();
+    token.check();
     final destination = await VideoFiles.chooseDirectory();
     token.check();
     if (destination == null) return null;
+    final item = CloudShareItem(file, const []);
     return _saveFile(
       link,
-      code,
-      CloudShareItem(file, const []),
+      item,
       destination,
       token,
       onProgress,
-      baiduAccessToken: baiduAccessToken,
+      () => shares.resolveResource(
+        link,
+        file,
+        code,
+        token,
+        baiduAccessToken: baiduAccessToken,
+      ),
+      resumeScope: _resumeScope(link, code, baiduAccessToken, item),
     );
   });
 
@@ -96,6 +197,7 @@ final class CloudResourceDownload {
     if (items.isEmpty) return null;
     authorize(link.toString());
     await checkDownload?.call();
+    token.check();
     final destination = await VideoFiles.chooseDirectory();
     token.check();
     if (destination == null) return null;
@@ -114,7 +216,6 @@ final class CloudResourceDownload {
         ));
         final savedPath = await _saveFile(
           link,
-          code,
           item,
           destination,
           token,
@@ -125,7 +226,14 @@ final class CloudResourceDownload {
             received: received,
             total: total,
           )),
-          baiduAccessToken: baiduAccessToken,
+          () => shares.resolveResource(
+            link,
+            item.file,
+            code,
+            token,
+            baiduAccessToken: baiduAccessToken,
+          ),
+          resumeScope: _resumeScope(link, code, baiduAccessToken, item),
         );
         saved.add(item);
         savedPaths.add(savedPath);
@@ -143,20 +251,26 @@ final class CloudResourceDownload {
 
   Future<String> _saveFile(
     Uri link,
-    String? code,
     CloudShareItem item,
     String destination,
     CancellationToken token,
-    void Function(int, int) onProgress, {
-    String? baiduAccessToken,
+    void Function(int, int) onProgress,
+    Future<PublicationDownload> Function() resolve, {
+    String? accountPath,
+    String? resumeScope,
   }) async {
     final file = item.file;
+    void authorizeFile(void Function(String) checkText) {
+      checkText('$link ${file.name}');
+      if (accountPath != null) checkText('$link $accountPath');
+      for (final folder in item.folders) {
+        checkText(folder);
+      }
+    }
+
     void check() {
       token.check();
-      authorize('$link ${file.name}');
-      for (final folder in item.folders) {
-        authorize(folder);
-      }
+      authorizeFile(authorize);
     }
 
     await checkDownload?.call();
@@ -172,28 +286,8 @@ final class CloudResourceDownload {
     final staging = await parent.createTemp('.zero-cloud-');
     try {
       final target = File(p.join(parent.path, name));
-      Future<void> checkDestination(int bytes, {bool copying = false}) async {
-        if (android) {
-          final limit = await VideoFiles.channel
-              .invokeMethod<int>('cloudResourceCapacity', {
-                'directory': destination,
-                'name': name,
-                'copying': copying,
-                'folders': folders,
-              });
-          if (limit == null) {
-            throw const FormatException('无法确认此目录的可用空间，请选择设备本地目录');
-          }
-          _requireSpace(bytes, limit);
-        } else {
-          if (await FileSystemEntity.type(target.path, followLinks: false) !=
-              FileSystemEntityType.notFound) {
-            throw const PublicationFailure(
-              PublicationProblem.destinationConflict,
-            );
-          }
-        }
-      }
+      Future<void> checkDestination(int bytes, {bool copying = false}) =>
+          _checkDestination(target, destination, folders, bytes, copying);
 
       await checkDestination(file.bytes ?? 0);
       if (file.bytes case final int bytes) {
@@ -201,18 +295,29 @@ final class CloudResourceDownload {
       }
       check();
       final temporary = File(p.join(staging.path, 'download.part'));
-      final total = await _download(
-        link,
-        code,
-        file,
-        staging,
-        temporary,
-        token,
-        check,
-        checkDestination,
-        onProgress,
-        baiduAccessToken,
-      );
+      final total = await _retryRejectedLink(temporary, check, () async {
+        return _download(
+          await resolve(),
+          file,
+          staging,
+          temporary,
+          token,
+          check,
+          (bytes, {required streaming}) =>
+              checkDestination(bytes, copying: streaming),
+          (received, total) {
+            check();
+            onProgress(received, total);
+          },
+          checkpointAccess: resumeScope == null
+              ? null
+              : (
+                  scope: resumeScope,
+                  authorize: () =>
+                      authorizeFile(authorizeCheckpoint ?? authorize),
+                ),
+        );
+      });
       check();
       if (android) {
         await checkDestination(total, copying: true);
@@ -237,44 +342,212 @@ final class CloudResourceDownload {
     }
   }
 
+  Future<void> _checkDestination(
+    File target,
+    String destination,
+    List<String> folders,
+    int bytes,
+    bool copying,
+  ) async {
+    if (Platform.isAndroid) {
+      final limit = await VideoFiles.channel
+          .invokeMethod<int>('cloudResourceCapacity', {
+            'directory': destination,
+            'name': p.basename(target.path),
+            'copying': copying,
+            'folders': folders,
+          });
+      if (limit == null) {
+        throw const FormatException('无法确认此目录的可用空间，请选择设备本地目录');
+      }
+      _requireSpace(bytes, limit);
+    } else if (await FileSystemEntity.type(target.path, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      throw const PublicationFailure(PublicationProblem.destinationConflict);
+    }
+  }
+
+  Future<int> _retryRejectedLink(
+    File temporary,
+    void Function() check,
+    Future<int> Function() receive,
+  ) async {
+    try {
+      return await receive();
+    } on PublicationFailure catch (error) {
+      if (error.problem != PublicationProblem.downloadLinkRejected) rethrow;
+      check();
+      if (await temporary.exists()) await temporary.delete();
+      await checkDownload?.call();
+      check();
+      return receive();
+    }
+  }
+
   Future<int> _download(
-    Uri link,
-    String? code,
+    PublicationDownload source,
     CloudSharedFile file,
     Directory staging,
     File temporary,
     CancellationToken token,
     void Function() check,
-    Future<void> Function(int bytes) checkDestination,
-    void Function(int, int) onProgress,
-    String? baiduAccessToken,
-  ) async {
-    final source = await shares.resolveResource(
-      link,
+    Future<void> Function(int bytes, {required bool streaming})
+    checkDestination,
+    void Function(int, int) onProgress, {
+    ({String scope, void Function() authorize})? checkpointAccess,
+  }) async {
+    check();
+    final chunkBytes = source.allowRanges ? source.rangeChunkBytes : null;
+    final expected = file.bytes;
+    final probe =
+        chunkBytes != null && expected != null && expected > chunkBytes;
+    var response = await shares.http.openDownload(
+      source,
+      token,
+      range: probe ? 'bytes=0-0' : null,
+    );
+    if (probe && response.response.statusCode == HttpStatus.partialContent) {
+      final etag = publicationStrongEtag(response);
+      final valid =
+          publicationResponseRange(response) == (0, 0, expected) &&
+          identityPublicationEncoding(response) &&
+          !publicationWebsiteHtml(
+            response.response.headers.contentType?.mimeType,
+          );
+      await discardPublicationResponse(response);
+      if (!valid) throw const PublicationFailure(PublicationProblem.invalid);
+      if (etag != null) {
+        final available = await publicationDiskFree(staging);
+        _requireSpace(expected, available);
+        await checkDestination(expected, streaming: false);
+        final checkpoint = await _rangeCheckpoint(
+          checkpointAccess,
+          response.uri,
+          etag,
+          expected,
+          chunkBytes,
+        );
+        check();
+        await CloudResourceRanges(
+          shares.http,
+          source,
+          response.uri,
+          total: expected,
+          etag: etag,
+          chunkBytes: chunkBytes,
+          concurrency: rangeConcurrency?.call() ?? 3,
+        ).save(
+          temporary,
+          token,
+          beforeWrite: _writeBudget(staging, available, check),
+          onProgress: onProgress,
+          checkpoint: checkpoint,
+        );
+        return expected;
+      }
+      response = await shares.http.openDownload(source, token);
+    }
+    return _downloadWhole(
+      response,
+      source,
       file,
-      code,
+      staging,
+      temporary,
       token,
-      baiduAccessToken: baiduAccessToken,
+      check,
+      checkDestination,
+      onProgress,
     );
-    final response = await shares.http.open(
-      source.uri,
-      token,
-      scope: source.scope,
-      guest: source.guest,
-      referer: source.referer,
+  }
+
+  String? _resumeScope(
+    Uri link,
+    String? code,
+    String? accessToken,
+    CloudShareItem item,
+  ) {
+    if (code != null ||
+        accessToken != null ||
+        link.hasQuery ||
+        link.hasFragment ||
+        link.userInfo.isNotEmpty ||
+        item.file.id == null ||
+        PublicationShareProvider.of(link) != PublicationShareProvider.quark) {
+      return null;
+    }
+    return jsonEncode([
+      link.origin,
+      link.path,
+      item.file.id,
+      item.file.name,
+      item.folders,
+    ]);
+  }
+
+  Future<({CloudRangeCheckpoint storage, void Function() authorize})?>
+  _rangeCheckpoint(
+    ({String scope, void Function() authorize})? access,
+    Uri responseUri,
+    String etag,
+    int total,
+    int chunkBytes,
+  ) async {
+    if (access == null) return null;
+    final Directory directory;
+    try {
+      directory = await _checkpointDirectory();
+    } catch (_) {
+      // The platform cache is optional, even when its binding is unavailable.
+      return null;
+    }
+    return (
+      storage: CloudRangeCheckpoint(
+        directory,
+        jsonEncode([access.scope, responseUri.origin]),
+        etag: etag,
+        total: total,
+        chunkBytes: chunkBytes,
+      ),
+      authorize: () {
+        access.authorize();
+        (authorizeCheckpointAddress ?? shares.http.authorize)(responseUri);
+      },
     );
+  }
+
+  Future<int> _downloadWhole(
+    HttpPayload response,
+    PublicationDownload source,
+    CloudSharedFile file,
+    Directory staging,
+    File temporary,
+    CancellationToken token,
+    void Function() check,
+    Future<void> Function(int bytes, {required bool streaming})
+    checkDestination,
+    void Function(int, int) onProgress,
+  ) async {
     var reading = false;
     var total = 0;
     try {
       final headers = response.response.headers;
+      final status = response.response.statusCode;
+      final html = publicationWebsiteHtml(headers.contentType?.mimeType);
+      if (html &&
+          source.detectGuestQuota &&
+          const {200, 401, 403, 429}.contains(status) &&
+          publicationSameWebsite(source.uri, response.uri) &&
+          headers.value('cf-mitigated') != 'challenge') {
+        reading = true;
+        throw await _guestRefusal(response, source, token);
+      }
       if (response.response.statusCode != HttpStatus.ok) {
         throw publicationHttpFailure(response);
       }
-      if (headers.contentType?.mimeType == 'text/html') {
+      if (html) {
         throw const PublicationFailure(PublicationProblem.challenge);
       }
-      final encoding = headers.value(HttpHeaders.contentEncodingHeader);
-      if (encoding != null && encoding.toLowerCase() != 'identity') {
+      if (!identityPublicationEncoding(response)) {
         throw const PublicationFailure(PublicationProblem.invalid);
       }
       final size = response.response.contentLength;
@@ -285,34 +558,28 @@ final class CloudResourceDownload {
       final unknown = total < 0;
       final available = await publicationDiskFree(staging);
       _requireSpace(unknown ? 0 : total, available);
-      await checkDestination(unknown ? 0 : total);
+      await checkDestination(unknown ? 0 : total, streaming: false);
       check();
       final output = await temporary.open(mode: FileMode.write);
       try {
         var received = 0;
-        var checkedThrough = 0;
-        var remaining = available;
+        final reserveChunk = _writeBudget(
+          staging,
+          available,
+          check,
+          checkDestination: unknown && Platform.isAndroid
+              ? (bytes) => checkDestination(bytes, streaming: true)
+              : null,
+        );
         onProgress(0, total);
         reading = true;
         await for (final chunk in response.body) {
           check();
           final next = received + chunk.length;
-          if (unknown && next > _unknownLengthLimit) {
-            throw const FormatException('来源未提供文件大小，最多可下载 512 MiB');
-          }
           if (!unknown && next > total) {
             throw const PublicationFailure(PublicationProblem.invalid);
           }
-          if (unknown) {
-            if (remaining < chunk.length + _reserve ||
-                next - checkedThrough >= _spaceCheckInterval) {
-              remaining = await publicationDiskFree(staging);
-              checkedThrough = received;
-            }
-            _requireSpace(chunk.length, remaining);
-            remaining -= chunk.length;
-          }
-          check();
+          await reserveChunk(chunk.length);
           await output.writeFrom(chunk);
           received = next;
           onProgress(received, total);
@@ -333,6 +600,69 @@ final class CloudResourceDownload {
     }
 
     return total;
+  }
+
+  Future<void> Function(int) _writeBudget(
+    Directory staging,
+    int available,
+    void Function() check, {
+    Future<void> Function(int bytes)? checkDestination,
+  }) {
+    var remaining = available;
+    var written = 0;
+    var checkedThrough = 0;
+    return (bytes) async {
+      check();
+      final next = written + bytes;
+      if (remaining < bytes + _reserve ||
+          next - checkedThrough >= _spaceCheckInterval) {
+        remaining = await publicationDiskFree(staging);
+        // Staging already occupies part of the available space.
+        await checkDestination?.call(next);
+        checkedThrough = written;
+      }
+      _requireSpace(bytes, remaining);
+      remaining -= bytes;
+      written = next;
+      check();
+    };
+  }
+
+  Future<PublicationFailure> _guestRefusal(
+    HttpPayload response,
+    PublicationDownload source,
+    CancellationToken token,
+  ) async {
+    final status = response.response.statusCode;
+    final fallback = status == HttpStatus.ok
+        ? const PublicationFailure(PublicationProblem.challenge)
+        : publicationHttpFailure(response);
+    try {
+      final markup = await shares.http.readText(
+        response,
+        token,
+        maxBytes: 384 << 10,
+        scope: source.scope,
+        acceptedStatuses: {status},
+        allowGzip: true,
+      );
+      final page = parsePublicationWebsitePage(
+        markup,
+        response.uri,
+        (uri) => publicationSameWebsite(source.uri, uri),
+      );
+      if (page.guestLimited) {
+        return PublicationFailure(
+          PublicationProblem.guestLimit,
+          retryAt: fallback.retryAt,
+        );
+      }
+    } on FormatException {
+      return fallback;
+    } on PublicationFailure catch (error) {
+      if (error.problem != PublicationProblem.invalid) rethrow;
+    }
+    return fallback;
   }
 
   Future<Directory> _desktopFolder(

@@ -7,6 +7,7 @@ import 'package:flutter/painting.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/app/app_services.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
+import 'package:zero_player/features/books/data/local_book.dart';
 import 'package:zero_player/features/books/data/rich_book.dart';
 import 'package:zero_player/features/books/presentation/reader_style.dart';
 
@@ -17,6 +18,7 @@ void main() {
   _epubParsing();
   _svgSecurity();
   _importFailures();
+  _textEncoding();
   test(
     'immersive and automation speeds persist and clamp untrusted preferences',
     () {
@@ -59,6 +61,25 @@ void main() {
       expect(style.letterSpacing, 1.2);
       expect(style.fontWeight, FontWeight.w600);
       expect(const ReaderPreferences().bodyStyle.fontWeight, FontWeight.w400);
+    },
+  );
+}
+
+void _textEncoding() {
+  test(
+    'local UTF-16 rejects truncated units and unpaired surrogates',
+    () async {
+      for (final bytes in [
+        [0xff, 0xfe, 0x61],
+        [0xff, 0xfe, 0x00, 0xd8],
+        [0xfe, 0xff, 0xdc, 0x00],
+        [0xff, 0xfe, 0x00, 0xd8, 0x61, 0x00],
+      ]) {
+        await expectLater(
+          parseTextBookOffThread('broken.txt', bytes),
+          throwsFormatException,
+        );
+      }
     },
   );
 }

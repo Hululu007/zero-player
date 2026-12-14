@@ -1,6 +1,7 @@
 import 'package:html/dom.dart' as dom;
 
 import '../domain/book.dart';
+import 'book_chapter_pages.dart';
 import 'book_html.dart';
 
 sealed class BookChapterSegment {
@@ -22,13 +23,12 @@ final class BookImageSegment extends BookChapterSegment {
 List<BookChapterSegment> extractBookChapterSegments(
   BookSource source,
   Uri base,
-  String html,
+  dom.Document document,
   String rule,
 ) {
   final selector = rule
       .replaceFirst(RegExp(r'^@css:'), '')
       .replaceFirst(RegExp(r'@(text|ownText|html)$'), '');
-  final document = parseBookHtml(html);
   final parts = <BookChapterSegment>[];
   final pending = StringBuffer();
   var textSize = 0, imageCount = 0;
@@ -46,18 +46,19 @@ List<BookChapterSegment> extractBookChapterSegments(
         .where((line) => line.isNotEmpty)
         .join('\n\n');
     pending.clear();
+    textSize += text.length;
+    if (textSize > BookChapterPages.maxLength) {
+      throw const BookChapterPageException(BookChapterPages.tooLarge);
+    }
     if (text.isNotEmpty) parts.add(BookTextSegment(text));
   }
 
   void append(dom.Node node, int depth) {
-    if (depth > 80) return;
+    if (depth > 80) {
+      throw const BookChapterPageException(BookChapterPages.tooLarge);
+    }
     if (node is dom.Text) {
-      if (textSize >= 250000) return;
-      final remaining = 250000 - textSize;
-      final value = node.data;
-      final length = value.length.clamp(0, remaining);
-      pending.write(value.substring(0, length));
-      textSize += length;
+      pending.write(node.data);
       return;
     }
     if (node is! dom.Element) return;
@@ -75,6 +76,8 @@ List<BookChapterSegment> extractBookChapterSegments(
           flush();
           parts.add(BookImageSegment(uri));
           imageCount++;
+        } on BookChapterPageException {
+          rethrow;
         } on FormatException {
           // An undeclared host cannot be introduced by authored HTML.
         }
@@ -101,7 +104,7 @@ List<BookChapterSegment> extractBookChapterSegments(
     if (block && pending.isNotEmpty) pending.write('\n');
   }
 
-  for (final root in bookElements(document, selector)) {
+  for (final root in bookElements(document, selector, limit: null)) {
     append(root, 0);
   }
   flush();

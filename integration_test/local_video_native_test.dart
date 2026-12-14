@@ -83,6 +83,20 @@ void main() {
           () => controller.originalPosition > const Duration(seconds: 1),
         );
         expect(controller.error, isNull);
+        await services.settings.update({'localVideoEnabled': false});
+        await nativeWidgetUntil(
+          tester,
+          () => controller.blocked && !engine.player.state.playing,
+        );
+        expect(controller.error, '本地视频已停用');
+        await expectLater(
+          services.localVideo.open(output),
+          throwsFormatException,
+        );
+        await services.settings.update({'localVideoEnabled': true});
+        final resumed = await services.localVideo.open(output);
+        expect(resumed.position, greaterThan(const Duration(seconds: 1)));
+        resumed.offline?.close();
       } finally {
         await controller.close();
         await tester.pumpWidget(const SizedBox.shrink());

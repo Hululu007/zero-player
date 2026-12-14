@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../../core/network/cancellation_token.dart';
 import '../../settings/application/settings_controller.dart';
+import '../data/book_store.dart' show BookSourceEntry;
 import '../data/books_repository.dart';
 import '../domain/book.dart';
 import 'book_site_checks.dart';
@@ -16,7 +17,8 @@ final class BookSiteMonitor {
     this.settings, {
     this.startDelay = const Duration(seconds: 30),
     this.interval = const Duration(minutes: 30),
-  }) {
+    Iterable<BookKind> activeKinds = BookKind.values,
+  }) : _activeKinds = Set.unmodifiable(activeKinds) {
     checks.books.sourceConfigurationChanges.addListener(_sourceRiskChanged);
   }
   final BookSiteChecks checks;
@@ -26,8 +28,8 @@ final class BookSiteMonitor {
   CancellationToken? _token;
   Future<void>? _pending;
   int? _configurationAtStart;
+  Set<BookKind> _activeKinds;
   bool _started = false, _closed = false;
-  int _manualOperations = 0;
   int _managementViews = 0;
 
   /// A management view holds this lease until disposal. Policy checks remain
@@ -43,14 +45,20 @@ final class BookSiteMonitor {
     };
   }
 
-  final _manualTokens = <CancellationToken>{};
-  final _manualDone = <Completer<void>>{};
+  final _manual =
+      <CancellationToken, ({BookKind? kind, Completer<void> done})>{};
   late String _policySnapshot;
+
+  bool get _hasAutomaticScope =>
+      _activeKinds.isNotEmpty &&
+      (!checks.books.policy.supervision.enabled ||
+          _activeKinds.contains(BookKind.text));
 
   bool get _allowed =>
       !_closed &&
+      _hasAutomaticScope &&
       ForegroundWorkload.instance.maintenanceAllowed &&
-      _manualOperations == 0 &&
+      _manual.isEmpty &&
       _managementViews == 0 &&
       !checks.books.sourceRisksSuspended &&
       !checks.books.sourceConfigurationChanging &&
@@ -61,16 +69,18 @@ final class BookSiteMonitor {
   void start() {
     if (_started || _closed) return;
     _started = true;
-    unawaited(
-      checks.books.ensureSiteObservations().catchError((
-        Object error,
-        StackTrace stack,
-      ) {
-        if (error is! RequestCancelled) {
-          debugPrint('书源抽查版本初始化未完成: ${error.runtimeType}');
-        }
-      }),
-    );
+    if (_hasAutomaticScope) {
+      unawaited(
+        checks.books.ensureSiteObservations().catchError((
+          Object error,
+          StackTrace stack,
+        ) {
+          if (error is! RequestCancelled) {
+            debugPrint('书源抽查版本初始化未完成: ${error.runtimeType}');
+          }
+        }),
+      );
+    }
     _policySnapshot = bookSitePolicySnapshot(checks.books.policy);
     ForegroundWorkload.instance.addListener(_policyChanged);
     settings.addListener(_policyChanged);
@@ -78,8 +88,27 @@ final class BookSiteMonitor {
     _updateSchedule();
   }
 
+  /// Narrow the monitor's scope immediately, and wait for revoked scans.
+  Future<void> setActiveKinds(Set<BookKind> kinds) async {
+    final scopeReduced = !kinds.containsAll(_activeKinds);
+    _activeKinds = Set.unmodifiable(kinds);
+    if (_started && !_closed) _updateSchedule();
+    final cancelled = _manual.entries
+        .where((operation) => !_manualScopeAllowed(operation.value.kind))
+        .toList();
+    for (final operation in cancelled) {
+      operation.key.cancel();
+    }
+    if (scopeReduced) await cancelCurrent();
+    await Future.wait(
+      cancelled.map((operation) => operation.value.done.future),
+    );
+  }
+
   void _updateSchedule() {
-    if (!settings.value.backgroundProbe || !settings.value.bookSiteAutoCheck) {
+    if (!_hasAutomaticScope ||
+        !settings.value.backgroundProbe ||
+        !settings.value.bookSiteAutoCheck) {
       _initial?.cancel();
       _periodic?.cancel();
       _initial = _periodic = null;
@@ -105,7 +134,7 @@ final class BookSiteMonitor {
       _token?.cancel();
     }
     if (checks.books.sourceRisksSuspended) {
-      for (final token in _manualTokens.toList()) {
+      for (final token in _manual.keys.toList()) {
         token.cancel();
       }
     }
@@ -130,10 +159,11 @@ final class BookSiteMonitor {
         await checks.books.checkSupervisedBuiltinSites(token);
         return;
       }
-      final entries = [
-        for (final kind in BookKind.values)
-          ...await checks.books.sources(kind, enabledOnly: true),
-      ];
+      final entries = <BookSourceEntry>[];
+      for (final kind in _activeKinds) {
+        token.check();
+        entries.addAll(await checks.books.sources(kind, enabledOnly: true));
+      }
       token.check();
       if (!_allowed) return;
       final saved = await checks.load(entries);
@@ -150,7 +180,12 @@ final class BookSiteMonitor {
                   saved[b.source.id]?.nextDue.millisecondsSinceEpoch ?? 0,
                 ),
           );
-      await checks.run(due.take(20).toList(), token, enabledOnly: true);
+      await checks.run(
+        due.take(20).toList(),
+        token,
+        enabledOnly: true,
+        background: true,
+      );
     } finally {
       if (identical(_token, token)) {
         _token = null;
@@ -165,28 +200,36 @@ final class BookSiteMonitor {
     await _pending;
   }
 
+  bool _manualScopeAllowed(BookKind? kind) => kind == null
+      ? _activeKinds.length == BookKind.values.length
+      : _activeKinds.contains(kind);
+
   Future<T> whileManual<T>(
     CancellationToken token,
-    Future<T> Function() action,
-  ) async {
+    Future<T> Function() action, {
+    BookKind? kind,
+  }) async {
     if (_closed) throw const FormatException('应用正在退出');
+    if (!_manualScopeAllowed(kind)) {
+      throw const FormatException('该阅读模块已停用');
+    }
     if (checks.books.sourceRisksSuspended) {
       throw const FormatException('书源策略正在恢复，请稍后重试');
     }
-    if (_manualOperations != 0) throw const FormatException('书源网页抽查正在进行，请稍后再试');
-    _manualOperations++;
-    _manualTokens.add(token);
+    if (_manual.isNotEmpty) {
+      throw const FormatException('书源网页抽查正在进行，请稍后再试');
+    }
     final done = Completer<void>();
-    _manualDone.add(done);
+    _manual[token] = (kind: kind, done: done);
     try {
       await cancelCurrent();
       if (_closed) throw const FormatException('应用正在退出');
       token.check();
-      return await action();
+      final result = await action();
+      token.check();
+      return result;
     } finally {
-      _manualOperations--;
-      _manualTokens.remove(token);
-      _manualDone.remove(done);
+      _manual.remove(token);
       done.complete();
     }
   }
@@ -201,10 +244,10 @@ final class BookSiteMonitor {
       checks.books.policy.removeListener(_policyChanged);
     }
     checks.books.sourceConfigurationChanges.removeListener(_sourceRiskChanged);
-    for (final token in _manualTokens.toList()) {
+    for (final token in _manual.keys.toList()) {
       token.cancel();
     }
     await cancelCurrent();
-    await Future.wait(_manualDone.map((done) => done.future).toList());
+    await Future.wait(_manual.values.map((operation) => operation.done.future));
   }
 }

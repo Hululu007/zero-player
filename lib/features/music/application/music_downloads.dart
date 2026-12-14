@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
+import '../../../core/diagnostics/performance_counters.dart';
 import '../../../core/network/cancellation_token.dart';
 import '../../../core/network/header_policy.dart';
 import '../../../core/network/media_http_client.dart';
@@ -10,6 +11,7 @@ import '../../../core/persistence/app_database.dart';
 import '../../../media/cache/segment_fetcher.dart';
 import '../../../media/gateway/offline_server.dart';
 import '../../downloads/application/hls_download.dart';
+import '../../settings/domain/task_pool.dart';
 import '../../downloads/application/mp4_download.dart';
 import '../../sources/domain/video_source.dart';
 import '../data/music_repository.dart';
@@ -35,6 +37,7 @@ final class _MusicDownloadJob {
   final MusicTrack track;
   final token = CancellationToken();
   late final Future<void> queued;
+  Completer<void>? active;
   MusicTrack? media;
 }
 
@@ -48,6 +51,7 @@ final class MusicDownloads extends ChangeNotifier {
     this.offline, {
     required this.validate,
     this.resolve,
+    this.moduleAccess,
     this.maxBytes = 128 * 1024 * 1024,
     this.totalBytes = 1024 * 1024 * 1024,
   }) {
@@ -61,7 +65,8 @@ final class MusicDownloads extends ChangeNotifier {
   final OfflineServer offline;
   final Future<void> Function(File, CancellationToken) validate;
   final Future<MusicTrack> Function(MusicTrack, CancellationToken)? resolve;
-  Future<void> get idle => _pending;
+  final CancellationToken Function()? moduleAccess;
+  Future<void> get idle => _idle?.future ?? Future.value();
   final int maxBytes, totalBytes;
   List<MusicDownload> _items = [];
   List<MusicDownload> get items => _items;
@@ -123,9 +128,14 @@ final class MusicDownloads extends ChangeNotifier {
 
   final _jobs = <String, _MusicDownloadJob>{};
   final _removing = <String>{};
-  CancellationToken? _activeToken;
-  Completer<void>? _activeDone;
-  Future<void> _pending = Future.value();
+  final _waiting = <_MusicDownloadJob>[];
+  final _reservations = <_MusicDownloadJob>{};
+  int _running = 0;
+  int _budgetRevision = 0;
+  int _measuredRevision = -1;
+  Future<int>? _measurement;
+  final _pendingCleanup = <String>{};
+  Completer<void>? _idle;
   Future<void>? _loaded;
   bool _closed = false;
   String id(MusicTrack track) => stableId(track.key);
@@ -135,6 +145,19 @@ final class MusicDownloads extends ChangeNotifier {
 
   Future<void> _load() async {
     try {
+      final pending = await db.rows(
+        "SELECT key FROM app_meta WHERE key GLOB 'music_cleanup:*'",
+      );
+      for (final row in pending) {
+        final key = (row['key'] as String).substring('music_cleanup:'.length);
+        if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(key)) continue;
+        _pendingCleanup.add(key);
+        try {
+          await _cleanup(key);
+        } on Exception {
+          // A locked file can be retried on the next start or download.
+        }
+      }
       await _read(recover: true);
     } catch (_) {
       _loaded = null;
@@ -166,7 +189,29 @@ final class MusicDownloads extends ChangeNotifier {
           entry: data['entry'] as String?,
           error: data['error'] as String?,
         );
-        result.add(item);
+        if (recover &&
+            item.status == 'complete' &&
+            item.entry != null &&
+            !await File(
+              p.join(directory(item.track).path, item.entry!),
+            ).exists()) {
+          data['status'] = 'failed';
+          data['error'] = '离线文件缺失，请重试下载。';
+          await db.write('UPDATE app_meta SET value=? WHERE key=?', [
+            jsonEncode(data),
+            row['key'],
+          ]);
+          result.add(
+            MusicDownload(
+              item.track,
+              'failed',
+              item.bytes,
+              error: data['error'] as String,
+            ),
+          );
+        } else {
+          result.add(item);
+        }
       } catch (_) {
         /* Preserve corrupt metadata, never use it as a path. */
       }
@@ -219,19 +264,31 @@ final class MusicDownloads extends ChangeNotifier {
   }
 
   Future<void> download(MusicTrack track) async {
+    final access = moduleAccess?.call();
+    access?.check();
     await load();
     final key = id(track);
     if (_closed || _removing.contains(key)) return;
+    if (_pendingCleanup.contains(key)) {
+      _removing.add(key);
+      try {
+        await _cleanup(key);
+      } finally {
+        _removing.remove(key);
+      }
+      if (_closed) return;
+    }
     if (_jobs[key] case final job?) {
       if (!job.token.isCancelled) return;
       await job.queued;
-      if (identical(_activeToken, job.token)) await _activeDone?.future;
+      await job.active?.future;
       if (_closed ||
           _removing.contains(key) ||
           (_jobs[key] != null && !identical(_jobs[key], job))) {
         return;
       }
     }
+    access?.check();
     if (!repository.allowed(track)) throw const FormatException('歌曲已被过滤');
     if (!track.canDownload) {
       throw const FormatException('该音源未开放此歌曲下载');
@@ -254,17 +311,43 @@ final class MusicDownloads extends ChangeNotifier {
       if (identical(_jobs[key], job)) _jobs.remove(key);
       Error.throwWithStackTrace(error, stack);
     });
-    _pending = _pending
-        .then((_) async {
-          try {
-            await job.queued;
-            await _execute(key, job);
-          } finally {
-            if (identical(_jobs[key], job)) _jobs.remove(key);
-          }
-        })
-        .catchError((Object _) {});
+    _idle ??= Completer<void>();
+    _waiting.add(job);
+    _pump();
     await job.queued;
+  }
+
+  void _pump() {
+    final limit = repository.limit(TaskPool.musicDownloads);
+    while (_running < limit && _waiting.isNotEmpty) {
+      final job = _waiting.removeAt(0);
+      final key = id(job.track);
+      job.active = Completer<void>();
+      _running++;
+      unawaited(
+        job.queued
+            .then((_) => _execute(key, job))
+            .catchError((Object _) {})
+            .whenComplete(() {
+              if (_reservations.remove(job)) _budgetRevision++;
+              if (identical(_jobs[key], job)) _jobs.remove(key);
+              job.active!.complete();
+              _running--;
+              _pump();
+            }),
+      );
+    }
+    if (_running == 0 && _waiting.isEmpty) {
+      _idle?.complete();
+      _idle = null;
+    }
+  }
+
+  Future<void> suspendModule() {
+    for (final job in _jobs.values) {
+      job.token.cancel();
+    }
+    return idle;
   }
 
   Future<void> _execute(String key, _MusicDownloadJob job) async {
@@ -278,14 +361,48 @@ final class MusicDownloads extends ChangeNotifier {
       }
       return;
     }
-    final done = _activeDone = Completer<void>();
-    _activeToken = token;
-    try {
-      await _run(job);
-    } finally {
-      _activeToken = null;
-      _activeDone = null;
-      done.complete();
+    await _run(job);
+  }
+
+  // A transfer may grow up to maxBytes. When space is tight, wait for an
+  // existing writer to settle and count its actual size before starting.
+  Future<int> _reserve(_MusicDownloadJob job, Uri uri) async {
+    while (true) {
+      job.token.check();
+      final revision = _budgetRevision;
+      if (_measuredRevision != revision) {
+        _measurement = null;
+        _measuredRevision = revision;
+      }
+      final measurement = _measurement ??= _retainedBytes();
+      final int retained;
+      try {
+        retained = await measurement;
+      } catch (_) {
+        if (identical(_measurement, measurement)) _measurement = null;
+        rethrow;
+      }
+      final reusable = await _reusableBytes(job.track, uri);
+      job.token.check();
+      if (revision != _budgetRevision) continue;
+      final available =
+          totalBytes - retained + reusable - _reservations.length * maxBytes;
+      if (available >= maxBytes || _reservations.isEmpty) {
+        // The next reservation observes the current set synchronously. Its
+        // full budget covers any growth until the writer releases its slot.
+        _reservations.add(job);
+        return available.clamp(0, maxBytes);
+      }
+      final cancelled = Completer<void>();
+      final unlink = job.token.listen(cancelled.complete);
+      try {
+        await Future.any([
+          cancelled.future,
+          for (final other in _reservations) other.active!.future,
+        ]);
+      } finally {
+        unlink();
+      }
     }
   }
 
@@ -302,9 +419,7 @@ final class MusicDownloads extends ChangeNotifier {
       if (!media.canDownload) throw const FormatException('该音源未开放此歌曲下载');
       final dir = directory(track);
       await dir.create(recursive: true);
-      final retained = await _retainedBytes();
-      final reusable = await _reusableBytes(track, media.url);
-      final budget = (totalBytes - retained + reusable).clamp(0, maxBytes);
+      final budget = await _reserve(job, media.url);
       if (budget <= 0) throw const FileSystemException('音乐离线空间已满，请删除部分下载');
       Future<void> progress(int completed, int total, int size) async {
         bytes = size;
@@ -371,14 +486,25 @@ final class MusicDownloads extends ChangeNotifier {
 
   Future<int> _retainedBytes() async {
     var bytes = 0;
-    for (final item in items) {
-      bytes += (await fetcher.store.pinnedResources(
-        'music:${id(item.track)}',
-      )).values.fold(0, (sum, value) => sum + value);
+    PerformanceCounters.add('music.downloads.pin_batches');
+    final pins = await fetcher.store.pinnedResourcesFor({
+      for (final item in items) 'music:${id(item.track)}',
+      for (final key in _pendingCleanup) 'music:$key',
+    });
+    for (final owner in pins.values) {
+      bytes += owner.values.fold(0, (sum, value) => sum + value);
     }
     if (await root.exists()) {
+      PerformanceCounters.add('music.downloads.directory_scans');
       await for (final file in root.list(recursive: true, followLinks: false)) {
-        if (file is File) bytes += await file.length();
+        if (file is File) {
+          try {
+            bytes += await file.length();
+          } on PathNotFoundException {
+            // Another writer may have finalized its .part file during listing.
+            if (_reservations.isEmpty) rethrow;
+          }
+        }
       }
     }
     return bytes;
@@ -393,8 +519,8 @@ final class MusicDownloads extends ChangeNotifier {
     token.cancel();
     await job.queued;
     if (!identical(_jobs[key], job)) return;
-    if (identical(_activeToken, token)) {
-      await _activeDone?.future;
+    if (job.active case final done?) {
+      await done.future;
     } else {
       final item = items.where((i) => i.track.key == track.key).firstOrNull;
       if (item?.status == 'queued') {
@@ -405,6 +531,7 @@ final class MusicDownloads extends ChangeNotifier {
 
   Future<OfflineSession?> open(MusicTrack track) async {
     await load();
+    if (_removing.contains(id(track))) return null;
     final item = items
         .where((i) => i.track.key == track.key && i.status == 'complete')
         .firstOrNull;
@@ -441,18 +568,34 @@ final class MusicDownloads extends ChangeNotifier {
     if (offline.isPlaying('music:${id(track)}')) {
       throw const FormatException('请先停止这首歌曲再删除下载');
     }
-    final dir = directory(track);
+    final key = id(track);
+    _jobs.remove(key);
+    await db.atomic(() async {
+      await db.write('INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)', [
+        'music_cleanup:$key',
+        '1',
+      ]);
+      await db.write('DELETE FROM app_meta WHERE key=?', [
+        'music_download:$key',
+      ]);
+    }, tables: const {'app_meta'});
+    _pendingCleanup.add(key);
+    items = items.where((item) => item.track.key != track.key).toList();
+    if (!_closed) notifyListeners();
+    await _cleanup(key);
+  }
+
+  Future<void> _cleanup(String key) async {
+    final dir = Directory(p.join(root.path, key));
     final base = p.normalize(p.absolute(root.path));
     final target = p.normalize(p.absolute(dir.path));
     if (!p.isWithin(base, target)) throw const FormatException('无效的下载目录');
-    _jobs.remove(id(track));
-    await fetcher.store.unpin('music:${id(track)}');
+    if (offline.isPlaying('music:$key')) throw const FormatException('请先停止播放');
+    await fetcher.store.unpin('music:$key');
     if (await dir.exists()) await dir.delete(recursive: true);
-    await db.write('DELETE FROM app_meta WHERE key=?', [
-      'music_download:${id(track)}',
-    ]);
-    items = items.where((item) => item.track.key != track.key).toList();
-    if (!_closed) notifyListeners();
+    await db.write('DELETE FROM app_meta WHERE key=?', ['music_cleanup:$key']);
+    _pendingCleanup.remove(key);
+    _budgetRevision++;
   }
 
   Future<void> close() async {
@@ -460,7 +603,7 @@ final class MusicDownloads extends ChangeNotifier {
     for (final job in _jobs.values) {
       job.token.cancel();
     }
-    await _pending;
+    await idle;
     repository.policy?.removeListener(_policyChanged);
     super.dispose();
   }

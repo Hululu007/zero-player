@@ -3,6 +3,7 @@ import 'dart:math';
 import '../data/music_library.dart';
 import 'package:flutter/material.dart';
 import '../../../app/app_services.dart';
+import '../../../app/module_search.dart';
 import '../application/music_browser.dart';
 import '../application/music_controller.dart';
 import '../domain/music_track.dart';
@@ -28,6 +29,7 @@ final class _MusicPageState extends State<MusicPage> {
   late final MusicBrowser browser = widget.services.musicBrowser;
   late final MusicController player = widget.services.musicPlayer;
   late final _query = TextEditingController(text: browser.query);
+  final _searchFocus = FocusNode();
   final _scroll = ScrollController();
   ScrollPosition? _activeScroll;
   bool _showBackToTop = false;
@@ -72,12 +74,24 @@ final class _MusicPageState extends State<MusicPage> {
     unawaited(browser.search(query, page: page));
   }
 
+  void _focusSearch() {
+    if (_view == 'discover') {
+      if (MediaQuery.sizeOf(context).width < 620 && !_phoneSearchExpanded) {
+        setState(() => _phoneSearchExpanded = true);
+      }
+    } else if (_view != 'search') {
+      setState(() => _view = 'search');
+    }
+    focusModuleSearchField(_searchFocus, position: _activeScroll);
+  }
+
   @override
   void dispose() {
     player.removeListener(_updateSelection);
     browser.removeListener(_prepareSearchResults);
     widget.services.settings.removeListener(_prepareSearchResults);
     _query.dispose();
+    _searchFocus.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -131,15 +145,19 @@ final class _MusicPageState extends State<MusicPage> {
     );
   }
 
-  List<List<MusicTrack>> _groups(Iterable<MusicTrack> tracks) =>
-      groupMusicTracks(
-        tracks.where(
-          (track) =>
-              _searchKind != '歌手' ||
-              track.artist.toLowerCase().contains(browser.query.toLowerCase()),
-        ),
-        enabled: widget.services.settings.value.musicAggregate,
-      );
+  List<List<MusicTrack>> _groups(Iterable<MusicTrack> tracks) {
+    if (_searchKind == '歌手' || _searchKind == '歌名') {
+      final words = browser.query.toLowerCase().split(RegExp(r'\s+'));
+      tracks = tracks.where((track) {
+        final text = _searchKind == '歌手' ? track.artist : track.title;
+        return words.every(text.toLowerCase().contains);
+      });
+    }
+    return groupMusicTracks(
+      tracks,
+      enabled: widget.services.settings.value.musicAggregate,
+    );
+  }
 
   Future<void> _playResults(List<List<MusicTrack>> groups, int index) {
     player.prepareResults([groups[index], ...groups.skip(index + 1).take(2)]);
@@ -154,7 +172,13 @@ final class _MusicPageState extends State<MusicPage> {
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
+  Widget build(BuildContext context) => ModuleSearchTarget(
+    path: '/music',
+    onSearch: _focusSearch,
+    child: _body(),
+  );
+
+  Widget _body() => ListenableBuilder(
     listenable: Listenable.merge([
       browser,
       widget.services.musicDownloads,
@@ -239,7 +263,7 @@ final class _MusicPageState extends State<MusicPage> {
       ? MusicDiscovery(
           services: widget.services,
           onSearch: _search,
-          controls: _searchControls(),
+          controls: _searchControls(groups),
           onPlaylists: (provider, section) => setState(() {
             _playlistEntry = (provider, section);
             _pendingPlaylist = null;
@@ -266,9 +290,9 @@ final class _MusicPageState extends State<MusicPage> {
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           itemCount: groups.length + 2,
           itemBuilder: (context, index) {
-            if (index == 0) return _header(context);
+            if (index == 0) return _header(context, groups);
             if (index == groups.length + 1) {
-              return _footer();
+              return _footer(groups.isEmpty);
             }
             return _track(groups, index - 1);
           },
@@ -311,12 +335,12 @@ final class _MusicPageState extends State<MusicPage> {
     ),
   );
 
-  Widget _header(BuildContext context) => Column(
+  Widget _header(BuildContext context, List<List<MusicTrack>> groups) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       Text('在线音乐', style: Theme.of(context).textTheme.headlineMedium),
       const SizedBox(height: 12),
-      _searchControls(),
+      _searchControls(groups),
       Text('推荐搜索', style: Theme.of(context).textTheme.titleSmall),
       const SizedBox(height: 6),
       Wrap(
@@ -340,18 +364,29 @@ final class _MusicPageState extends State<MusicPage> {
       ),
       const SizedBox(height: 12),
       if (browser.loading) const LinearProgressIndicator(),
-      if (browser.sourceNotice != null)
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Text(browser.sourceNotice!),
-        ),
-      if (browser.error != null)
-        ListTile(
-          title: Text(browser.error!),
-          trailing: TextButton(
-            onPressed: () => _search(browser.query, page: browser.page),
-            child: const Text('重试'),
+      if (browser.sourceNotice case final notice?)
+        Padding(padding: const EdgeInsets.only(top: 8), child: Text(notice)),
+      if (browser.error case final message?) Text(message),
+      if (browser.loading || browser.stopped)
+        TextButton.icon(
+          onPressed: browser.loading
+              ? browser.stopSearch
+              : browser.resumeSearch,
+          icon: Icon(
+            browser.loading ? Icons.stop_circle_outlined : Icons.play_arrow,
           ),
+          label: Text(browser.loading ? '停止搜索' : '继续搜索'),
+        )
+      else if (browser.retryableSources.isNotEmpty)
+        TextButton.icon(
+          onPressed: browser.retryFailed,
+          icon: const Icon(Icons.refresh),
+          label: const Text('重试失败渠道'),
+        )
+      else if (browser.error != null && browser.completedSources == 0)
+        TextButton(
+          onPressed: () => _search(browser.query, page: browser.page),
+          child: const Text('重试'),
         ),
       if (!browser.loading && browser.error == null)
         Padding(
@@ -359,13 +394,13 @@ final class _MusicPageState extends State<MusicPage> {
           child: Text(
             browser.query.isEmpty
                 ? '输入歌名或歌手，开始搜索音乐。'
-                : '“${browser.query}” · 第 ${browser.page} 页',
+                : '“${browser.query}” · 第 ${browser.page} 页 · ${groups.length} 首${browser.stopped ? ' · 已停止搜索' : ''}',
           ),
         ),
     ],
   );
 
-  Widget _searchControls() {
+  Widget _searchControls(List<List<MusicTrack>> groups) {
     final compact = MediaQuery.sizeOf(context).width < 620;
     final collapsible = compact && _view == 'discover';
     if (collapsible && !_phoneSearchExpanded) {
@@ -383,7 +418,7 @@ final class _MusicPageState extends State<MusicPage> {
         Wrap(
           spacing: 8,
           children: [
-            for (final kind in ['综合', '歌手', '主题'])
+            for (final kind in ['综合', '歌名', '歌手', '主题'])
               ChoiceChip(
                 label: Text(kind),
                 selected: _searchKind == kind,
@@ -392,15 +427,11 @@ final class _MusicPageState extends State<MusicPage> {
             if (_searchKind == '主题')
               for (final theme in ['爵士', '钢琴', '助眠', '运动', '电影原声'])
                 ActionChip(label: Text(theme), onPressed: () => _search(theme)),
-            if (browser.result.tracks.isNotEmpty)
+            if (groups.isNotEmpty)
               ActionChip(
                 avatar: const Icon(Icons.shuffle),
                 label: const Text('随机播放结果'),
                 onPressed: () => musicAction(context, () async {
-                  final groups = _groups(
-                    browser.result.tracks.where(widget.services.music.allowed),
-                  );
-                  if (groups.isEmpty) return;
                   await player.setMode(MusicPlayMode.shuffle);
                   await _playResults(groups, Random().nextInt(groups.length));
                 }),
@@ -417,10 +448,15 @@ final class _MusicPageState extends State<MusicPage> {
         TextField(
           key: const ValueKey('music-search'),
           controller: _query,
+          focusNode: _searchFocus,
           maxLength: 100,
           textInputAction: TextInputAction.search,
           decoration: InputDecoration(
-            labelText: _searchKind == '主题' ? '搜索主题，如：爵士、钢琴、助眠' : '搜索歌名或歌手',
+            labelText: switch (_searchKind) {
+              '主题' => '搜索主题，如：爵士、钢琴、助眠',
+              '歌名' || '歌手' => '搜索$_searchKind',
+              _ => '搜索歌名或歌手',
+            },
             counterText: '',
             prefixIcon: const Icon(Icons.search),
             suffixIcon: IconButton(
@@ -511,18 +547,23 @@ final class _MusicPageState extends State<MusicPage> {
     );
   }
 
-  Widget _footer() => Padding(
+  Widget _footer(bool empty) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 16),
     child: Column(
       children: [
         if (!browser.loading &&
             browser.error == null &&
             browser.query.isNotEmpty &&
-            browser.result.tracks
-                .where(widget.services.music.allowed)
-                .isEmpty &&
-            widget.services.musicDownloads.searchLocal(browser.query).isEmpty)
-          const Text('没有找到可显示的歌曲，试试其他歌名或歌手。'),
+            !browser.stopped &&
+            empty)
+          if (_searchKind == '歌手' || _searchKind == '歌名') ...[
+            Text('这一页没有匹配的$_searchKind'),
+            TextButton(
+              onPressed: () => setState(() => _searchKind = '综合'),
+              child: const Text('显示全部搜索结果'),
+            ),
+          ] else
+            const Text('没有找到可显示的歌曲，试试其他歌名或歌手。'),
         if (!browser.loading &&
             browser.error == null &&
             browser.query.isNotEmpty)

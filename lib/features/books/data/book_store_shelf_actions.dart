@@ -53,14 +53,32 @@ extension BookStoreShelfActions on BookStore {
     required bool includeNotes,
   }) async {
     final private = await isPrivateBook(book.id);
+    final notePrefixes = [
+      'books_translation_glossary:${book.id}:',
+      'books_assistant:${book.id}:',
+      'books_prompt_templates:${book.id}:',
+      'books_model_bindings:${book.id}:',
+      'books_variants:${book.id}:',
+    ];
     if (includeOffline) await _clearRebuiltCatalog(book);
     if (private) {
       await vault.delete('books_shelf:${book.id}');
       await vault.delete('rich_position_${book.id}');
       if (includeNotes) await vault.delete('books_notes:${book.id}');
+      if (includeNotes) await vault.delete('books_written_chapters:${book.id}');
+      if (includeNotes) await vault.delete('books_creative:${book.id}');
+      if (includeNotes) {
+        await vault.delete('books_translation_tasks:${book.id}');
+        for (final prefix in notePrefixes) {
+          await vault.deletePrefix(prefix);
+        }
+      }
       if (includeOffline) await vault.delete('publication_${book.id}');
+      if (includeOffline) await vault.delete('books_original:${book.id}');
+      if (includeOffline) await vault.delete('books_speech_keep:${book.id}');
       if (includeOffline) {
         for (final prefix in [
+          'publication_original:${book.id}:',
           'books_text:${book.id}:',
           'books_latest_origin:${book.id}:',
           'books_image_offline:${book.id}:',
@@ -69,6 +87,7 @@ extension BookStoreShelfActions on BookStore {
           'books_proven_text_record:${book.id}:',
           'books_proven_audio_current:${book.id}:',
           'books_proven_audio_record:${book.id}:',
+          'books_speech_clip:${book.id}:',
         ]) {
           await vault.deletePrefix(prefix);
         }
@@ -78,9 +97,19 @@ extension BookStoreShelfActions on BookStore {
         'books_shelf:${book.id}',
         'rich_position_${book.id}',
         if (includeOffline) 'publication_${book.id}',
+        if (includeOffline) 'books_original:${book.id}',
+        if (includeOffline) 'books_speech_keep:${book.id}',
         if (includeNotes) 'books_notes:${book.id}',
+        if (includeNotes) 'books_written_chapters:${book.id}',
+        if (includeNotes) 'books_creative:${book.id}',
+        if (includeNotes) 'books_translation_tasks:${book.id}',
       ]) {
         await db.write('DELETE FROM app_meta WHERE key=?', [key]);
+      }
+      if (includeNotes) {
+        for (final prefix in notePrefixes) {
+          await db.write('DELETE FROM app_meta WHERE key GLOB ?', ['$prefix*']);
+        }
       }
       if (includeOffline) {
         for (final pattern in [
@@ -90,6 +119,7 @@ extension BookStoreShelfActions on BookStore {
           'books_proven_text_record:${book.id}:*',
           'books_proven_audio_current:${book.id}:*',
           'books_proven_audio_record:${book.id}:*',
+          'books_speech_clip:${book.id}:*',
         ]) {
           await db.write('DELETE FROM app_meta WHERE key GLOB ?', [pattern]);
         }
@@ -107,8 +137,6 @@ extension BookStoreShelfActions on BookStore {
           await db.write('DELETE FROM app_meta WHERE key=?', [key]);
         }
       }
-    }
-    if (includeOffline) {
       for (final pattern in [
         'books_read_cache:${book.id}:*',
         'books_image_cache:${book.id}:*',
@@ -138,6 +166,26 @@ extension BookStoreShelfActions on BookStore {
       if (raw is Map) result.add(_entry(raw));
     }
     return result;
+  }
+
+  Future<Set<String>> publicBookIdsWithMetadata(
+    String prefix, {
+    String suffix = '',
+  }) async {
+    await vault.ensureLoaded();
+    final rows = await db.rows('SELECT key FROM app_meta WHERE key GLOB ?', [
+      '$prefix*$suffix',
+    ]);
+    final ids = <String>{};
+    for (final row in rows) {
+      final key = row['key'] as String;
+      final id = key.substring(prefix.length, key.length - suffix.length);
+      // An older writer can leave newer records in the public table.
+      if (id.isNotEmpty && !id.contains(':') && !vault.isPrivate(id)) {
+        ids.add(id);
+      }
+    }
+    return ids;
   }
 
   /// Repair records that the initial private-shelf implementation left in
@@ -221,8 +269,7 @@ extension BookStoreShelfActions on BookStore {
         db.beforeCommit(() => vault.checkSession(session));
         for (final key in await _bookScopedKeys(book.id)) {
           final raw = await read(key);
-          if (raw == null) continue;
-          await vault.write(key, raw);
+          if (raw != null) await vault.write(key, raw);
           await db.write('DELETE FROM app_meta WHERE key=?', [key]);
         }
         // Plaintext reading caches are re-fetchable and must not outlive the
@@ -320,8 +367,18 @@ extension BookStoreShelfActions on BookStore {
       'books_rebuilt_chapter:$id:*',
       'books_notes:$id',
       'books_marks:$id',
+      'books_creative:$id',
+      'books_written_chapters:$id',
+      'books_translation_tasks:$id',
+      'books_translation_glossary:$id:*',
+      'books_assistant:$id:*',
+      'books_prompt_templates:$id:*',
+      'books_model_bindings:$id:*',
+      'books_variants:$id:*',
       'rich_position_$id',
       'publication_$id',
+      'publication_original:$id:*',
+      'books_original:$id',
       'books_detached:$id',
       'books_download:$id',
       'books_download_failures:$id',
@@ -334,6 +391,8 @@ extension BookStoreShelfActions on BookStore {
       'books_proven_text_record:$id:*',
       'books_proven_audio_current:$id:*',
       'books_proven_audio_record:$id:*',
+      'books_speech_clip:$id:*',
+      'books_speech_keep:$id',
     ];
     final rows = await db.rows(
       'SELECT key FROM app_meta WHERE '

@@ -10,6 +10,11 @@ final class WatchEntry {
   const WatchEntry(this.row);
   final Map<String, Object?> row;
   String get id => row['id'] as String;
+  String? get episodeKey => id.contains(':') ? id.split(':').last : null;
+
+  int? matchEpisode(PlayLine line) =>
+      line.matchEpisode(row['episode_label'] as String, episodeKey);
+
   String get sourceId => row['source_id'] as String;
   String get remoteId => row['remote_id'] as String;
   String get title => displayText(row['title'] as String);
@@ -68,14 +73,18 @@ final class HistoryRepository {
     String sourceId,
     String remoteId,
     String line,
-    String episode,
-  ) async {
+    String episode, {
+    String? episodeKey,
+  }) async {
     final rows = await db.rows(
       'SELECT * FROM watch_history WHERE source_id=? AND remote_id=? '
-      'AND line_name=? AND episode_label=? LIMIT 1',
+      'AND line_name=? AND episode_label=? ORDER BY updated_at DESC',
       [sourceId, remoteId, line, episode],
     );
-    return rows.isEmpty ? null : WatchEntry(rows.single);
+    return rows
+        .map(WatchEntry.new)
+        .where((entry) => entry.episodeKey == episodeKey)
+        .firstOrNull;
   }
 
   Future<void> save(
@@ -92,9 +101,11 @@ final class HistoryRepository {
     policy?.requireItem(item);
     await db.atomic(() async {
       await rememberContent(db, item);
-      final id = stableId(
+      final base = stableId(
         '${item.sourceId}|${item.id}|${line.name}|${episode.label}',
       );
+      final key = line.historyKey(episode);
+      final id = key == null ? base : '$base:$key';
       await db.write(
         '''INSERT INTO watch_history(id,source_id,remote_id,title,year,poster,line_name,episode_label,
       position_ms,duration_ms,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET

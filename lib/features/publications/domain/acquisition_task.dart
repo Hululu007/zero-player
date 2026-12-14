@@ -1,4 +1,5 @@
 import 'publication.dart';
+import 'publication_original_file.dart';
 
 enum AcquisitionState {
   waiting('等待下载'),
@@ -31,12 +32,14 @@ final class AcquisitionTask {
     this.total,
     this.selected = 0,
     this.generation = 0,
+    this.owner,
     this.failures = const [],
     this.problem,
     this.spaceShortfall,
     this.retryAt,
     this.result,
     this.retainedArchive = false,
+    this.archiveEvidence,
   });
 
   final String id;
@@ -44,6 +47,7 @@ final class AcquisitionTask {
   final List<AcquisitionCandidate> candidates;
   final AcquisitionState state;
   final int received, selected, generation;
+  final String? owner;
   final int? total;
   final List<CandidateFailure> failures;
   final PublicationProblem? problem;
@@ -51,6 +55,7 @@ final class AcquisitionTask {
   final DateTime? retryAt;
   final String? result;
   final bool retainedArchive;
+  final PublicationArchiveEvidence? archiveEvidence;
 
   AcquisitionCandidate get candidate => candidates[selected];
 }

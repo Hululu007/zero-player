@@ -5,14 +5,25 @@ import '../domain/publication.dart';
 import 'cloud_share_listing.dart';
 import 'cloud_shared_file.dart';
 import 'publication_http.dart';
+import 'publication_prelogin.dart';
 import 'publication_share_provider.dart';
 
 final class Pan123PublicShare {
-  Pan123PublicShare(this._http);
+  Pan123PublicShare(this._http, {this.prelogin});
 
   final PublicationHttp _http;
+  final PublicationPrelogin? prelogin;
   static const _host = 'yun.123pan.com';
   static final _home = Uri.https(_host, '/');
+  static final _login = Uri.parse(PreloginSite.pan123.endpoint!);
+  static final _bearer = RegExp(r'^[A-Za-z0-9._~-]{16,4096}$');
+  static final _challenge = RegExp(
+    r'captcha|verification|验证|驗證|短信|扫码',
+    caseSensitive: false,
+  );
+  static const _headers = {'Platform': 'web', 'App-Version': '3'};
+  (int, String)? _session;
+  void clearSession() => _session = null;
   static const _pageSize = 50;
   static final _path = RegExp(r'^/s/([A-Za-z0-9_-]{4,128})(?:\.html)?/?$');
 
@@ -220,13 +231,61 @@ final class Pan123PublicShare {
     CancellationToken token, {
     Map<String, Object?>? json,
   }) async {
+    final login = prelogin;
+    await login?.refresh();
+    final session = _session;
+    final revision = login?.revision;
+    final current = session != null && session.$1 == revision
+        ? session.$2
+        : null;
+    try {
+      final result = await _shareRequest(
+        operation,
+        query,
+        token,
+        json,
+        current,
+      );
+      if (current != null && login?.revision != revision) {
+        throw const RequestCancelled();
+      }
+      return result;
+    } on PublicationFailure catch (error) {
+      if (login == null || error.problem != PublicationProblem.login) rethrow;
+      if (_session == session) _session = null;
+      final revision = login.revision;
+      final bearer = await login.attempt(
+        PreloginSite.pan123,
+        _login,
+        token,
+        _signIn,
+      );
+      if (bearer == null) rethrow;
+      if (login.revision != revision) throw const RequestCancelled();
+      final result = await _shareRequest(operation, query, token, json, bearer);
+      if (login.revision != revision) throw const RequestCancelled();
+      _session = (revision, bearer);
+      return result;
+    }
+  }
+
+  Future<Map> _shareRequest(
+    String operation,
+    Map<String, String>? query,
+    CancellationToken token,
+    Map<String, Object?>? json,
+    String? bearer,
+  ) async {
     final result = await requestCloudShareJson(
       _http,
       Uri.https(_host, '/b/api/share/$operation', query),
       _home,
       token,
       json: json,
-      headers: const {'Platform': 'web', 'App-Version': '3'},
+      headers: {
+        ..._headers,
+        if (bearer != null) 'Authorization': 'Bearer $bearer',
+      },
     );
     if (result case {'code': 0, 'data': final Map data}) return data;
     final message = result['message'];
@@ -242,5 +301,36 @@ final class Pan123PublicShare {
         PublicationProblem.missing,
       _ => PublicationProblem.network,
     });
+  }
+
+  Future<String> _signIn(
+    PreloginCredentials credentials,
+    CancellationToken token,
+  ) async {
+    if (credentials.page != _login) {
+      throw const PublicationFailure(PublicationProblem.unsupported);
+    }
+    final result = await requestCloudShareJson(
+      _http,
+      _login,
+      Uri.https('yun.123pan.cn', '/'),
+      token,
+      json: {
+        'remember': false,
+        'passport': credentials.username,
+        'password': credentials.password,
+      },
+      headers: _headers,
+    );
+    if (result case {
+      'code': 0 || 200,
+      'data': {'token': final String value},
+    } when _bearer.hasMatch(value)) {
+      return value;
+    }
+    final message = _challenge.hasMatch(publicationLabel(result['message']));
+    throw PublicationFailure(
+      message ? PublicationProblem.challenge : PublicationProblem.login,
+    );
   }
 }

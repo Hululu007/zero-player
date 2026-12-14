@@ -59,7 +59,10 @@ final class DownloadRepository {
           jsonEncode(headers),
           directory,
           DateTime.now().millisecondsSinceEpoch,
-          jsonEncode(contentRecord(item)),
+          jsonEncode({
+            ...contentRecord(item),
+            'episodeKey': ?line.historyKey(episode),
+          }),
         ],
       );
       if (destination != null) {
@@ -106,20 +109,29 @@ final class DownloadRepository {
   ) async {
     policy?.requireItem(location.item);
     await db.write(
-      "UPDATE downloads SET source_id=?,remote_id=?,line_name=?,url=?,headers=?,directory=?,completed=0,total=0,bytes=0,local_path=NULL,status='queued',error=?,work_json=? WHERE id=?",
+      "UPDATE downloads SET source_id=?,remote_id=?,line_name=?,episode_label=?,url=?,headers=?,directory=?,completed=0,total=0,bytes=0,local_path=NULL,status='queued',error=?,work_json=? WHERE id=?",
       [
         location.item.sourceId,
         location.item.id,
         location.line.name,
+        location.episode.label,
         location.episode.uri.toString(),
         jsonEncode(location.headers),
         directory,
         '已自动换源，正在重新下载整集',
-        jsonEncode(contentRecord(location.item)),
+        jsonEncode({
+          ...contentRecord(location.item),
+          'episodeKey': ?location.line.historyKey(location.episode),
+        }),
         id,
       ],
     );
   }
+
+  Future<void> pauseModuleTasks() => db.write(
+    "UPDATE downloads SET status='paused',error=NULL "
+    "WHERE status IN ('running','queued','pendingSave','saving')",
+  );
 
   Future<void> status(String id, DownloadStatus status, {String? error}) =>
       db.write('UPDATE downloads SET status=?,error=? WHERE id=?', [
@@ -179,6 +191,11 @@ final class DownloadRepository {
       'download_publish:$id',
     ]);
   }, tables: const {'downloads', 'app_meta'});
+
+  Future<void> requeueHls(String id) => db.write(
+    "UPDATE downloads SET local_path=NULL,status='queued',error=NULL WHERE id=? AND status='complete'",
+    [id],
+  );
 
   Future<void> resetMissingOutput(String id) => db.atomic(() async {
     await db.write(

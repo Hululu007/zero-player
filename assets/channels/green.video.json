@@ -1,0 +1,48 @@
+{
+  "schema": "zero-player/video-sources",
+  "version": 1,
+  "sources": [
+    {
+      "name": "看剧AI",
+      "kind": "kanju",
+      "url": "https://kanju3.com/",
+      "classification": "unknown",
+      "enabled": true
+    },
+    {
+      "name": "555电影",
+      "kind": "macCmsHtml",
+      "url": "https://wu5mv.com/",
+      "classification": "unknown",
+      "enabled": true
+    },
+    {
+      "name": "360资源站",
+      "kind": "cms",
+      "url": "https://360zy.com/api.php/provide/vod/",
+      "classification": "unknown",
+      "enabled": true
+    },
+    {
+      "name": "洛雪TV",
+      "kind": "webHome",
+      "url": "https://tv.lxyy.club/",
+      "classification": "general",
+      "enabled": true
+    },
+    {
+      "name": "光速资源",
+      "kind": "cms",
+      "url": "https://api.guangsuapi.com/api.php/provide/vod/at/xml",
+      "classification": "general",
+      "enabled": true
+    },
+    {
+      "name": "最大资源采集网",
+      "kind": "cms",
+      "url": "http://zuidazy.me/api.php/provide/vod/",
+      "classification": "unknown",
+      "enabled": true
+    }
+  ]
+}

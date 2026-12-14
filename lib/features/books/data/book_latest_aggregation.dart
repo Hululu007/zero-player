@@ -192,7 +192,7 @@ final class BookLatestAggregation {
     Future<void> Function(List<BookChapter>)? saveCatalog,
   }) async {
     if (additions.isEmpty) return catalog;
-    if (catalog.length + additions.length > BookCatalogWindow.limit) {
+    if (catalog.length + additions.length > bookTransferCatalogLimit) {
       throw const BookCatalogCapacityExceeded();
     }
     final lease = guard.lease();

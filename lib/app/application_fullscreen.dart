@@ -11,9 +11,11 @@ final class ApplicationFullscreen extends StatefulWidget {
     super.key,
     required this.platform,
     required this.child,
+    this.onEscape,
   });
   final PlatformServices platform;
   final Widget child;
+  final VoidCallback? onEscape;
 
   @override
   State<ApplicationFullscreen> createState() => _ApplicationFullscreenState();
@@ -56,8 +58,12 @@ final class _ApplicationFullscreenState extends State<ApplicationFullscreen> {
           }
         },
         if (widget.platform.appFullscreen.value)
-          const SingleActivator(LogicalKeyboardKey.escape): () =>
-              perform(context, () => widget.platform.setAppFullscreen(false)),
+          const SingleActivator(LogicalKeyboardKey.escape):
+              widget.onEscape ??
+              () => perform(
+                context,
+                () => widget.platform.setAppFullscreen(false),
+              ),
       },
       child: Focus(autofocus: true, child: widget.child),
     ),

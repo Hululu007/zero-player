@@ -58,6 +58,7 @@ final class BookReadingCleanup extends ChangeNotifier {
   static const key = 'books_reading_cleanup:v1';
   static const privateKey = 'books_reading_cleanup:private:v1';
   int _generation = 0;
+  int get revision => _generation;
   List<ReadingCleanupRule> _rules = const [];
   Set<ReadingCleanupRule> _encryptedRules = {};
   Future<void>? _loading;
@@ -169,6 +170,7 @@ final class BookReadingCleanup extends ChangeNotifier {
         );
       }
     }, tables: {'app_meta'});
+    _generation++;
     _rules = checked;
     _encryptedRules = checked.where(private).toSet();
     _loading = Future.value();

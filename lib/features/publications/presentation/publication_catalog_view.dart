@@ -2,12 +2,15 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../../app/module_search.dart';
 import '../../../core/network/cancellation_token.dart';
 import '../application/publication_discovery.dart';
 import '../application/publication_module.dart';
 import '../data/publication_panda_directory.dart';
 import '../data/publication_recommendations.dart';
 import '../data/publication_download_filter.dart';
+import '../data/publication_sources.dart';
+import '../data/publication_zlibrary_catalogue.dart';
 import '../domain/publication.dart';
 import 'publication_catalog_cards.dart';
 import 'publication_channel_picker.dart';
@@ -36,24 +39,12 @@ enum _FormatFilter {
   listing('仅书目'),
   epub('EPUB', PublicationFormat.epub),
   pdf('PDF', PublicationFormat.pdf),
-  kindle('MOBI / AZW / AZW3'),
+  kindle('MOBI / AZW / AZW3', PublicationFormat.mobi),
   zip('ZIP', PublicationFormat.zip);
 
   const _FormatFilter(this.label, [this.format]);
   final String label;
   final PublicationFormat? format;
-
-  bool matches(PublicationEdition edition) => switch (this) {
-    all => true,
-    downloadable => edition.hasDownload,
-    listing => !edition.hasDownload,
-    kindle =>
-      edition.candidates.any((item) => item.format.isKindle) ||
-          edition.resources.any((item) => item.format?.isKindle == true),
-    _ =>
-      edition.candidates.any((item) => item.format == format) ||
-          edition.resources.any((item) => item.format == format),
-  };
 }
 
 class PublicationCatalogView extends StatefulWidget {
@@ -77,6 +68,8 @@ class PublicationCatalogView extends StatefulWidget {
     this.onManageGroups,
     this.channelRequest,
     this.onReadOnline,
+    this.onSiteLogin,
+    this.onSiteVerification,
   });
 
   final PublicationModule module;
@@ -99,6 +92,8 @@ class PublicationCatalogView extends StatefulWidget {
   final PublicationChannelGroups channelGroups;
   final VoidCallback? onManageGroups;
   final ValueChanged<PublicationEdition>? onReadOnline;
+  final Future<bool> Function(String source)? onSiteLogin;
+  final void Function(String source, String query)? onSiteVerification;
   final (String, int)? channelRequest;
 
   @override
@@ -114,6 +109,7 @@ typedef _CatalogLocation = ({
   PublicationDownloadFilter download,
   String query,
   int pages,
+  Map<String, PublicationSource> pending,
   double offset,
   Map<String, PublicationSearchUpdate> updates,
   Map<String, PublicationEdition> recommendations,
@@ -122,7 +118,9 @@ typedef _CatalogLocation = ({
 class PublicationCatalogViewState extends State<PublicationCatalogView>
     with AutomaticKeepAliveClientMixin {
   final _input = TextEditingController();
+  final _inputFocus = FocusNode();
   final _scroll = ScrollController();
+  final _pending = <String, PublicationSource>{};
   final _updates = <String, PublicationSearchUpdate>{};
   final _recommended = <String, PublicationEdition>{};
   final _history = <_CatalogLocation>[];
@@ -170,6 +168,13 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
   @override
   bool get wantKeepAlive => true;
 
+  void focusSearch() {
+    focusModuleSearchField(
+      _inputFocus,
+      position: _scroll.hasClients ? _scroll.position : null,
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -183,6 +188,7 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
     final changedPolicy = oldWidget.policyRevision != widget.policyRevision;
     if (changedPolicy) {
       _cancel();
+      _pending.clear();
       _updates.clear();
       _recommended.clear();
       _history.clear();
@@ -196,6 +202,9 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
       final active = {
         for (final item in _channels) item.source.id: item.source,
       };
+      _pending.removeWhere(
+        (id, source) => active[id]?.sameConfiguration(source) != true,
+      );
       _updates.removeWhere(
         (id, result) => active[id]?.sameConfiguration(result.source) != true,
       );
@@ -250,6 +259,7 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
       download: _download,
       query: _query,
       pages: _pages,
+      pending: Map.of(_pending),
       offset: _scroll.hasClients ? _scroll.offset : 0,
       updates: Map.of(_updates),
       recommendations: Map.of(_recommended),
@@ -274,6 +284,14 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
       _query = _input.text = previous.query;
       _error = null;
       _pages = previous.pages;
+      _pending
+        ..clear()
+        ..addEntries(
+          previous.pending.entries.where(
+            (entry) =>
+                enabled[entry.key]?.sameConfiguration(entry.value) == true,
+          ),
+        );
       _updates
         ..clear()
         ..addEntries(
@@ -461,13 +479,27 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
     }
   }
 
-  Future<void> _load({bool more = false, bool refresh = false}) async {
+  Future<void> _load({
+    bool more = false,
+    bool refresh = false,
+    Set<String>? retry,
+    String? single,
+  }) async {
+    final resuming = retry != null;
+    if (resuming && (_busy || retry.isEmpty)) return;
     if (_mode != _Mode.featured &&
         _field == PublicationSearchField.isbn &&
         _query.isNotEmpty &&
         normalizedIsbn(_query).isEmpty) {
       _cancel();
-      setState(() => _error = '请输入有效的 10 位或 13 位 ISBN');
+      setState(() {
+        _started = true;
+        _pages = 0;
+        _pending.clear();
+        _updates.clear();
+        _recommended.clear();
+        _error = '请输入有效的 10 位或 13 位 ISBN';
+      });
       return;
     }
     _cancel();
@@ -475,18 +507,32 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
     final featured = _mode == _Mode.featured;
     final scoped = _scoped;
     final scope = _scope;
-    final page = featured
+    final page = resuming
+        ? _pages
+        : featured
         ? (more ? _pages + 1 : 1)
         : (more ? (_pages == 1 ? 3 : 5) : (_query.isEmpty ? 1 : 3));
-    if (!more) _top();
+    if (!more && !resuming) _top();
     setState(() {
       _started = true;
       _busy = true;
       _error = null;
-      if (!more) {
+      if (!more && !resuming) {
         _updates.clear();
         _recommended.clear();
         _pages = 0;
+      }
+      _pending.clear();
+      if (!featured && (_mode == _Mode.channel || _query.isNotEmpty)) {
+        _pages = page;
+        for (final item in scoped) {
+          if (item.source.websiteOnly ||
+              (item.paused && _channel == null && single == null) ||
+              (retry != null && !retry.contains(item.source.id))) {
+            continue;
+          }
+          _pending[item.source.id] = item.source;
+        }
       }
     });
     try {
@@ -506,9 +552,12 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
           }
         });
       } else if (_mode == _Mode.channel || _query.isNotEmpty) {
-        if (refresh && _mode == _Mode.channel) {
+        if (single != null || (refresh && _mode == _Mode.channel)) {
           final selected = scoped
-              .where((entry) => entry.source.id == _channel && entry.paused)
+              .where(
+                (entry) =>
+                    entry.source.id == (single ?? _channel) && entry.paused,
+              )
               .firstOrNull;
           if (selected != null) {
             await widget.module.discovery.check(selected.source);
@@ -519,43 +568,40 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
           _query,
           token,
           maxPages: page,
-          sourceId: scope.channel,
-          sourceIds: scope.group == null
-              ? null
-              : widget.channelGroups[scope.group] ?? const {},
+          sourceId: single ?? scope.channel,
+          sourceIds: _pending.keys.toSet(),
           favoritesOnly: scope.favorites,
-          progressive: !more,
+          progressive: true,
           field: _field,
         )) {
           if (!mounted || !identical(_request, token) || token.isCancelled) {
             return;
           }
-          if (!_channels.any(
-            (item) => item.source.sameConfiguration(result.source),
-          )) {
-            continue;
-          }
+          final id = result.source.id;
+          if (_pending[id]?.sameConfiguration(result.source) != true) continue;
           setState(() {
-            final old = _updates[result.source.id];
-            _updates[result.source.id] =
-                (more || result.problem != null) &&
-                    old != null &&
-                    result.editions.isEmpty
-                ? (
-                    source: result.source,
-                    editions: old.editions,
-                    problem: result.problem,
-                    complete: result.complete,
-                  )
-                : result;
+            if (result.complete) _pending.remove(id);
+            final old = _updates[id];
+            _updates[id] = old == null || (!more && !resuming)
+                ? result
+                : _mergeUpdate(old, result);
           });
         }
       }
-      if (mounted && identical(_request, token)) _pages = page;
+      if (mounted && identical(_request, token)) {
+        _pending.clear();
+        _pages = page;
+      }
     } on RequestCancelled {
       // Navigation or a new request invalidated this load.
     } catch (error) {
       if (mounted && identical(_request, token)) {
+        if (error is PublicationFailure &&
+            error.problem == PublicationProblem.blocked) {
+          _pending.clear();
+          _updates.clear();
+          _pages = 0;
+        }
         _error = switch (error) {
           PublicationFailure(:final problem) => publicationSourceProblemLabel(
             problem,
@@ -574,59 +620,77 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
     }
   }
 
-  Future<void> _retrySource(String id) async {
-    if (_busy ||
-        _query.isNotEmpty &&
-            _field == PublicationSearchField.isbn &&
-            normalizedIsbn(_query).isEmpty) {
-      return;
-    }
-    final token = _request = CancellationToken();
-    setState(() => _busy = true);
-    try {
-      final source = _scoped.where((item) => item.source.id == id).firstOrNull;
-      if (source != null && source.paused) {
-        await widget.module.discovery.check(source.source);
-      }
-      token.check();
-      await for (final result in widget.module.discovery.search(
-        _query,
-        token,
-        sourceId: id,
-        maxPages: _pages == 0 ? 3 : _pages,
-        field: _field,
-      )) {
-        if (!mounted || !identical(_request, token) || token.isCancelled) {
-          return;
-        }
-        final old = _updates[id];
-        setState(() {
-          _updates[id] = (
-            source: result.source,
-            editions: result.problem != null && result.editions.isEmpty
-                ? old?.editions ?? const []
-                : result.editions,
-            problem: result.problem,
-            complete: result.complete,
-          );
-        });
-      }
-    } on RequestCancelled {
-      return;
-    } catch (error) {
-      if (mounted && identical(_request, token)) {
-        _error = error is PublicationFailure
-            ? publicationSourceProblemLabel(error.problem)
-            : '暂时无法重试此渠道';
-      }
-    } finally {
-      if (mounted && identical(_request, token)) {
-        setState(() {
-          _request = null;
-          _busy = false;
-        });
-      }
-    }
+  PublicationSearchUpdate _mergeUpdate(
+    PublicationSearchUpdate old,
+    PublicationSearchUpdate update,
+  ) {
+    if (update.problem == PublicationProblem.blocked) return update;
+    final editions = {
+      for (final book in old.editions) book.id: book,
+      for (final book in update.editions) book.id: book,
+    };
+    return (
+      source: update.source,
+      editions: editions.values.toList(),
+      problem: update.problem,
+      complete: update.complete,
+    );
+  }
+
+  Set<String> get _retryable => {
+    for (final item in _scoped)
+      if (!item.paused &&
+          switch (_updates[item.source.id]?.problem) {
+            PublicationProblem.network ||
+            PublicationProblem.timeout ||
+            PublicationProblem.rateLimit => true,
+            _ => false,
+          })
+        item.source.id,
+  };
+
+  Widget _searchStatus(int count, List<PublicationSourceStatus> channels) {
+    final retry = _retryable;
+    final total = channels
+        .where((item) => !item.paused && !item.source.websiteOnly)
+        .length;
+    final completed = channels
+        .where(
+          (item) =>
+              !item.paused &&
+              !_pending.containsKey(item.source.id) &&
+              _updates[item.source.id]?.complete == true,
+        )
+        .length;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+      child: Wrap(
+        spacing: 12,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (_mode == _Mode.aggregate && total > 0)
+            Text('已完成 $completed / $total 个渠道 · $count 部作品'),
+          if (_busy)
+            TextButton.icon(
+              onPressed: () => setState(_cancel),
+              icon: const Icon(Icons.stop_circle_outlined),
+              label: const Text('停止搜索'),
+            )
+          else if (_pending.isNotEmpty)
+            TextButton.icon(
+              onPressed: () => _load(retry: _pending.keys.toSet()),
+              icon: const Icon(Icons.play_arrow),
+              label: Text('继续搜索（${_pending.length} 个渠道）'),
+            )
+          else if (_mode == _Mode.aggregate && retry.isNotEmpty)
+            TextButton.icon(
+              onPressed: () => _load(retry: retry),
+              icon: const Icon(Icons.refresh),
+              label: Text('重试失败渠道（${retry.length}）'),
+            ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -665,22 +729,15 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
               const SliverToBoxAdapter(
                 child: LinearProgressIndicator(minHeight: 2),
               ),
-            if (!featured &&
-                _mode == _Mode.aggregate &&
-                _query.isNotEmpty &&
-                channels.isNotEmpty)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: Text(
-                    '已完成 ${_updates.values.where((item) => item.complete).length} / ${channels.where((item) => !item.paused && !item.source.websiteOnly).length} 个渠道 · ${works.length} 部作品',
-                  ),
-                ),
-              ),
+            if (!featured && (_mode == _Mode.channel || _query.isNotEmpty))
+              SliverToBoxAdapter(child: _searchStatus(works.length, channels)),
             if (_error != null ||
                 _updates.values.any((result) => result.problem != null))
               SliverToBoxAdapter(child: _problems(works.isNotEmpty)),
-            if (!_busy && works.isEmpty)
+            if (!_busy &&
+                works.isEmpty &&
+                _pending.isEmpty &&
+                (_error == null || featured))
               SliverFillRemaining(
                 hasScrollBody: false,
                 child: Center(
@@ -692,7 +749,7 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
                 ),
               ),
             _cards(works, sourceNames, featured),
-            if (!_busy && canLoadMore)
+            if (!_busy && _pending.isEmpty && canLoadMore)
               SliverToBoxAdapter(
                 child: Center(
                   child: TextButton(
@@ -729,13 +786,7 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
   ) {
     final grouped = <String, List<PublicationEdition>>{};
     for (final edition in editions) {
-      if (!featured && !_download.matches(edition)) continue;
-      if (featured ||
-          _format.matches(edition) ||
-          (_format == _FormatFilter.downloadable &&
-              PublicationFormat.values.any(
-                (format) => widget.isLocal(edition, format),
-              ))) {
+      if (featured || _matchesFilters(edition)) {
         (grouped[edition.workKey] ??= []).add(edition);
       }
     }
@@ -755,6 +806,19 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
       });
     }
     return works;
+  }
+
+  bool _matchesFilters(PublicationEdition edition) {
+    if (!_download.matches(edition, format: _format.format)) return false;
+    return switch (_format) {
+      _FormatFilter.listing => !edition.hasDownload,
+      _FormatFilter.downloadable =>
+        edition.hasDownload ||
+            PublicationFormat.values.any(
+              (format) => widget.isLocal(edition, format),
+            ),
+      _ => true,
+    };
   }
 
   int _relevance(List<PublicationEdition> work, String needle, String isbn) {
@@ -854,6 +918,7 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
             Expanded(
               child: TextField(
                 controller: _input,
+                focusNode: _inputFocus,
                 textInputAction: TextInputAction.search,
                 onSubmitted: (_) => _search(),
                 decoration: InputDecoration(
@@ -977,12 +1042,39 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
               Text(
                 '${result.source.name} · ${publicationSourceProblemLabel(problem)}',
               ),
-              if (problem != PublicationProblem.blocked)
+              if (problem == PublicationProblem.challenge &&
+                  isZlibrarySource(result.source.id) &&
+                  widget.onSiteVerification != null)
                 TextButton(
                   onPressed: _busy
                       ? null
-                      : () => _retrySource(result.source.id),
-                  child: const Text('重试'),
+                      : () => widget.onSiteVerification!(
+                          result.source.id,
+                          _query,
+                        ),
+                  child: const Text('打开网页验证'),
+                ),
+              if (problem != PublicationProblem.blocked && _pending.isEmpty)
+                TextButton(
+                  onPressed: _busy
+                      ? null
+                      : () async {
+                          final id = result.source.id;
+                          final login = widget.onSiteLogin;
+                          if (_siteLoginOffered(id, problem) &&
+                              login != null &&
+                              !await login(id)) {
+                            return;
+                          }
+                          if (mounted && identical(_updates[id], result)) {
+                            await _load(retry: {id}, single: id);
+                          }
+                        },
+                  child: Text(
+                    _siteLoginOffered(result.source.id, problem)
+                        ? '登录并重试'
+                        : '重试',
+                  ),
                 ),
             ],
           ),
@@ -1004,6 +1096,12 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
     );
   }
 
+  bool _siteLoginOffered(String id, PublicationProblem problem) =>
+      isZlibrarySource(id) &&
+      widget.onSiteLogin != null &&
+      (problem == PublicationProblem.login ||
+          problem == PublicationProblem.sourceDenied);
+
   Widget _empty(bool featured, bool noChannels, bool filtered) {
     final current = _mode == _Mode.channel
         ? _channels
@@ -1011,7 +1109,10 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
               .firstOrNull
               ?.source
         : null;
-    final website = current?.websiteOnly == true || _query.isNotEmpty
+    final zlibrary = current != null && isZlibrarySource(current.id);
+    final zlibraryFailed = zlibrary && _updates[current.id]?.problem != null;
+    final website =
+        current?.websiteOnly == true || _query.isNotEmpty || zlibrary
         ? current?.website
         : null;
     final websiteQueryParameter = current?.websiteQueryParameter;
@@ -1020,6 +1121,7 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
       children: [
         Text(switch ((featured, noChannels, filtered)) {
           _ when current?.websiteOnly == true => '此书源在原站提供搜索',
+          _ when zlibraryFailed => '渠道请求未完成',
           (_, _, true) when _format == _FormatFilter.downloadable =>
             '暂未找到可本地阅读的版本',
           (_, _, true) => '没有符合筛选条件的图书',
@@ -1040,17 +1142,24 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
         if (website != null)
           TextButton(
             onPressed: () => widget.onPage(
-              websiteQueryParameter != null && _query.isNotEmpty
+              zlibrary
+                  ? zlibraryWebsiteSearch(website, _query)
+                  : websiteQueryParameter != null && _query.isNotEmpty
                   ? website.replace(
                       queryParameters: {websiteQueryParameter: _query},
                     )
                   : website,
             ),
-            child: const Text('在原站搜索'),
+            child: Text(zlibrary && _query.isEmpty ? '打开原站' : '在原站搜索'),
           ),
-        if (!featured && _format == _FormatFilter.downloadable)
+        if (!featured &&
+            (_format != _FormatFilter.all ||
+                _download != PublicationDownloadFilter.all))
           TextButton(
-            onPressed: () => setState(() => _format = _FormatFilter.all),
+            onPressed: () => setState(() {
+              _format = _FormatFilter.all;
+              _download = PublicationDownloadFilter.all;
+            }),
             child: const Text('显示全部搜索结果'),
           ),
       ],
@@ -1061,6 +1170,7 @@ class PublicationCatalogViewState extends State<PublicationCatalogView>
   void dispose() {
     _cancel();
     _input.dispose();
+    _inputFocus.dispose();
     _scroll.dispose();
     _showTop.dispose();
     super.dispose();

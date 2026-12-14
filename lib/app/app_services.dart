@@ -1,3 +1,4 @@
+import '../features/settings/domain/task_pool.dart';
 import '../core/platform/audio_playback_coordinator.dart';
 import '../media/content_filter/fingerprints/feature_repository.dart';
 import 'dart:async';
@@ -6,11 +7,15 @@ import 'startup_failure.dart';
 import 'dart:io';
 import '../features/supervision/application/content_policy.dart';
 import '../features/supervision/application/supervision_controller.dart';
+import '../features/supervision/application/external_sharing_policy.dart';
 import '../features/supervision/application/installation_access.dart';
 import '../features/supervision/domain/supervision_rules.dart';
 import '../features/supervision/data/content_records.dart';
 import 'package:flutter/foundation.dart';
 import '../core/platform/close_resources.dart';
+import '../core/platform/desktop_speech_window.dart';
+import '../core/platform/android_speech_background.dart';
+import '../core/platform/android_speech_clip.dart';
 import '../features/discovery/data/synopsis_repository.dart';
 import '../features/sources/application/builtin_sources.dart';
 import '../features/sources/application/background_source_monitor.dart';
@@ -22,6 +27,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/network/document_client.dart';
 import '../core/network/cancellation_token.dart';
 import '../core/network/media_http_client.dart';
+import '../core/network/request_scheduler.dart';
 import '../core/network/windows_public_https_route.dart';
 import '../core/network/poster_repository.dart';
 import '../core/persistence/app_database.dart';
@@ -42,6 +48,13 @@ import '../features/radio/data/radio_repository.dart';
 import '../features/radio/application/radio_controller.dart';
 import '../features/books/application/audiobook_controller.dart';
 import '../features/books/application/book_site_monitor.dart';
+import '../features/books/application/book_reading_assistant.dart';
+import '../features/books/application/book_configured_speech.dart';
+import '../features/books/application/extractive_book_assistant.dart';
+import '../features/books/application/book_model_transport.dart';
+import '../features/books/application/reader_local_speech.dart';
+import '../features/books/application/reader_offline_speech.dart';
+import '../features/books/application/reader_speech_clip_output.dart';
 import '../core/platform/background_audio_group.dart';
 import '../features/music/data/myfreemp3_client.dart';
 import '../features/music/data/music_repository.dart';
@@ -58,6 +71,8 @@ import '../features/playback/application/local_video.dart';
 import '../features/playback/data/local_video_repository.dart';
 import '../features/books/data/books_repository.dart';
 import '../features/publications/application/publication_module.dart';
+import '../features/publications/application/publication_workflow.dart';
+import '../features/publications/data/publication_space.dart';
 import '../features/publications/domain/publication.dart';
 import '../features/books/data/book_download_coordinator.dart';
 import '../media/engine/media_kit_engine.dart';
@@ -69,6 +84,8 @@ import '../features/playback/data/skip_repository.dart';
 import '../features/settings/application/settings_controller.dart';
 import '../features/settings/data/backup_service.dart';
 import '../features/settings/data/lan_access_store.dart';
+import '../features/settings/data/model_scene_bindings.dart';
+import '../features/settings/data/model_service_store.dart';
 import '../features/sources/application/subscription_service.dart';
 import '../features/sources/application/awesome_zhuiju_discovery.dart';
 import '../features/sources/application/awesome_zhuiju_sync.dart';
@@ -81,6 +98,9 @@ import '../media/export/ffmpeg_exporter.dart';
 import '../media/gateway/media_gateway.dart';
 import '../media/gateway/offline_server.dart';
 import '../media/content_filter/content_filter_service.dart';
+import 'app_destinations.dart';
+import 'reading_navigation.dart';
+import '../features/books/domain/book.dart';
 
 final servicesProvider = Provider<AppServices>(
   (ref) => throw StateError('Services not initialized'),
@@ -96,19 +116,33 @@ final class AppServices {
     this.openRequests,
     this.allowPrivateNetworks = false,
     this.channelAuditOverride,
+    this.bookReadingAssistant,
+    this.configuredBookAssistant,
+    this.bookSpeechProvider,
+    this.modelSpeechSynthesis,
+    this.enableModelTransport = false,
   }) : platform = platform ?? PlatformServices();
   final bool allowPrivateNetworks;
   final LiveAuditDefaults? channelAuditOverride;
+  final BookReadingAssistant? bookReadingAssistant;
+  final BookConfiguredAssistant? configuredBookAssistant;
+  final LocalBookSpeechProvider? bookSpeechProvider;
+  final LocalSpeechSynthesis? modelSpeechSynthesis;
+  final bool enableModelTransport;
   final PlayerEngine Function()? radioEngine;
   final PlayerEngine Function()? musicEngine;
   MusicOpenApi? _musicOpenApi;
-  MusicOpenApi get musicOpenApi => _musicOpenApi ??= MusicOpenApi(musicPlayer);
+  MusicOpenApi get musicOpenApi => _musicOpenApi ??= MusicOpenApi(
+    musicPlayer,
+    moduleAccess: () => mediaModuleAccess('/music'),
+  );
   MusicRecommendations? _musicRecommendations;
   MusicRecommendations get musicRecommendations =>
       _musicRecommendations ??= MusicRecommendations(
         network,
         db,
         styleCatalog: MusicStyleCatalog(music),
+        moduleAccess: () => mediaModuleAccess('/music'),
         sourceAllowed: (provider) =>
             contentPolicy.sourceAllowed(music.sourceFor(provider)),
         textAllowed: contentPolicy.textAllowed,
@@ -124,48 +158,123 @@ final class AppServices {
     fetcher,
     offline,
     validate: exporter.validateAudio,
+    moduleAccess: () => mediaModuleAccess('/music'),
   );
   late final music = MusicRepository(
     MyFreeMp3Client(network),
     policy: contentPolicy,
   );
   MusicBrowser? _musicBrowser;
-  MusicBrowser get musicBrowser =>
-      _musicBrowser ??= MusicBrowser(music, db: db);
+  MusicBrowser get musicBrowser => _musicBrowser ??= MusicBrowser(
+    music,
+    db: db,
+    moduleAccess: () => mediaModuleAccess('/music'),
+  );
   final _audioPlayback = AudioPlaybackCoordinator();
   MusicController? _musicPlayer;
-  MusicController get musicPlayer => _musicPlayer ??= MusicController(
-    music,
-    musicEngine ??
+  MusicController get musicPlayer => _musicPlayer ??= _createMusicPlayer();
+  MusicController? get musicPlayerIfCreated => _musicPlayer;
+  MusicController _createMusicPlayer() {
+    final controller = MusicController(
+      music,
+      musicEngine ??
+          () => MediaKitEngine(
+            videoOutput: false,
+            gateway: gateway,
+            networkTimeout: const Duration(seconds: 30),
+            audioReadAhead: const Duration(seconds: 8),
+            isTrustedResource: offline.isRegisteredResource,
+            isTrustedPlaylist: offline.isRegisteredPlaylist,
+          ),
+      playbackCoordinator: _audioPlayback,
+      beforePlay: () async {
+        await _readerSpeech?.interrupt(ReaderSpeechInterruption.otherPlayback);
+        await _radioPlayer?.pause();
+        await _audiobookPlayer?.pause();
+      },
+      libraryFactory: () => musicLibrary,
+      downloadsFactory: () => musicDownloads,
+      settings: settings,
+    );
+    _backgroundAudio.add(controller);
+    _scheduleActivityUpdate();
+    return controller;
+  }
+
+  final _backgroundAudio = BackgroundAudioGroup(const []);
+  ReaderOfflineSpeech? _readerSpeech;
+  ReaderSpeechClipOutput? _speechClipOutput;
+  ReaderOfflineSpeech get readerSpeech =>
+      _readerSpeech ??= _createReaderSpeech();
+  ReaderOfflineSpeech? get readerSpeechIfCreated => _readerSpeech;
+
+  ReaderOfflineSpeech _createReaderSpeech() {
+    final speech = ReaderOfflineSpeech(
+      androidBackground: Platform.isAndroid ? AndroidSpeechBackground() : null,
+      desktopWindow: Platform.isWindows && platform.desktop != null
+          ? DesktopSpeechWindow()
+          : null,
+      takeAudio: (current) => _audioPlayback.run(() async {
+        if (current()) await _pauseOtherAudio();
+      }),
+      clipOutput: _speechClipOutput ??= ReaderSpeechClipOutput(
+        offline,
         () => MediaKitEngine(
           videoOutput: false,
-          gateway: gateway,
-          networkTimeout: const Duration(seconds: 30),
-          audioReadAhead: const Duration(seconds: 8),
           isTrustedResource: offline.isRegisteredResource,
-          isTrustedPlaylist: offline.isRegisteredPlaylist,
+          drainAudioOnEnd: true,
+          stateInterval: Duration.zero,
         ),
-    playbackCoordinator: _audioPlayback,
-    beforePlay: () async {
-      await _radioPlayer?.pause();
-      await _audiobookPlayer?.pause();
-    },
-    libraryFactory: () => musicLibrary,
-    downloadsFactory: () => musicDownloads,
-    settings: settings,
-  );
-  BackgroundAudioGroup? _backgroundAudio;
+        android: Platform.isAndroid ? const AndroidSpeechClip() : null,
+      ),
+    );
+    _backgroundAudio.add(speech);
+    _scheduleActivityUpdate();
+    return speech;
+  }
+
+  void _readerOpened(ReaderSpeechLocation? location) =>
+      _readerSpeech?.readerOpened(location);
+
+  final _activityRevision = ValueNotifier(0);
+  bool _activityUpdateScheduled = false;
+  Listenable get activityServices => _activityRevision;
+
+  void _scheduleActivityUpdate() {
+    if (_activityUpdateScheduled || _closing != null) return;
+    _activityUpdateScheduled = true;
+    scheduleMicrotask(() {
+      _activityUpdateScheduled = false;
+      if (_closing == null) _activityRevision.value++;
+    });
+  }
+
   RadioController? _radioPlayer;
-  RadioController get radioPlayer => _radioPlayer ??= RadioController(
-    radioEngine ?? () => MediaKitEngine(videoOutput: false, gateway: gateway),
-    policy: contentPolicy,
-    playbackCoordinator: _audioPlayback,
-    beforePlay: () async {
-      await _musicPlayer?.pause();
-      await _audiobookPlayer?.pause();
-    },
-  );
+  RadioController get radioPlayer => _radioPlayer ??= _createRadioPlayer();
+  RadioController? get radioPlayerIfCreated => _radioPlayer;
+  RadioController _createRadioPlayer() {
+    final controller = RadioController(
+      radioEngine ?? () => MediaKitEngine(videoOutput: false, gateway: gateway),
+      policy: contentPolicy,
+      moduleEnabled: () => moduleEnabled('/radio'),
+      playbackCoordinator: _audioPlayback,
+      beforePlay: () async {
+        await _readerSpeech?.interrupt(ReaderSpeechInterruption.otherPlayback);
+        await _musicPlayer?.pause();
+        await _audiobookPlayer?.pause();
+      },
+    );
+    _backgroundAudio.add(controller);
+    _scheduleActivityUpdate();
+    return controller;
+  }
+
   Future<void> pauseAudioForVideo() async {
+    await _readerSpeech?.interrupt(ReaderSpeechInterruption.otherPlayback);
+    await _pauseOtherAudio();
+  }
+
+  Future<void> _pauseOtherAudio() async {
     await _radioPlayer?.pause();
     await _musicPlayer?.pause();
     await _audiobookPlayer?.pause();
@@ -178,6 +287,20 @@ final class AppServices {
     offline,
     contentPolicy,
     exporter.validateAudiobook,
+    activeKinds: _activeBookKinds,
+    readingAssistant: bookReadingAssistant,
+    configuredAssistant:
+        configuredBookAssistant ??
+        BookConfiguredAssistant(transport: _bookModels),
+    modelBindings: ModelSceneBindings(modelServices),
+    modelSharingPolicy: () => externalSharingPolicy,
+    readerSpeech: () => readerSpeech,
+    onReaderOpened: _readerOpened,
+    localSpeechProvider: bookSpeechProvider,
+    modelSpeechSynthesis: modelSpeechSynthesis,
+    modelTransport: _bookModels,
+    localSpeechFreeSpace: () => publicationDiskFree(root),
+    parallelismProvider: () => settings.value.bookParallelism,
     coverCacheMiB: settings.value.bookCoverCacheMiB,
     allowAggregateCertificateExceptions: () =>
         settings.value.bookAggregateCertificateExceptions,
@@ -193,29 +316,105 @@ final class AppServices {
     contentPolicy,
     books.store,
     books.documents,
-    books.bookAllowed,
+    books.localBookPolicyAllowed,
     http,
     allowLoopback: allowPrivateNetworks,
+    publicationEnabled: () => availableDestination(publicationReadingPath),
+    cloudEnabled: () => moduleEnabled('/cloud-resources'),
+    cloudSettings: settings,
     checkDownload: () async {
       if (!settings.value.allowMetered && await platform.isMetered()) {
         throw const PublicationFailure(PublicationProblem.metered);
       }
     },
   );
+
+  Future<void> syncPublicationModule() async {
+    final existing = _publications;
+    if (!availableDestination(publicationReadingPath)) {
+      if (existing != null) {
+        await existing.syncPublicationAccess(automaticImport: false);
+      } else if (Platform.isAndroid) {
+        await PublicationWorkflow.pauseAndroidModule();
+      }
+      return;
+    }
+    final automatic = settings.value.publicationAutomaticImport;
+    final module = existing ?? (automatic ? publications : null);
+    await module?.syncPublicationAccess(automaticImport: automatic);
+  }
+
   BookSiteChecks? _bookSiteChecks;
   BookSiteChecks get bookSiteChecks =>
       _bookSiteChecks ??= BookSiteChecks(books);
   BookSiteMonitor? _bookSiteMonitor;
-  BookSiteMonitor get bookSiteMonitor =>
-      _bookSiteMonitor ??= BookSiteMonitor(bookSiteChecks, settings);
+  BookSiteMonitor get bookSiteMonitor => _bookSiteMonitor ??= BookSiteMonitor(
+    bookSiteChecks,
+    settings,
+    activeKinds: _activeBookKinds,
+  );
   BookDownloadCoordinator? _bookDownloads;
-  BookDownloadCoordinator get bookDownloads =>
-      _bookDownloads ??= BookDownloadCoordinator(books);
+  BookDownloadCoordinator get bookDownloads {
+    if (_bookDownloads case final coordinator?) return coordinator;
+    final coordinator = _bookDownloads = BookDownloadCoordinator(
+      books,
+      activeKinds: _activeBookKinds,
+    );
+    _scheduleActivityUpdate();
+    return coordinator;
+  }
+
+  BookDownloadCoordinator? get bookDownloadsIfCreated => _bookDownloads;
+  void lockOpenBookVault() => _books?.store.vault.lock();
+
+  bool bookModuleEnabled(BookKind kind) => switch (kind) {
+    BookKind.text => settings.value.networkNovelsEnabled,
+    BookKind.comic => settings.value.networkComicsEnabled,
+    BookKind.audio => settings.value.networkAudiobooksEnabled,
+  };
+
+  Set<BookKind> get _activeBookKinds =>
+      BookKind.values.where(bookModuleEnabled).toSet();
+
+  Future<void> syncBookModules() async {
+    final kinds = _activeBookKinds;
+    final suspendedAudio = kinds.contains(BookKind.audio)
+        ? null
+        : _audiobookPlayer;
+    suspendedAudio?.save();
+    final downloads = _bookDownloads?.setActiveKinds(kinds);
+    _books?.setActiveKinds(kinds);
+    final monitoring = _bookSiteMonitor?.setActiveKinds(kinds);
+    if (kinds.isNotEmpty) bookSiteMonitor.start();
+    await Future.wait([
+      ?downloads,
+      ?monitoring,
+      ?suspendedAudio?.stop(),
+      if (!kinds.contains(BookKind.text)) ...[
+        ?_readerSpeech?.interrupt(ReaderSpeechInterruption.access),
+        ?_books?.configuredSpeech?.stop(),
+        ?_speechClipOutput?.releasePlayer(),
+      ],
+    ]);
+  }
+
   AudiobookController? _audiobookPlayer;
-  AudiobookController get audiobookPlayer => _audiobookPlayer ??=
-      AudiobookController(books, createAudiobookEngine, pauseForAudiobook);
+  AudiobookController get audiobookPlayer =>
+      _audiobookPlayer ??= _createAudiobookPlayer();
+  AudiobookController? get audiobookPlayerIfCreated => _audiobookPlayer;
+  AudiobookController _createAudiobookPlayer() {
+    final controller = AudiobookController(
+      books,
+      createAudiobookEngine,
+      pauseForAudiobook,
+    );
+    _backgroundAudio.add(controller);
+    _scheduleActivityUpdate();
+    return controller;
+  }
 
   Future<void> pauseForAudiobook() async {
+    await _readerSpeech?.interrupt(ReaderSpeechInterruption.otherPlayback);
     await _radioPlayer?.pause();
     await _musicPlayer?.pause();
   }
@@ -235,24 +434,51 @@ final class AppServices {
   String? searchSourceId;
   final AppDatabase db;
   final PlatformServices platform;
+  late final _requestScheduler = RequestScheduler(
+    globalLimit: 20,
+    playbackReserve: 2,
+  );
   late final MediaHttpClient http = MediaHttpClient(
+    scheduler: _requestScheduler,
     allowPrivateNetworks: allowPrivateNetworks,
     allowLanOrigin: lanAccess.allows,
     publicHttpsRoute: WindowsPublicHttpsRoute(const {
       'kgbook.com',
       'www.kgbook.com',
+      'zh.z-lib.by',
+      'zh.z101.by',
+      'zh.z-library.sk',
+      's3proxy-alp2-covers.cdn-zlib.sk',
     }).connect,
   );
+  BookModelTransport? _modelTransport;
+  BookModelTransport? get _bookModels => enableModelTransport
+      ? _modelTransport ??= BookModelTransport(
+          modelServices,
+          MediaHttpClient(scheduler: _requestScheduler),
+        )
+      : null;
   late final lanAccess = LanAccessStore(
     db,
     authorize: () => supervision.require(SensitiveOperation.settings),
     onChanged: () => http.resetConnections(),
   );
   late final network = DocumentClient(http);
-  late final posters = PosterRepository(network);
+  late final posters = PosterRepository(
+    network,
+    concurrency: TaskPool.posters.maximum,
+    concurrencyProvider: () => settings.value.limit(TaskPool.posters),
+  );
   late final SupervisionController supervision = SupervisionController(
     db,
     protectContentFilter: () => installationAccess.protectContentFilter,
+  );
+  ExternalSharingPolicy? _externalSharingPolicy;
+  ExternalSharingPolicy get externalSharingPolicy =>
+      _externalSharingPolicy ??= ExternalSharingPolicy(supervision);
+  late final modelServices = ModelServiceStore(
+    db,
+    authorize: () => supervision.require(SensitiveOperation.settings),
   );
   late final InstallationAccess installationAccess = InstallationAccess(
     db,
@@ -297,8 +523,94 @@ final class AppServices {
     ),
   );
   late final history = HistoryRepository(db, policy: contentPolicy);
+  bool moduleEnabled(String path) {
+    final kind = bookReadingKind(path);
+    if (kind != null) return bookModuleEnabled(kind);
+    return switch (path) {
+      '/' || '/search' || '/calendar' => settings.value.cinemaEnabled,
+      '/live' => settings.value.liveEnabled,
+      '/radio' => settings.value.radioEnabled,
+      '/music' => settings.value.musicEnabled,
+      '/cloud-resources' => settings.value.cloudResourcesEnabled,
+      '/local' => settings.value.localVideoEnabled,
+      publicationReadingPath => settings.value.publicationsEnabled,
+      _ => true,
+    };
+  }
+
+  bool availableDestination(String path) =>
+      destinationAvailable(path, television: platform.television) &&
+      moduleEnabled(path);
+
+  final _mediaAccess = <String, CancellationToken>{};
+  CancellationToken? _automaticSubscriptions;
+  Future<void>? _automaticRefresh;
+
+  CancellationToken mediaModuleAccess(String path) {
+    if (_closing != null || !moduleEnabled(path)) {
+      return CancellationToken()..cancel();
+    }
+    return _mediaAccess.putIfAbsent(path, CancellationToken.new);
+  }
+
+  Future<void> syncMediaModules() async {
+    for (final path in ['/', '/live', '/radio', '/music']) {
+      if (!moduleEnabled(path)) _mediaAccess.remove(path)?.cancel();
+    }
+    if (moduleEnabled('/') && settings.value.subscriptionAutoRefresh) {
+      _refreshAutomaticSubscriptions();
+    } else {
+      _automaticSubscriptions = null;
+    }
+    if (!moduleEnabled('/music')) {
+      _musicBrowser?.suspendModule();
+      _musicRecommendations?.suspendModule();
+    }
+    await Future.wait([
+      if (!moduleEnabled('/')) downloadScheduler.suspendModule(),
+      if (!moduleEnabled('/radio')) ?_radioPlayer?.suspendModule(),
+      if (!moduleEnabled('/music')) ...[
+        ?_musicPlayer?.stop(),
+        ?_musicDownloads?.suspendModule(),
+        ?_musicOpenApi?.stop(),
+      ],
+    ]);
+  }
+
+  void _refreshAutomaticSubscriptions() {
+    final token = mediaModuleAccess('/');
+    if (identical(_automaticSubscriptions, token)) return;
+    _automaticSubscriptions = token;
+    _automaticRefresh = (_automaticRefresh ?? Future<void>.value())
+        .then((_) async {
+          if (token.isCancelled || _closing != null) return;
+          await settings.runAutomatic(
+            (s) => s.cinemaEnabled && s.subscriptionAutoRefresh,
+            (access) => withLinkedCancellation(
+              token,
+              access,
+              (request) => subscriptions.refreshDue(
+                cancellation: request,
+                refreshLive: () =>
+                    moduleEnabled('/live') && settings.value.liveAutoRefresh,
+              ),
+            ),
+          );
+        })
+        .catchError((Object _) {});
+  }
+
+  bool visibleWatchEntry(WatchEntry entry) =>
+      moduleEnabled(entry.sourceId == 'local' ? '/local' : '/') &&
+      history.allows(entry);
+
   late final localVideo = LocalVideo(
-    requireItem: contentPolicy.requireItem,
+    requireItem: (item) {
+      if (!settings.value.localVideoEnabled) {
+        throw const FormatException('请先在设置中启用本地视频');
+      }
+      contentPolicy.requireItem(item);
+    },
     latestHistory: (id) => history.latest('local', id),
     openFile: offline.openLocal,
     rememberPath: LocalVideoRepository(db).remember,
@@ -318,6 +630,7 @@ final class AppServices {
     db,
     network,
     defaults: channelAudit,
+    moduleAccess: () => mediaModuleAccess('/live'),
     verifyUpdates: (channels, token, {force = false}) =>
         channelPreflight.refresh(
           channels.where((c) => contentPolicy.channelAllowed(c)).toList(),
@@ -332,7 +645,13 @@ final class AppServices {
     db,
     network,
     snapshotDirectory: Directory(p.join(root.path, 'radio_snapshots')),
-    preflight: channelPreflight,
+    preflight: ChannelPreflight(
+      channelAudit,
+      liveHealth,
+      liveProbe,
+      concurrency: () => settings.value.limit(TaskPool.radioRefresh),
+    ),
+    moduleAccess: () => mediaModuleAccess('/radio'),
     policy: contentPolicy,
     authorize: _authorizeChannels,
   );
@@ -347,9 +666,14 @@ final class AppServices {
     channelAudit,
     liveHealth,
     liveProbe,
+    concurrency: () => settings.value.limit(TaskPool.liveRefresh),
   );
   late final builtinLive = BuiltinLiveSources(live);
-  late final synopses = SynopsisRepository(network, db);
+  late final synopses = SynopsisRepository(
+    network,
+    db,
+    concurrency: () => settings.value.limit(TaskPool.cinemaSynopsis),
+  );
   late final recommendations = RecommendationRepository(network, db);
   late final backup = BackupService(
     db,
@@ -364,6 +688,9 @@ final class AppServices {
     try {
       await backup.restore(preview);
       contentPolicy.forgetSources();
+      if (preview.tables['subscriptions']!.any(BuiltinSources.isBuiltin)) {
+        await builtins.initialize();
+      }
       await sources.all(includeSuppressed: true);
       await settings.load();
       await _musicLibrary?.reload();
@@ -415,7 +742,7 @@ final class AppServices {
   static final _failedOwners = <ApplicationOwnership>[];
   StreamSubscription<void>? _sourcePolicyChanges;
   Timer? _sourcePolicyTimer;
-  Future<void> _sourcePolicyRefresh = Future<void>.value();
+  Future<void>? _sourcePolicyRefresh;
   final _closeHooks = <Future<void> Function()>{};
 
   void Function() addCloseHook(Future<void> Function() hook) {
@@ -424,9 +751,13 @@ final class AppServices {
     return () => _closeHooks.remove(hook);
   }
 
-  static Future<AppServices> create() async {
+  static Future<AppServices> create({
+    Directory? dataDirectory,
+    BookConfiguredAssistant? configuredBookAssistant,
+    LocalSpeechSynthesis? modelSpeechSynthesis,
+  }) async {
     if (_failedOwners.isNotEmpty) throw const ApplicationRestartRequired();
-    final directory = await getApplicationSupportDirectory();
+    final directory = dataDirectory ?? await getApplicationSupportDirectory();
     await directory.create(recursive: true);
     final ownership = Platform.isWindows
         ? await ApplicationOwnership.acquire(directory)
@@ -434,6 +765,15 @@ final class AppServices {
     final services = AppServices.scoped(
       directory,
       AppDatabase(File(p.join(directory.path, 'zero-player.sqlite'))),
+      configuredBookAssistant: configuredBookAssistant,
+      modelSpeechSynthesis: modelSpeechSynthesis,
+      enableModelTransport: true,
+      bookReadingAssistant: BookReadingAssistant(
+        const ExtractiveBookAssistant(),
+        budget: ExtractiveBookAssistant.dailyBudget,
+        purposes: ExtractiveBookAssistant.purposes,
+        supportsCustomPrompts: false,
+      ),
     );
     services._ownership = ownership;
     try {
@@ -475,13 +815,14 @@ final class AppServices {
           _sourcePolicyTimer ??= Timer(const Duration(milliseconds: 100), () {
             _sourcePolicyTimer = null;
             if (_closing == null) {
-              _sourcePolicyRefresh = _sourcePolicyRefresh
-                  .then((_) async {
-                    if (_closing == null) {
-                      await sources.all(includeSuppressed: true);
-                    }
-                  })
-                  .catchError((Object _) {});
+              _sourcePolicyRefresh =
+                  (_sourcePolicyRefresh ?? Future<void>.value())
+                      .then((_) async {
+                        if (_closing == null) {
+                          await sources.all(includeSuppressed: true);
+                        }
+                      })
+                      .catchError((Object _) {});
             }
           });
         });
@@ -492,14 +833,7 @@ final class AppServices {
       windowState: File(p.join(root.path, 'window.json')),
     );
     services.platform.desktop?.shutdown = services.close;
-    await services.platform.enableRadioTray(
-      services._backgroundAudio = BackgroundAudioGroup([
-        services.radioPlayer,
-        services.musicPlayer,
-        services.audiobookPlayer,
-      ]),
-    );
-    await services.gateway.start();
+    await services.platform.enableRadioTray(services._backgroundAudio);
     await services.downloadScheduler.initialize();
     services.settings.addListener(services._applySettings);
     services._applySettings();
@@ -524,9 +858,11 @@ final class AppServices {
     String sourceId,
     String remoteId, {
     CancellationToken? cancellation,
-  }) async {
+  }) => withLinkedCancellation(mediaModuleAccess('/'), cancellation, (
+    token,
+  ) async {
     final source = await sources.find(sourceId);
-    cancellation?.check();
+    token.check();
     if (source == null) throw const FormatException('此来源已移除，请重新搜索作品');
     final watch = Stopwatch()..start();
     try {
@@ -534,9 +870,9 @@ final class AppServices {
         source,
         network,
         policy: contentPolicy,
-        cancellation: cancellation,
+        cancellation: token,
       ).detail(remoteId);
-      cancellation?.check();
+      token.check();
       if (item.sourceId != sourceId || item.id != remoteId) {
         throw const FormatException('返回的影片或渠道与所选详情不一致');
       }
@@ -546,14 +882,15 @@ final class AppServices {
         latencyMs: watch.elapsedMilliseconds,
       );
       await rememberContent(db, item);
+      token.check();
       contentPolicy.requireItem(item);
       return item;
     } on RemoteFailure catch (failure) {
-      cancellation?.check();
+      token.check();
       await sources.health(sourceId, failure);
       rethrow;
     }
-  }
+  });
 
   Future<void> close() => _closing ??= _close();
 
@@ -574,6 +911,12 @@ final class AppServices {
   Future<void> _close() async {
     try {
       await closeResources([
+        () async {
+          for (final token in _mediaAccess.values.toList()) {
+            token.cancel();
+          }
+          await _automaticRefresh;
+        },
         () => _ownership?.channel.close(),
         () async {
           _sourcePolicyTimer?.cancel();
@@ -583,7 +926,12 @@ final class AppServices {
         () async {
           await platform.radioTray?.dispose();
         },
-        () => _backgroundAudio?.dispose(),
+        () => _backgroundAudio.dispose(),
+        () async {
+          await _readerSpeech?.stop();
+          _readerSpeech?.dispose();
+        },
+        () => _speechClipOutput?.close(),
         () async {
           await _musicBrowser?.close();
         },
@@ -593,6 +941,7 @@ final class AppServices {
         () => _bookSiteMonitor?.close(),
         () => _publications?.close(),
         () => _books?.close(),
+        () => _modelTransport?.close(),
         () async {
           await _musicOpenApi?.close();
         },
@@ -611,6 +960,7 @@ final class AppServices {
         () => radio.close(),
         ..._closeHooks,
         () => _closeHooks.clear(),
+        () => _activityRevision.dispose(),
         () => awesomeZhuiju.close(),
         () => subscriptions.close(),
         () => builtinLive.close(),
@@ -624,14 +974,15 @@ final class AppServices {
         () => posters.close(),
         () => synopses.close(),
         () => http.close(),
+        () => _requestScheduler.close(),
         () => lanAccess.close(),
         () => platform.dispose(),
         () => contentPolicy.dispose(),
         () => settings.close(),
         () => installationAccess.close(),
+        () => _externalSharingPolicy?.close(),
         () => supervision.close(),
-        () => db.close(),
-      ]);
+      ], closeStorage: db.close);
       await _ownership?.close();
       _ownership = null;
     } catch (_) {

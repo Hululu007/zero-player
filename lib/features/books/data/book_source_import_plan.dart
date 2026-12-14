@@ -114,6 +114,20 @@ final class BookSourceImportPlan {
             : BookSourceImportAction.skip,
       );
     }
+    if (previous.retired) {
+      // Reinstall only an explicitly supplied rule at the same endpoint.
+      // Never let a subscription silently revive a retired catalog entry.
+      final manual =
+          !fromCatalog &&
+          subscriptionId == null &&
+          previous.source.endpoint == source.endpoint &&
+          previous.source.kind == source.kind &&
+          !supervisionRestricted &&
+          _customCount + _added < 12000;
+      return _count(
+        manual ? BookSourceImportAction.insert : BookSourceImportAction.skip,
+      );
+    }
     final owned =
         subscriptionId != null && previous.subscriptionId == subscriptionId;
     final newerCatalog =

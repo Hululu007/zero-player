@@ -5,6 +5,7 @@ import '../../../app/app_services.dart';
 import '../../../app/widgets.dart';
 import '../../../core/network/cancellation_token.dart';
 import '../data/tonkiang_service.dart';
+import '../data/live_repository.dart';
 import 'tonkiang_dialog.dart';
 
 final class LiveSubscriptionsDialog extends StatefulWidget {
@@ -132,16 +133,18 @@ final class _LiveSubscriptionsDialogState
                   icon: const Icon(Icons.event_note),
                   label: const Text('设置节目表'),
                 ),
-                TextButton.icon(
-                  onPressed:
-                      quarantineReason != null || _refreshing.contains(id)
-                      ? null
-                      : () => _refresh(row),
-                  icon: const Icon(Icons.refresh),
-                  label: Text(
-                    _refreshing.contains(id) ? '检测 / 刷新中…' : '检测 / 刷新列表与 EPG',
+                if (Uri.tryParse(row['url'] as String)?.host !=
+                    LiveRepository.fileHost)
+                  TextButton.icon(
+                    onPressed:
+                        quarantineReason != null || _refreshing.contains(id)
+                        ? null
+                        : () => _refresh(row),
+                    icon: const Icon(Icons.refresh),
+                    label: Text(
+                      _refreshing.contains(id) ? '检测 / 刷新中…' : '检测 / 刷新列表与 EPG',
+                    ),
                   ),
-                ),
                 TextButton.icon(
                   onPressed: () => _remove(id),
                   icon: const Icon(Icons.delete_outline),

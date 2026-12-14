@@ -111,7 +111,7 @@ void main() {
       expect(owner.single['owner'], isNull);
     },
   );
-  test('a completed ebook is imported without a publications page', () async {
+  test('auto import resumes a pending ebook off page', () async {
     final root = await Directory.systemTemp.createTemp('automatic-import-');
     addTearDown(() => root.delete(recursive: true));
     final services = AppServices.scoped(
@@ -124,6 +124,7 @@ void main() {
     await services.settings.load();
     final module = services.publications;
     module.workflow.enableAutomaticImport(module.output);
+    module.workflow.setAutomaticImportPaused(true);
     final mime = 'application/epub+zip'.codeUnits;
     final archive = Archive()
       ..addFile(ArchiveFile.noCompress('mimetype', mime.length, mime));
@@ -149,6 +150,21 @@ void main() {
     );
     final deadline = DateTime.now().add(const Duration(seconds: 10));
     var task = (await module.store.task(id))!;
+    while (task.state != AcquisitionState.downloaded &&
+        task.problem == null &&
+        DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      task = (await module.store.task(id))!;
+    }
+    expect(task.state, AcquisitionState.downloaded, reason: '${task.problem}');
+    final generation = task.generation;
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    task = (await module.store.task(id))!;
+    expect(task.state, AcquisitionState.downloaded);
+    expect(task.generation, generation);
+    expect(await module.library.holdings(), isEmpty);
+
+    module.workflow.setAutomaticImportPaused(false);
     while (task.state != AcquisitionState.complete &&
         task.problem == null &&
         DateTime.now().isBefore(deadline)) {
@@ -156,6 +172,7 @@ void main() {
       task = (await module.store.task(id))!;
     }
     expect(task.state, AcquisitionState.complete, reason: '${task.problem}');
+    expect(task.generation, generation);
     final book = (await module.library.holdings()).single;
     expect(book.edition.id, _manual.id);
     expect(book.resident, isTrue);

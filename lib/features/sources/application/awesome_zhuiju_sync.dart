@@ -1,3 +1,4 @@
+import '../../settings/domain/task_pool.dart';
 import 'dart:convert';
 
 import '../../../core/network/cancellation_token.dart';
@@ -122,7 +123,14 @@ final class AwesomeZhuijuSync {
     }
 
     await Future.wait(
-      List.generate(candidates.length.clamp(0, 4), (_) => worker()),
+      List.generate(
+        candidates.length.clamp(
+          0,
+          sources.policy?.settings.value.limit(TaskPool.subscriptionVerify) ??
+              4,
+        ),
+        (_) => worker(),
+      ),
     );
     return verified;
   }

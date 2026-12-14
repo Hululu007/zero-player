@@ -1,3 +1,4 @@
+import '../../settings/domain/task_pool.dart';
 import '../../sources/presentation/catalog_import.dart';
 import '../../sources/presentation/awesome_zhuiju_dialog.dart';
 import '../../supervision/presentation/sensitive_action.dart';
@@ -5,6 +6,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import '../../../app/app_services.dart';
+import '../../../app/module_search.dart';
+import '../../../app/media_module_dialog.dart';
 import '../../../app/widgets.dart';
 import '../../../core/platform/file_transfer.dart';
 import '../../../core/persistence/metadata_domain.dart';
@@ -16,7 +19,6 @@ import 'live_probe_dialog.dart';
 import 'tonkiang_dialog.dart';
 import 'live_browser.dart';
 import 'live_subscriptions_dialog.dart';
-import '../domain/channel_order.dart';
 import '../domain/live_health.dart';
 import 'live_channel_filters.dart';
 import 'live_schedule_dialog.dart';
@@ -29,6 +31,7 @@ final class LivePage extends StatefulWidget {
 }
 
 final class _LivePageState extends State<LivePage> {
+  late final _moduleAccess = widget.services.mediaModuleAccess('/live');
   late Future<List<LiveChannel>> future;
   late final StreamSubscription<void> changes;
   String query = '';
@@ -38,12 +41,22 @@ final class _LivePageState extends State<LivePage> {
   Timer? _reloadTimer;
   final _scroll = ScrollController();
   final _searchText = TextEditingController();
+  final _searchFocus = FocusNode();
   @override
   void initState() {
     super.initState();
+    _moduleAccess;
     _load();
     widget.services.contentPolicy.addListener(_policyChanged);
-    unawaited(widget.services.builtinLive.refresh(onlyMissing: true));
+    unawaited(
+      widget.services.settings.runAutomatic(
+        (s) => s.liveEnabled && s.liveAutoRefresh,
+        (token) => widget.services.builtinLive.refresh(
+          onlyMissing: true,
+          cancellation: token,
+        ),
+      ),
+    );
     changes = widget.services.db
         .changesFor(
           {'live_channels', 'live_lists', 'app_meta', 'channel_preferences'},
@@ -72,11 +85,26 @@ final class _LivePageState extends State<LivePage> {
     _reloadTimer?.cancel();
     _scroll.dispose();
     _searchText.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => Column(
+  Widget build(BuildContext context) => ModuleSearchTarget(
+    path: '/live',
+    onSearch: _searchFocus.requestFocus,
+    child: _body(),
+  );
+
+  void _changeResults(VoidCallback change) {
+    setState(() {
+      change();
+      _selectedId = null;
+    });
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+  }
+
+  Widget _body() => Column(
     children: [
       _toolbar(),
       Expanded(
@@ -97,7 +125,8 @@ final class _LivePageState extends State<LivePage> {
                     LiveChannelFilters(
                       channels: channels,
                       value: _filter,
-                      onChanged: (value) => setState(() => _filter = value),
+                      onChanged: (value) =>
+                          _changeResults(() => _filter = value),
                     ),
                     Expanded(
                       child: LiveBrowser(
@@ -108,13 +137,7 @@ final class _LivePageState extends State<LivePage> {
                         controller: _scroll,
                         selectedId: _selectedId,
                         onSelect: (id) => setState(() => _selectedId = id),
-                        onGroup: (value) {
-                          setState(() {
-                            group = value;
-                            _selectedId = null;
-                          });
-                          if (_scroll.hasClients) _scroll.jumpTo(0);
-                        },
+                        onGroup: (value) => _changeResults(() => group = value),
                         onPlay: _play,
                         onFavorite: (c) => perform(
                           context,
@@ -123,7 +146,13 @@ final class _LivePageState extends State<LivePage> {
                         onToggle: _toggle,
                         onDisableSource: _disableSource,
                         onEpg: _epg,
-                        onProbe: (c) => _showProbe([c]),
+                        onProbe: (c) {
+                          if (c.health.removed) {
+                            message(context, '请先重新启用已移除的频道');
+                            return;
+                          }
+                          _showProbe([c]);
+                        },
                       ),
                     ),
                   ],
@@ -140,15 +169,17 @@ final class _LivePageState extends State<LivePage> {
         Expanded(
           child: TextField(
             controller: _searchText,
-            onChanged: (value) => setState(() => query = value),
+            focusNode: _searchFocus,
+            onChanged: (value) => _changeResults(() => query = value),
             decoration: InputDecoration(
               labelText: '搜索当前分组',
+              hintText: '频道、来源、语言等，空格分词',
               prefixIcon: const Icon(Icons.search),
               suffixIcon: IconButton(
                 tooltip: '清空频道搜索',
                 onPressed: () {
                   _searchText.clear();
-                  setState(() => query = '');
+                  _changeResults(() => query = '');
                 },
                 icon: const Icon(Icons.close),
               ),
@@ -166,6 +197,11 @@ final class _LivePageState extends State<LivePage> {
           onSelected: _manage,
           itemBuilder: (_) => [
             const PopupMenuItem(value: 'add', child: Text('添加 M3U / TXT')),
+            const PopupMenuItem(
+              value: 'playlistFile',
+              child: Text('导入 M3U / TXT 文件'),
+            ),
+            const PopupMenuItem(value: 'catalogFile', child: Text('导入直播订阅文件')),
             const PopupMenuItem(value: 'catalog', child: Text('导入直播单仓 / 多仓')),
             const PopupMenuItem(
               value: 'awesome',
@@ -191,6 +227,27 @@ final class _LivePageState extends State<LivePage> {
     switch (action) {
       case 'add':
         _add();
+      case 'playlistFile':
+        perform(context, () async {
+          final text = await FileTransfer.readText(maxBytes: 8 * 1024 * 1024);
+          if (text == null || !mounted || _moduleAccess.isCancelled) return;
+          if (!await confirm(context, '导入本地频道', '将保存列表并联网检测频道。请只导入你信任的文件。') ||
+              !mounted) {
+            return;
+          }
+          final saved = await runSensitive(
+            context,
+            widget.services.supervision,
+            SensitiveOperation.channels,
+            () => widget.services.live.importFile(
+              text,
+              cancellation: _moduleAccess,
+            ),
+          );
+          if (saved && mounted) message(context, '已保存本地频道列表');
+        });
+      case 'catalogFile':
+        importCatalog(context, widget.services, liveOnly: true, file: true);
       case 'catalog':
         importCatalog(context, widget.services, liveOnly: true);
       case 'awesome':
@@ -338,16 +395,12 @@ final class _LivePageState extends State<LivePage> {
     bool all = false,
     bool recover = false,
   }) => perform(context, () async {
-    final channels = (await widget.services.live.channels())
-        .where(
-          (c) =>
-              !c.health.removed &&
-              (recover
-                  ? !c.health.enabled
-                  : all ||
-                        (matchesChannel(c, group, query) &&
-                            _filter.matches(c))),
-        )
+    final catalog = await widget.services.live.channels();
+    final scope = all || recover
+        ? catalog
+        : _filter.apply(catalog, group, query);
+    final channels = scope
+        .where((c) => !c.health.removed && (!recover || !c.health.enabled))
         .expand((c) => c.entries)
         .toList();
     if (!mounted) return;
@@ -355,24 +408,31 @@ final class _LivePageState extends State<LivePage> {
       message(context, '当前分组没有可检测频道');
       return;
     }
+    final restore = recover || (!all && group == '已停用');
     if (!await confirm(
       context,
-      '探测当前分组',
-      '将探测 ${channels.length} 个频道来源，默认 8 路并发，逐一尝试备用线路，有媒体响应即停止。每路最多 128 KiB / 8 秒网络时间，可随时停止。',
+      restore
+          ? '检测并启用有响应的频道'
+          : all
+          ? '检测所有频道'
+          : '检测当前分组',
+      '将探测 ${channels.length} 个频道来源，默认 ${widget.services.settings.value.limit(TaskPool.liveManual)} 路并发，逐一尝试备用线路，有媒体响应即停止。每路最多 128 KiB / 8 秒网络时间，可随时停止。',
     )) {
       return;
     }
-    if (mounted) await _showProbe(channels, enableResponding: recover);
+    if (mounted) await _showProbe(channels, enableResponding: restore);
   });
   Future<void> _showProbe(
     List<LiveChannel> channels, {
     bool enableResponding = false,
-  }) => showDialog<void>(
+  }) => showMediaModuleDialog<void>(
     context: context,
+    access: _moduleAccess,
     builder: (_) => LiveProbeDialog(
       services: widget.services,
       channels: channels,
       enableResponding: enableResponding,
+      moduleAccess: _moduleAccess,
     ),
   );
   Future<void> _add() => perform(context, () async {
@@ -381,7 +441,7 @@ final class _LivePageState extends State<LivePage> {
       'M3U / TXT URL',
       'XMLTV / XMLTV.GZ URL（可留空）',
     ]);
-    if (values == null || !mounted) return;
+    if (values == null || !mounted || _moduleAccess.isCancelled) return;
     final saved = await runSensitive(
       context,
       widget.services.supervision,
@@ -390,17 +450,20 @@ final class _LivePageState extends State<LivePage> {
         values[0],
         Uri.parse(values[1]),
         epg: values[2].isEmpty ? null : Uri.parse(values[2]),
+        cancellation: _moduleAccess,
       ),
     );
     if (saved && mounted) message(context, '直播列表已保存');
   });
-  Future<void> _epg(LiveChannel channel) => showDialog<void>(
+  Future<void> _epg(LiveChannel channel) => showMediaModuleDialog<void>(
     context: context,
+    access: _moduleAccess,
     builder: (_) =>
         LiveScheduleDialog(repository: widget.services.live, channel: channel),
   );
-  Future<void> _lists() => showDialog<void>(
+  Future<void> _lists() => showMediaModuleDialog<void>(
     context: context,
+    access: _moduleAccess,
     builder: (_) => LiveSubscriptionsDialog(services: widget.services),
   );
 }

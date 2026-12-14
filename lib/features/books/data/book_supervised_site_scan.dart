@@ -13,7 +13,11 @@ extension BookSupervisedSiteScan on BooksRepository {
     if (_supervisedScans.isNotEmpty) {
       throw const FormatException('书源网页抽查正在进行，请稍后再试');
     }
-    final lease = _acquireSiteScanLease(this, cancellation);
+    final lease = _acquireSiteScanLease(
+      this,
+      cancellation,
+      kinds: const {BookKind.text},
+    );
     try {
       await _runSupervisedBuiltinSites(lease.token);
     } finally {
@@ -181,7 +185,10 @@ final class _SupervisedSiteRun {
     }
 
     await Future.wait(
-      List.generate(selected.length.clamp(0, 3), (_) => worker()),
+      List.generate(
+        selected.length.clamp(0, books.parallelism[BookPool.autoSites]),
+        (_) => worker(),
+      ),
     );
   }
 

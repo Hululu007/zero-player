@@ -1,3 +1,4 @@
+import '../../settings/domain/task_pool.dart';
 import 'dart:convert';
 
 import '../../../core/network/document_client.dart';
@@ -27,6 +28,7 @@ final class LiveRepository {
     this.authorize,
     this.canEnable,
     this.verifyUpdates,
+    this.moduleAccess,
   });
   final AppDatabase db;
   final DocumentClient network;
@@ -34,6 +36,7 @@ final class LiveRepository {
   final ContentPolicy? policy;
   final void Function()? authorize;
   final bool Function()? canEnable;
+  final CancellationToken Function()? moduleAccess;
   final Future<void> Function(
     List<LiveChannel>,
     CancellationToken?, {
@@ -97,7 +100,20 @@ final class LiveRepository {
     Map<String, String> headers = const {},
     CancellationToken? cancellation,
     bool existingOnly = false,
-  }) async {
+  }) => withLinkedCancellation(
+    moduleAccess?.call(),
+    cancellation,
+    (token) => _import(name, url, epg, headers, token, existingOnly),
+  );
+
+  Future<void> _import(
+    String name,
+    Uri url,
+    Uri? epg,
+    Map<String, String> headers,
+    CancellationToken cancellation,
+    bool existingOnly,
+  ) async {
     final id = stableId(url.toString());
     if (existingOnly &&
         (await db.rows('SELECT id FROM live_lists WHERE id=?', [id])).isEmpty) {
@@ -152,7 +168,7 @@ final class LiveRepository {
         );
       }
     } catch (_) {
-      if (cancellation?.isCancelled != true) {
+      if (!cancellation.isCancelled) {
         await db.write('UPDATE live_lists SET error=? WHERE id=?', [
           '更新失败，保留旧列表',
           id,
@@ -164,13 +180,39 @@ final class LiveRepository {
       try {
         await refreshEpg(epg, cancellation: cancellation);
       } catch (_) {
-        cancellation?.check();
+        cancellation.check();
         await db.write('UPDATE live_lists SET error=? WHERE id=?', [
           '频道已更新，EPG 更新失败',
           id,
         ]);
       }
     }
+  }
+
+  static const fileHost = 'playlist.zero-player.invalid';
+
+  Future<void> importFile(
+    String text, {
+    CancellationToken? cancellation,
+  }) async {
+    if (utf8.encode(text).length > 8 * 1024 * 1024) {
+      throw const FormatException('直播列表超过 8 MiB');
+    }
+    final digest = stableId(text);
+    final origin = Uri.https(fileHost, '/$digest.m3u');
+    final entries = parseLivePlaylist(text, origin, digest);
+    if (entries.isEmpty ||
+        entries.any((c) => c.urls.any((url) => url.host == fileHost))) {
+      throw const FormatException('本地列表需要完整的 HTTP(S) 频道地址');
+    }
+    // Keep the same list ID on repeated import so favorites and manual
+    // restrictions survive. Never treat the local file as a remote feed.
+    await importText(
+      '本地频道 · ${digest.substring(0, 6)}',
+      origin,
+      text,
+      cancellation: cancellation,
+    );
   }
 
   Future<void> importText(
@@ -188,84 +230,88 @@ final class LiveRepository {
     int? curatedRevision,
     bool verifiedPlayback = false,
   }) async {
-    final id = stableId(url.toString());
-    final channels = parseLivePlaylist(text, base ?? url, id);
-    if (channels.isEmpty) throw const FormatException('频道列表为空，保留旧列表');
-    epg ??= await _importGuide(id, text, base ?? url);
-    final audit = await defaults?.entries;
-    var imported = <LiveChannel>[];
-    await db.atomic(() async {
-      cancellation?.check();
-      if (!existingOnly) authorize?.call();
-      await _requireListAvailable(id);
-      if (existingOnly &&
-          (await db.rows('SELECT id FROM live_lists WHERE id=?', [
-            id,
-          ])).isEmpty) {
-        return;
-      }
-      await db.customStatement('INSERT OR REPLACE INTO app_meta VALUES(?,?)', [
-        'live_headers:$id',
-        jsonEncode(headers),
-      ]);
-      await db.customStatement(
-        '''INSERT INTO live_lists(id,name,url,epg_url,snapshot,updated_at)
-          VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,
-          epg_url=COALESCE(excluded.epg_url,live_lists.epg_url),snapshot=excluded.snapshot,updated_at=excluded.updated_at,error=NULL''',
-        [
-          id,
-          name,
-          url.toString(),
-          epg?.toString(),
-          text,
-          packagedAt ?? DateTime.now().millisecondsSinceEpoch,
-        ],
-      );
-      if (curatedRevision != null) {
+    final access = verify ? moduleAccess?.call() : null;
+    await withLinkedCancellation(access, cancellation, (token) async {
+      final id = stableId(url.toString());
+      final channels = parseLivePlaylist(text, base ?? url, id);
+      if (channels.isEmpty) throw const FormatException('频道列表为空，保留旧列表');
+      epg ??= await _importGuide(id, text, base ?? url);
+      final audit = await defaults?.entries;
+      var imported = <LiveChannel>[];
+      await db.atomic(() async {
+        token.check();
+        if (!existingOnly) authorize?.call();
+        await _requireListAvailable(id);
+        if (existingOnly &&
+            (await db.rows('SELECT id FROM live_lists WHERE id=?', [
+              id,
+            ])).isEmpty) {
+          return;
+        }
         await db.customStatement(
           'INSERT OR REPLACE INTO app_meta VALUES(?,?)',
-          ['builtin_live_curated:$id', '$curatedRevision'],
+          ['live_headers:$id', jsonEncode(headers)],
         );
-      }
-      final previous = await db.rows(
-        'SELECT * FROM live_channels WHERE list_id=?',
-        [id],
-      );
-      final prepared = preparePlaylistChannels(channels, previous, headers);
-      imported = [
-        for (final c in prepared)
-          LiveChannel(
-            id: c.id,
-            listId: c.listId,
-            name: c.name,
-            urls: c.urls,
-            headers: c.headers,
-            headerOrigin: url,
-          ),
-      ];
-      if (audit != null) {
-        await defaults!.apply(
-          db,
-          imported,
-          audit,
-          includeUnlisted: verifyUpdates != null,
-          canEnable: canEnable?.call() ?? true,
+        await db.customStatement(
+          '''INSERT INTO live_lists(id,name,url,epg_url,snapshot,updated_at)
+          VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,
+          epg_url=COALESCE(excluded.epg_url,live_lists.epg_url),snapshot=excluded.snapshot,updated_at=excluded.updated_at,error=NULL''',
+          [
+            id,
+            name,
+            url.toString(),
+            epg?.toString(),
+            text,
+            packagedAt ?? DateTime.now().millisecondsSinceEpoch,
+          ],
         );
+        if (curatedRevision != null) {
+          await db.customStatement(
+            'INSERT OR REPLACE INTO app_meta VALUES(?,?)',
+            ['builtin_live_curated:$id', '$curatedRevision'],
+          );
+        }
+        final previous = await db.rows(
+          'SELECT * FROM live_channels WHERE list_id=?',
+          [id],
+        );
+        final prepared = preparePlaylistChannels(channels, previous, headers);
+        imported = [
+          for (final c in prepared)
+            LiveChannel(
+              id: c.id,
+              listId: c.listId,
+              name: c.name,
+              urls: c.urls,
+              headers: c.headers,
+              headerOrigin: url,
+            ),
+        ];
+        if (audit != null) {
+          await defaults!.apply(
+            db,
+            imported,
+            audit,
+            includeUnlisted: verifyUpdates != null,
+            canEnable: canEnable?.call() ?? true,
+          );
+        }
+        await _writePlaylistChannels(id, prepared, headers);
+        if (verifiedPlayback) await _recordVerifiedPlayback(imported);
+        token.check();
+      });
+      if (verify) {
+        try {
+          await verifyUpdates?.call(imported, token, force: forceVerify);
+        } catch (_) {
+          token.check();
+          await db.write('UPDATE live_lists SET error=? WHERE id=?', [
+            '频道已更新，媒体复检未完成，请重试复检',
+            id,
+          ]);
+        }
       }
-      await _writePlaylistChannels(id, prepared, headers);
-      if (verifiedPlayback) await _recordVerifiedPlayback(imported);
     });
-    if (verify) {
-      try {
-        await verifyUpdates?.call(imported, cancellation, force: forceVerify);
-      } catch (_) {
-        cancellation?.check();
-        await db.write('UPDATE live_lists SET error=? WHERE id=?', [
-          '频道已更新，媒体复检未完成，请重试复检',
-          id,
-        ]);
-      }
-    }
   }
 
   Future<void> _recordVerifiedPlayback(List<LiveChannel> channels) async {
@@ -394,50 +440,52 @@ final class LiveRepository {
     }
   }, tables: const {'channel_preferences'});
 
-  Future<void> refreshEpg(Uri url, {CancellationToken? cancellation}) async {
-    final doc = await network.get(
-      url,
-      maxBytes: 20 * 1024 * 1024,
-      gzip: url.path.endsWith('.gz'),
-      cancellation: cancellation,
-    );
-    final guide = await parseEpgGuideInBackground(
-      doc.text,
-      DateTime.now().toUtc(),
-    );
-    final programs = guide.programs;
-    await db.atomic(() async {
-      cancellation?.check();
-      await db.customStatement('INSERT OR REPLACE INTO app_meta VALUES(?,?)', [
-        'epg_names:${stableId(url.toString())}',
-        jsonEncode(guide.names),
-      ]);
-      await db.customStatement('DELETE FROM epg_programs WHERE source=?', [
-        url.toString(),
-      ]);
-      for (var offset = 0; offset < programs.length; offset += 500) {
-        cancellation?.check();
-        await db.batch((batch) {
-          for (final program in programs.skip(offset).take(500)) {
-            batch.customStatement(
-              'INSERT OR REPLACE INTO epg_programs VALUES(?,?,?,?,?)',
-              [
-                url.toString(),
-                program.channelId,
-                program.start.millisecondsSinceEpoch,
-                program.end.millisecondsSinceEpoch,
-                program.title,
-              ],
-            );
+  Future<void> refreshEpg(Uri url, {CancellationToken? cancellation}) =>
+      withLinkedCancellation(moduleAccess?.call(), cancellation, (token) async {
+        final doc = await network.get(
+          url,
+          maxBytes: 20 * 1024 * 1024,
+          gzip: url.path.endsWith('.gz'),
+          cancellation: token,
+        );
+        final guide = await parseEpgGuideInBackground(
+          doc.text,
+          DateTime.now().toUtc(),
+        );
+        final programs = guide.programs;
+        await db.atomic(() async {
+          token.check();
+          await db.customStatement(
+            'INSERT OR REPLACE INTO app_meta VALUES(?,?)',
+            ['epg_names:${stableId(url.toString())}', jsonEncode(guide.names)],
+          );
+          await db.customStatement('DELETE FROM epg_programs WHERE source=?', [
+            url.toString(),
+          ]);
+          for (var offset = 0; offset < programs.length; offset += 500) {
+            token.check();
+            await db.batch((batch) {
+              for (final program in programs.skip(offset).take(500)) {
+                batch.customStatement(
+                  'INSERT OR REPLACE INTO epg_programs VALUES(?,?,?,?,?)',
+                  [
+                    url.toString(),
+                    program.channelId,
+                    program.start.millisecondsSinceEpoch,
+                    program.end.millisecondsSinceEpoch,
+                    program.title,
+                  ],
+                );
+              }
+            });
           }
-        });
-      }
-    }, tables: const {'epg_programs', 'app_meta'});
-  }
+          token.check();
+        }, tables: const {'epg_programs', 'app_meta'});
+      });
 
-  Future<List<EpgProgram>> schedule(LiveChannel channel) async {
+  Future<List<EpgProgram>> schedule(LiveChannel channel, {Uri? from}) async {
     for (final entry in channel.entries) {
-      final programs = await _scheduleEntry(entry);
+      final programs = await _scheduleEntry(entry, from: from);
       policy?.rememberPrograms(channel.name, programs);
       if (programs.isNotEmpty) {
         return programs
@@ -466,45 +514,59 @@ final class LiveRepository {
     return playlistEpg(text, base);
   }
 
-  Future<void> refreshSchedule(
+  Future<List<EpgProgram>> refreshSchedule(
     LiveChannel channel, {
     CancellationToken? cancellation,
-  }) async {
-    final urls = <Uri>{};
-    for (final entry in channel.entries) {
-      final guide = await _guide(entry.listId);
-      if (guide != null) urls.add(guide);
-    }
-    final queue = urls.toList();
-    final errors = <Object>[];
-    var cursor = 0, successes = 0;
-    var found = false;
-    Future<void> worker() async {
-      while (cursor < queue.length && !found) {
-        cancellation?.check();
-        final uri = queue[cursor++];
-        try {
-          await refreshEpg(uri, cancellation: cancellation);
-          final programs = await schedule(channel);
-          successes++;
-          if (programs.isNotEmpty) found = true;
-        } catch (error) {
-          cancellation?.check();
-          errors.add(error);
+  }) =>
+      withLinkedCancellation(moduleAccess?.call(), cancellation, (token) async {
+        final urls = <Uri>{};
+        for (final entry in channel.entries) {
+          final guide = await _guide(entry.listId);
+          if (guide != null) urls.add(guide);
         }
-      }
-    }
+        final queue = urls.toList();
+        final errors = <Object>[];
+        var cursor = 0;
+        List<EpgProgram>? found;
+        Future<void> worker() async {
+          while (cursor < queue.length && found == null) {
+            token.check();
+            final uri = queue[cursor++];
+            try {
+              await refreshEpg(uri, cancellation: token);
+              final programs = await schedule(channel, from: uri);
+              if (programs.isNotEmpty) found ??= programs;
+            } catch (error) {
+              token.check();
+              errors.add(error);
+            }
+          }
+        }
 
-    await Future.wait(List.generate(queue.length.clamp(0, 2), (_) => worker()));
-    if (successes == 0 && errors.isNotEmpty) throw errors.first;
-    if (!found) throw const FormatException('没有获取到节目单，请检查指南地址');
-  }
+        await Future.wait(
+          List.generate(
+            queue.length.clamp(
+              0,
+              policy?.settings.value.limit(TaskPool.liveGuide) ?? 2,
+            ),
+            (_) => worker(),
+          ),
+        );
+        token.check();
+        if (found != null) return found!;
+        if (errors.isNotEmpty) throw errors.first;
+        throw const FormatException('没有获取到节目单，请检查指南地址');
+      });
 
-  Future<List<EpgProgram>> _scheduleEntry(LiveChannel channel) async {
+  Future<List<EpgProgram>> _scheduleEntry(
+    LiveChannel channel, {
+    Uri? from,
+  }) async {
     final list = await db.rows('SELECT epg_url FROM live_lists WHERE id=?', [
       channel.listId,
     ]);
     if (list.isEmpty || list.first['epg_url'] == null) return [];
+    if (from != null && list.first['epg_url'] != from.toString()) return [];
     var id = channel.tvgId;
     if (id.isNotEmpty) {
       final ids = await db.rows(

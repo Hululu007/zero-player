@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:isolate';
 import 'dart:math';
 
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 
@@ -13,7 +14,6 @@ import '../../supervision/domain/supervision_rules.dart';
 import '../application/book_category_policy.dart';
 import '../domain/book.dart';
 import '../domain/legado_source.dart';
-import 'aoaostar_book_catalog.dart';
 import 'qidian_saved_page.dart';
 
 typedef QidianPage = ({
@@ -75,15 +75,30 @@ String _uuid() {
       '${h[8]}${h[9]}-${h[10]}${h[11]}${h[12]}${h[13]}${h[14]}${h[15]}';
 }
 
+typedef QidianRequestScope =
+    Future<T> Function<T>(
+      CancellationToken,
+      Future<T> Function(CancellationToken),
+    );
+
 final class QidianCatalog {
-  QidianCatalog(this.network, this.policy, this.db);
+  QidianCatalog(
+    this.network,
+    this.policy,
+    this.db, {
+    this.moduleEnabled,
+    this.requestScope,
+  });
   final DocumentClient network;
   final ContentPolicy policy;
   final AppDatabase db;
+  final bool Function()? moduleEnabled;
+  final QidianRequestScope? requestScope;
   late final Future<List<LegadoCategory>> sections = _bundledSections();
   final _details = <String, (DateTime, QidianInfo)>{};
 
   bool get allowed =>
+      moduleEnabled?.call() != false &&
       !policy.supervision.enabled &&
       !policy.supervision.corrupted &&
       policy.textAllowed('起点中文网 www.qidian.com');
@@ -105,10 +120,13 @@ final class QidianCatalog {
         LegadoCategory(title, '/mm/rank/$slug/page1/', group: '女生榜单'),
     ];
     try {
-      final pack = await AoaoStarBookCatalog.load();
-      final imported = await pack.read(packId: '71e56d4f');
-      final source = imported.sources.firstWhere((s) => s.name == '起点中文');
-      return [...base, ..._groupSections(source.legado!.categories)];
+      final json = await rootBundle.loadString(
+        'assets/catalogs/books/qidian-sections.json',
+      );
+      return [
+        ...base,
+        ..._groupSections(LegadoSource.readCategories(jsonDecode(json))),
+      ];
     } on Exception {
       return base;
     }
@@ -118,6 +136,13 @@ final class QidianCatalog {
     String address,
     CancellationToken token, {
     bool firstPage = true,
+  }) =>
+      _scoped(token, (active) => _load(address, active, firstPage: firstPage));
+
+  Future<QidianListing> _load(
+    String address,
+    CancellationToken token, {
+    required bool firstPage,
   }) async {
     final uri = _pageUri(qidianHome.resolve(address));
     if (uri == null) throw const FormatException('起点栏目地址无效');
@@ -160,6 +185,16 @@ final class QidianCatalog {
   }
 
   Future<QidianListing> importListing(
+    String address,
+    List<int> bytes,
+    CancellationToken token, {
+    required bool firstPage,
+  }) => _scoped(
+    token,
+    (active) => _importListing(address, bytes, active, firstPage: firstPage),
+  );
+
+  Future<QidianListing> _importListing(
     String address,
     List<int> bytes,
     CancellationToken token, {
@@ -302,7 +337,10 @@ final class QidianCatalog {
     }
   }
 
-  Future<QidianInfo> details(Book book, CancellationToken token) async {
+  Future<QidianInfo> details(Book book, CancellationToken token) =>
+      _scoped(token, (active) => _loadDetails(book, active));
+
+  Future<QidianInfo> _loadDetails(Book book, CancellationToken token) async {
     if (!allows(book) || _workUri(book.uri) == null) {
       throw const ContentBlocked();
     }
@@ -325,6 +363,12 @@ final class QidianCatalog {
   }
 
   Future<QidianInfo> importDetails(
+    Book book,
+    List<int> bytes,
+    CancellationToken token,
+  ) => _scoped(token, (active) => _importDetails(book, bytes, active));
+
+  Future<QidianInfo> _importDetails(
     Book book,
     List<int> bytes,
     CancellationToken token,
@@ -364,7 +408,10 @@ final class QidianCatalog {
     }
   }
 
-  Future<List<int>> cover(Book book, CancellationToken token) async {
+  Future<List<int>> cover(Book book, CancellationToken token) =>
+      _scoped(token, (active) => _loadCover(book, active));
+
+  Future<List<int>> _loadCover(Book book, CancellationToken token) async {
     final uri = coverUri(book);
     final document = await network.get(
       uri,
@@ -392,6 +439,11 @@ final class QidianCatalog {
     }
     return uri;
   }
+
+  Future<T> _scoped<T>(
+    CancellationToken token,
+    Future<T> Function(CancellationToken) action,
+  ) => requestScope?.call<T>(token, action) ?? action(token);
 
   Future<Document> _getMobile(
     Uri uri,

@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
@@ -29,6 +30,8 @@ final class OfflineServer {
   final _leases = <String, List<ResourceLease>>{};
   final _tasks = <String, String>{};
   final _localFiles = <String, String>{};
+  final _audio = <String, Uint8List>{};
+  static const _audioEntry = 'speech.wav';
   Iterable<String> get activeLocalFiles => _localFiles.values.toList();
   Future<void> _localQueue = Future.value();
 
@@ -55,7 +58,8 @@ final class OfflineServer {
     }
     final parts = uri.pathSegments;
     return parts.length == 2 &&
-        _sessions[parts[0]]?.containsKey(parts[1]) == true;
+        (_sessions[parts[0]]?.containsKey(parts[1]) == true ||
+            parts[1] == _audioEntry && _audio.containsKey(parts[0]));
   }
 
   bool isRegisteredPlaylist(Uri uri) {
@@ -114,6 +118,30 @@ final class OfflineServer {
       }
       rethrow;
     }
+  }
+
+  Future<OfflineSession> openAudioBytes(Uint8List bytes) async {
+    if (bytes.isEmpty || bytes.length > (512 << 10)) {
+      throw const FormatException('合成音频片段大小无效');
+    }
+    await _closing;
+    final generation = _generation;
+    await _ensureStarted();
+    if (generation != _generation || _server == null) {
+      throw StateError('离线服务器已关闭，请重新打开');
+    }
+    final random = Random.secure();
+    final id = base64Url.encode(List.generate(24, (_) => random.nextInt(256)));
+    _audio[id] = Uint8List.fromList(bytes).asUnmodifiableView();
+    final cancellation = _revocations[id] = CancellationToken();
+    return OfflineSession(
+      Uri.parse('http://127.0.0.1:${_server!.port}/$id/$_audioEntry'),
+      () {
+        cancellation.cancel();
+        _revocations.remove(id);
+        _audio.remove(id);
+      },
+    );
   }
 
   Future<void> _readOfflineFiles(
@@ -227,16 +255,28 @@ final class OfflineServer {
       final File? file = parts.length == 2
           ? (_sessions[parts[0]]?[parts[1]])
           : null;
+      final bytes = parts.length == 2 && parts[1] == _audioEntry
+          ? _audio[parts[0]]
+          : null;
       final cancellation = parts.length == 2 ? _revocations[parts[0]] : null;
       if (!{'GET', 'HEAD'}.contains(request.method)) {
         request.response.statusCode = 405;
         return;
       }
-      if (file == null ||
+      if ((file == null && bytes == null) ||
           cancellation == null ||
           cancellation.isCancelled ||
           !isNativeLoopbackRequest(request, _server!.port)) {
         request.response.statusCode = 404;
+        return;
+      }
+      if (bytes != null) {
+        await serveLocalBytes(
+          request,
+          bytes,
+          contentType: 'audio/wav',
+          cancellation: cancellation,
+        );
         return;
       }
       final type = parts.last.endsWith('.m3u8')
@@ -246,7 +286,7 @@ final class OfflineServer {
           : 'application/octet-stream';
       await serveLocalFile(
         request,
-        file,
+        file!,
         contentType: type,
         cancellation: cancellation,
       );
@@ -279,6 +319,7 @@ final class OfflineServer {
     _sessions.clear();
     _tasks.clear();
     _localFiles.clear();
+    _audio.clear();
     final server = _server;
     _server = null;
     await _starting;

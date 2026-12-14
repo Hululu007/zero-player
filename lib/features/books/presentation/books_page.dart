@@ -2,18 +2,25 @@ import '../data/book_catalog_window.dart';
 import 'dart:async';
 import 'dart:io';
 
-import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
 
 import '../../../app/app_services.dart';
+import '../../../app/module_search.dart';
+import '../../../app/reading_navigation.dart';
 import '../../../core/network/cancellation_token.dart';
 import '../data/book_store.dart';
+import '../data/book_work_archive_file.dart';
+import '../data/local_book_library.dart';
+import '../data/local_book_picker.dart';
+import '../data/local_book_work_file.dart';
 import '../data/book_source_groups.dart';
 import '../domain/book.dart';
 import '../domain/book_search.dart';
 import 'book_shelf_view.dart';
 import 'book_detail_page.dart';
 import 'book_download_management_page.dart';
+import 'book_library_whole_translation.dart';
 import 'book_discovery_view.dart';
 import '../data/qidian_catalog.dart';
 import 'book_page_route.dart';
@@ -45,6 +52,7 @@ final class BooksPage extends StatefulWidget {
 }
 
 final class _BooksPageState extends State<BooksPage> {
+  final _discovery = GlobalKey<BookDiscoveryViewState>();
   List<BookSourceEntry>? _sources;
   List<BookSourceGroup> _sourceGroups = const [];
   List<BookShelfEntry> _shelf = [];
@@ -54,7 +62,7 @@ final class _BooksPageState extends State<BooksPage> {
   CancellationToken? _followToken;
   bool _checking = false;
   bool _active = true;
-  bool _openingBook = false;
+  CancellationToken? _importToken;
   Set<String> _downloadIds = {};
   late var _policy = _policyState;
 
@@ -137,17 +145,22 @@ final class _BooksPageState extends State<BooksPage> {
 
   Future<void> _reload() async {
     final sequence = ++_reloadSequence;
+    bool current() =>
+        mounted && sequence == _reloadSequence && !_services.books.closing;
+    if (!current()) return;
     try {
       final sources = await _services.books.sources(
         widget.kind,
         enabledOnly: true,
       );
+      if (!current()) return;
       final groups = await BookSourceGroups(
         _services.books.store,
         widget.kind,
       ).load();
+      if (!current()) return;
       final shelf = await _readShelf();
-      if (!mounted || sequence != _reloadSequence) return;
+      if (!current()) return;
       setState(() {
         if (_sources == null ||
             !sameBookDiscoverySources(
@@ -164,7 +177,7 @@ final class _BooksPageState extends State<BooksPage> {
       unawaited(_checkFollowing());
       unawaited(_seedCatalog());
     } on Exception {
-      if (mounted && sequence == _reloadSequence) {
+      if (current()) {
         setState(() => _error = '无法打开书库');
       }
     }
@@ -179,11 +192,14 @@ final class _BooksPageState extends State<BooksPage> {
   }
 
   Future<List<BookShelfEntry>> _readShelf() async {
+    if (!mounted || _services.books.closing) return const [];
     await _services.books.ensureSourceRiskLoaded();
+    if (!mounted || _services.books.closing) return const [];
     final shelf = _visibleShelf(await _services.books.store.shelf());
     if (widget.libraryMode != 'downloads') return shelf;
     final downloaded = <BookShelfEntry>[];
     for (final entry in shelf) {
+      if (!mounted || _services.books.closing) return const [];
       final saved = entry.book.kind == BookKind.audio
           ? await _services.books.savedAudio(entry.book)
           : entry.book.kind == BookKind.comic
@@ -195,8 +211,14 @@ final class _BooksPageState extends State<BooksPage> {
   }
 
   Future<void> _reloadShelf() async {
-    final shelf = await _readShelf();
-    if (mounted) setState(() => _shelf = _visibleShelf(shelf));
+    try {
+      final shelf = await _readShelf();
+      if (mounted && !_services.books.closing) {
+        setState(() => _shelf = _visibleShelf(shelf));
+      }
+    } on RequestCancelled {
+      if (mounted && !_services.books.closing) rethrow;
+    }
   }
 
   Future<void> _checkFollowing() async {
@@ -333,6 +355,12 @@ final class _BooksPageState extends State<BooksPage> {
     );
   }
 
+  void _focusSearch() {
+    if (_error != null) return;
+    if (_tab != 0) setState(() => _tab = 0);
+    _discovery.currentState?.focusSearch();
+  }
+
   Future<void> _open(Book book) async {
     if (!mounted || !_services.books.bookAllowed(book)) return;
     await Navigator.of(context).push(_detailRoute(book));
@@ -377,39 +405,152 @@ final class _BooksPageState extends State<BooksPage> {
   }
 
   Future<void> _import() async {
-    if (_openingBook) return;
-    _openingBook = true;
+    if (_importToken != null) return;
+    final books = _services.books;
+    bool allowed() =>
+        books.kindAllowed(BookKind.text) &&
+        !books.policy.supervision.enabled &&
+        !books.policy.supervision.corrupted;
+    if (!allowed()) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('当前内容权限不允许导入图书或作品包')));
+      return;
+    }
+    final token = _importToken = CancellationToken();
+    final access = Listenable.merge([books.policy, books.moduleChanges]);
+    void revoke() {
+      if (!allowed()) token.cancel();
+    }
+
+    access.addListener(revoke);
     try {
-      final file = await openFile(
-        acceptedTypeGroups: [
-          const XTypeGroup(
-            label: '电子书',
-            extensions: ['txt', 'epub', 'pdf'],
-            mimeTypes: [
-              'text/plain',
-              'application/epub+zip',
-              'application/pdf',
-            ],
-          ),
-        ],
+      final book = await const LocalBookPicker().read(
+        token,
+        (file) =>
+            p.extension(file.path).toLowerCase() ==
+                '.${LocalBookWorkFile.extension}'
+            ? _restoreWork(file, token)
+            : books.importLocal(file, cancellation: token),
       );
-      if (file == null || !mounted) return;
-      final book = await _services.books.importLocal(File(file.path));
-      if (mounted) await _open(book);
+      if (mounted && !token.isCancelled && book != null) await _open(book);
+    } on RequestCancelled {
+      return;
+    } on FormatException catch (error) {
+      if (mounted && !token.isCancelled) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(error.message)));
+      }
     } on Exception {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('无法导入，请检查 TXT、EPUB 或 PDF 的格式、大小和内容权限。')),
-        );
+      if (mounted && !token.isCancelled) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('无法导入，请检查文件格式、大小和内容权限。')));
       }
     } finally {
-      _openingBook = false;
+      access.removeListener(revoke);
+      _importToken = null;
+    }
+  }
+
+  Future<Book?> _restoreWork(File file, CancellationToken token) async {
+    final books = _services.books;
+    final vault = books.store.vault;
+    final access = Listenable.merge([books.policy, books.moduleChanges, vault]);
+    String? bookId;
+    bool allowed() =>
+        mounted &&
+        !token.isCancelled &&
+        books.kindAllowed(BookKind.text) &&
+        !books.policy.supervision.enabled &&
+        !books.policy.supervision.corrupted &&
+        (bookId == null || !vault.isPrivate(bookId));
+    void revoke() {
+      if (!allowed()) token.cancel();
+    }
+
+    access.addListener(revoke);
+    try {
+      revoke();
+      final library = books.localBooks;
+      final details = <String>[];
+      final Future<Book> Function() restore;
+      if (await BookWorkArchiveReader.recognizes(file, token)) {
+        final archive = await library.previewArchive(file, token);
+        bookId = archive.book.id;
+        details.addAll([
+          '${archive.work.title} · ${archive.work.name}',
+          '来源 ${archive.work.origin}',
+          if (archive.original case final original?)
+            '${archive.work.chapters.length} 章，含原件 ${original.filename}'
+          else
+            '${archive.work.chapters.length} 章，按章节组装',
+          if (archive.work.additionalBranches.isNotEmpty)
+            '${archive.work.branches.length} 条分支',
+          '${archive.work.historyCount} 个历史版本',
+          if (archive.work.reading.isNotEmpty)
+            '${archive.work.reading.length} 个版本含阅读进度或笔记',
+          if (archive.alreadyInLibrary) '书架已有此作品包，可补齐内容。',
+        ]);
+        restore = () => library.restoreArchive(archive, token);
+      } else {
+        final work = await library.previewWork(file, token);
+        bookId = work.bookId;
+        details.addAll([
+          work.original.filename,
+          if (work.creativeCopies > 0) '创意副本 ${work.creativeCopies} 份',
+          if (work.alreadyInLibrary) '书架已有同一原件，可补齐缺少的副本。',
+        ]);
+        restore = () => library.restoreWork(work, token);
+      }
+      if (!mounted || !allowed()) return null;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => ListenableBuilder(
+          listenable: access,
+          builder: (_, _) {
+            if (!allowed()) {
+              final route = ModalRoute.of(dialog);
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (route != null && route.isActive) {
+                  route.navigator?.removeRoute(route);
+                }
+              });
+              return const SizedBox.shrink();
+            }
+            return AlertDialog(
+              title: const Text('恢复作品'),
+              scrollable: true,
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [for (final detail in details) Text(detail)],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialog),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(dialog, true),
+                  child: const Text('恢复作品'),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+      if (confirmed != true || !allowed()) return null;
+      return await restore();
+    } finally {
+      access.removeListener(revoke);
     }
   }
 
   @override
   void dispose() {
     _followToken?.cancel();
+    _importToken?.cancel();
     _services.bookDownloads.removeListener(_downloadsChanged);
     _services.contentPolicy.removeListener(_policyChanged);
     _services.books.sourceRiskChanges.removeListener(_sourceRiskChanged);
@@ -421,6 +562,14 @@ final class _BooksPageState extends State<BooksPage> {
     if (!_services.books.kindAllowed(widget.kind)) {
       return const Center(child: Text('当前内容策略限制访问此模块'));
     }
+    return ModuleSearchTarget(
+      path: bookReadingPath(widget.kind),
+      onSearch: _focusSearch,
+      child: _body(),
+    );
+  }
+
+  Widget _body() {
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1400),
@@ -441,6 +590,7 @@ final class _BooksPageState extends State<BooksPage> {
                       index: _tab,
                       children: [
                         BookDiscoveryView(
+                          key: _discovery,
                           repository: _services.books,
                           kind: widget.kind,
                           sources: _sources,
@@ -478,6 +628,14 @@ final class _BooksPageState extends State<BooksPage> {
                           onCheckUpdates: _checkShelfUpdates,
                           onFollowChanged: _followChanged,
                           onOpenPrivate: _openPrivateShelf,
+                          onTranslateWhole: widget.libraryMode == 'history'
+                              ? null
+                              : (book) => showLibraryWholeTranslation(
+                                  context,
+                                  books: _services.books,
+                                  book: book,
+                                  platform: _services.platform,
+                                ),
                           downloads: _services.bookDownloads,
                           pauseDownload: _services.bookDownloads.pause,
                           cancelDownload: (book) =>
@@ -494,7 +652,7 @@ final class _BooksPageState extends State<BooksPage> {
 
   List<Widget> _readingActions() => [
     IconButton(
-      tooltip: '导入 EPUB / PDF / TXT',
+      tooltip: '导入图书或作品包',
       icon: const Icon(Icons.upload_file_outlined),
       onPressed: _import,
     ),

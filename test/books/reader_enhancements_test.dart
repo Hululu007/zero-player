@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/app/app_services.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
@@ -17,6 +18,67 @@ import '../../test_support/book_fixture_source.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('reader routes desktop text, margins and wheel independently', (
+    tester,
+  ) async {
+    final turns = <int>[];
+    var menus = 0;
+    var selecting = false;
+    late StateSetter update;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) {
+            update = setState;
+            return ReaderTapZones(
+              horizontal: true,
+              selecting: selecting,
+              mouseBodyInset: (_) => 40,
+              mouseTopGutter: 8,
+              handleTrackpad: true,
+              turnOnWheel: (_) => true,
+              prioritizeWheel: true,
+              selectionActive: () => false,
+              onTurn: turns.add,
+              onMenu: () => menus++,
+              child: const SizedBox.expand(),
+            );
+          },
+        ),
+      ),
+    );
+    final paper = tester.getRect(find.byType(ReaderTapZones));
+    const mouse = PointerDeviceKind.mouse;
+    await tester.tapAt(paper.center, kind: mouse);
+    expect(menus, 0);
+    await tester.tapAt(paper.center, kind: mouse, buttons: kSecondaryButton);
+    await tester.tapAt(Offset(paper.center.dx, paper.top + 4), kind: mouse);
+    expect(menus, 2);
+    await tester.tapAt(Offset(paper.left + 8, paper.center.dy), kind: mouse);
+    await tester.tapAt(paper.center);
+    await tester.sendEventToBinding(
+      PointerScrollEvent(
+        kind: mouse,
+        position: paper.center,
+        scrollDelta: const Offset(0, 120),
+      ),
+    );
+    final trackpad = await tester.createGesture(
+      kind: PointerDeviceKind.trackpad,
+    );
+    await trackpad.panZoomStart(paper.center);
+    await trackpad.panZoomUpdate(paper.center, pan: const Offset(-90, 0));
+    await trackpad.panZoomEnd();
+    expect(turns, [-1, 1, 1]);
+    expect(menus, 3);
+
+    update(() => selecting = true);
+    await tester.pump();
+    await tester.tapAt(Offset(paper.left + 8, paper.center.dy), kind: mouse);
+    await tester.tapAt(paper.center);
+    expect(turns, [-1, 1, 1]);
+    expect(menus, 3);
+  });
   test(
     'pagination preserves Chinese, newlines and emoji at multiple sizes',
     () {
@@ -178,7 +240,9 @@ Future<void> _saveTestNote(
   AppServices services,
   Book book,
 ) async {
-  await tester.tap(find.byTooltip('添加书签或笔记'));
+  await tester.tap(find.byTooltip('标注与笔记'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('添加书签或笔记'));
   await tester.pumpAndSettle();
   await tester.enterText(find.byType(TextField), '测试笔记');
   await tester.tap(find.text('保存'));
@@ -245,7 +309,11 @@ void _readerWidgetTest(Size size) {
     expect(find.textContaining('1 /'), findsOneWidget);
     await tester.tapAt(Offset(body.right - 10, body.center.dy));
     await tester.pumpAndSettle();
-    await tester.tapAt(body.center);
+    await tester.tapAt(
+      body.center,
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryButton,
+    );
     await tester.pumpAndSettle();
     await _saveTestNote(tester, services, book);
     await tester.tap(find.byTooltip('章节目录'));
@@ -255,7 +323,9 @@ void _readerWidgetTest(Size size) {
     await tester.tap(find.byTooltip('阅读菜单'));
     await tester.pumpAndSettle();
     expect(find.text('第二章'), findsOneWidget);
-    await tester.tap(find.byTooltip('书签与笔记'));
+    await tester.tap(find.byTooltip('标注与笔记'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('书签与笔记'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('第一章'));
     await tester.pumpAndSettle();
@@ -492,6 +562,17 @@ void _fallbackTest() {
     await tester.pumpAndSettle();
     expect(find.text('字号与排版'), findsOneWidget);
     expect(find.widgetWithText(ChoiceChip, '特大'), findsOneWidget);
+    final fontSlider = find.byWidgetPredicate(
+      (widget) => widget is Slider && widget.min == 12 && widget.max == 44,
+    );
+    final drag = await tester.startGesture(tester.getCenter(fontSlider));
+    await drag.moveBy(const Offset(40, 0));
+    await tester.pump(const Duration(milliseconds: 135));
+    expect(
+      tester.widget<ReaderViewport>(find.byType(ReaderViewport)).style.fontSize,
+      greaterThan(21),
+    );
+    await drag.up();
     await tester.tap(find.text('大字'));
     await tester.pumpAndSettle();
     final justify = find.widgetWithText(FilterChip, '两端对齐');

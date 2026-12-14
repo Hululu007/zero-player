@@ -39,71 +39,91 @@ void main() {
     'folder batch uses one directory and retains files saved before a conflict',
     _verifyCloudBatch,
   );
-  test('a Lanzou share can save a bounded response with no size', () async {
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(() => server.close(force: true));
-    final directory = await Directory.systemTemp.createTemp('cloud-no-size-');
-    addTearDown(() => directory.delete(recursive: true));
-    final original = HttpClient()..findProxy = (_) => 'DIRECT';
-    addTearDown(() => original.close(force: true));
-    final previous = FileSelectorPlatform.instance;
-    FileSelectorPlatform.instance = _CloudPicker(directory.path);
-    addTearDown(() => FileSelectorPlatform.instance = previous);
-    final contents = utf8.encode('fixture without length');
-    server.listen((request) async {
-      await request.drain<void>();
-      final response = request.response;
-      switch (request.uri.path) {
-        case '/iSample':
-          response.headers.contentType = ContentType.html;
-          response.write(
-            '<title>sample.txt</title><script>var sign="sample"; '
-            'var websignkey="fixture"; var api="/ajaxm.php"; downprocess();</script>',
+  test(
+    'a Lanzou share can save more than 512 MiB without a declared size',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final directory = await Directory.systemTemp.createTemp('cloud-no-size-');
+      addTearDown(() => directory.delete(recursive: true));
+      final original = HttpClient()..findProxy = (_) => 'DIRECT';
+      addTearDown(() => original.close(force: true));
+      final previous = FileSelectorPlatform.instance;
+      FileSelectorPlatform.instance = _CloudPicker(directory.path);
+      addTearDown(() => FileSelectorPlatform.instance = previous);
+      const chunkCount = 513;
+      final chunk = Uint8List(1 << 20)..[0] = 42;
+      server.listen((request) async {
+        await request.drain<void>();
+        final response = request.response;
+        switch (request.uri.path) {
+          case '/iSample':
+            response.headers.contentType = ContentType.html;
+            response.write(
+              '<title>sample.txt</title><script>var sign="sample"; '
+              'var websignkey="fixture"; var api="/ajaxm.php"; downprocess();</script>',
+            );
+          case '/ajaxm.php':
+            response.headers.contentType = ContentType.json;
+            response.write(
+              jsonEncode({
+                'zt': 1,
+                'dom': 'https://www.lanzou.com',
+                'url': 'fixture',
+              }),
+            );
+          case '/file/fixture':
+            response.headers.contentType = ContentType.text;
+            response.headers.chunkedTransferEncoding = true;
+            for (var index = 0; index < chunkCount; index++) {
+              response.add(chunk);
+              await response.flush();
+            }
+          default:
+            response.statusCode = HttpStatus.notFound;
+        }
+        await response.close();
+      });
+      await HttpOverrides.runZoned(
+        () async {
+          final network = MediaHttpClient();
+          addTearDown(network.close);
+          final tool = CloudResourceDownload(
+            PublicationShareResolver(
+              PublicationHttp(network, authorize: (_) {}),
+            ),
+            (_) {},
           );
-        case '/ajaxm.php':
-          response.headers.contentType = ContentType.json;
-          response.write(
-            jsonEncode({
-              'zt': 1,
-              'dom': 'https://www.lanzou.com',
-              'url': 'fixture',
-            }),
-          );
-        case '/file/fixture':
-          response.headers.contentType = ContentType.text;
-          response.headers.chunkedTransferEncoding = true;
-          response.add(contents);
-        default:
-          response.statusCode = HttpStatus.notFound;
-      }
-      await response.close();
-    });
-    await HttpOverrides.runZoned(
-      () async {
-        final network = MediaHttpClient();
-        addTearDown(network.close);
-        final tool = CloudResourceDownload(
-          PublicationShareResolver(PublicationHttp(network, authorize: (_) {})),
-          (_) {},
-        );
-        final share = Uri.https('www.lanzou.com', '/iSample');
-        final file = (await tool.inspect(share, null)).single;
-        expect(file.bytes, isNull);
-        final sizes = <int>[];
-        final saved = await tool.save(
-          share,
-          null,
-          file,
-          (_, total) => sizes.add(total),
-        );
-        expect(await File(saved!).readAsBytes(), contents);
-        expect(sizes.first, -1);
-        expect(sizes.last, contents.length);
-      },
-      createHttpClient: (_) =>
-          _LocalClient(original, server.port, hosts: const {'www.lanzou.com'}),
-    );
-  });
+          final share = Uri.https('www.lanzou.com', '/iSample');
+          final file = (await tool.inspect(share, null)).single;
+          expect(file.bytes, isNull);
+          int? initialTotal;
+          int? finalTotal;
+          final saved = await tool.save(share, null, file, (_, total) {
+            initialTotal ??= total;
+            finalTotal = total;
+          });
+          final output = await File(saved!).open();
+          try {
+            final bytes = chunk.length * chunkCount;
+            expect(await output.length(), bytes);
+            expect(initialTotal, -1);
+            expect(finalTotal, bytes);
+            expect(await output.readByte(), 42);
+            await output.setPosition(bytes - chunk.length);
+            expect(await output.readByte(), 42);
+          } finally {
+            await output.close();
+          }
+        },
+        createHttpClient: (_) => _LocalClient(
+          original,
+          server.port,
+          hosts: const {'www.lanzou.com'},
+        ),
+      );
+    },
+  );
   test(
     'confirmed fallback uses its own published code rather than a supplied code for another link',
     _verifyCodeBoundary,

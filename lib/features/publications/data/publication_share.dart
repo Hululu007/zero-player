@@ -9,6 +9,7 @@ import 'mobile_public_share.dart';
 import 'pan123_public_share.dart';
 import 'publication_catalogue.dart';
 import 'publication_http.dart';
+import 'publication_prelogin.dart';
 import 'publication_share_provider.dart';
 import 'publication_sources.dart';
 import 'publication_website_target.dart';
@@ -23,15 +24,19 @@ bool requiresPublicationFileChoice(AcquisitionCandidate candidate) =>
     PublicationShareProvider.of(candidate.link).listsFiles;
 
 final class PublicationShareResolver {
-  PublicationShareResolver(this.http, {this.catalogueFor, this.cloudAccounts})
-    : _aliyun = AliyunSharePreview(http),
-      _baidu = BaiduPublicShare(http),
-      _lanzou = LanzouPublicShare(http),
-      _quark = QuarkPublicShare(http),
-      _mobile = MobilePublicShare(http),
-      _pan123 = Pan123PublicShare(http),
-      _tianyi = TianyiPublicShare(http),
-      _uc = UcPublicShare(http);
+  PublicationShareResolver(
+    this.http, {
+    this.catalogueFor,
+    this.cloudAccounts,
+    PublicationPrelogin? prelogin,
+  }) : _aliyun = AliyunSharePreview(http),
+       _baidu = BaiduPublicShare(http),
+       _lanzou = LanzouPublicShare(http),
+       _quark = QuarkPublicShare(http),
+       _mobile = MobilePublicShare(http),
+       _pan123 = Pan123PublicShare(http, prelogin: prelogin),
+       _tianyi = TianyiPublicShare(http),
+       _uc = UcPublicShare(http);
   final PublicationHttp http;
   final PublicationCatalogue? Function(PublicationSource)? catalogueFor;
   final CloudDriveAccounts? cloudAccounts;
@@ -43,6 +48,8 @@ final class PublicationShareResolver {
   final LanzouPublicShare _lanzou;
   final QuarkPublicShare _quark;
   final UcPublicShare _uc;
+
+  void clearPreloginSessions() => _pan123.clearSession();
 
   Future<List<CloudSharedFile>> inspectResources(
     Uri link,

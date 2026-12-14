@@ -67,10 +67,15 @@ final class _HistoryPageState extends State<HistoryPage> {
   }
 
   @override
-  Widget build(BuildContext context) => LoadView(
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.services.settings,
+    builder: (context, _) => _buildHistory(context),
+  );
+
+  Widget _buildHistory(BuildContext context) => LoadView(
     future: future,
     builder: (records) {
-      final items = records.where(widget.services.history.allows).toList();
+      final items = records.where(widget.services.visibleWatchEntry).toList();
       return items.isEmpty
           ? const EmptyState('观看记录为空', '播放进度保存在本机；受限或缺少可验证分类的旧记录会被过滤')
           : ListView(

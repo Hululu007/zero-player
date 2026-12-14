@@ -6,6 +6,7 @@ import 'package:zero_player/app/app_services.dart';
 import 'package:zero_player/app/product_app.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
 import 'package:zero_player/core/platform/platform_services.dart';
+import 'package:zero_player/features/books/application/book_reading_assistant.dart';
 import 'fake_player_engine.dart';
 
 final class MobileAppFixture {
@@ -14,7 +15,12 @@ final class MobileAppFixture {
   late AppServices services;
   bool _disposed = false;
 
-  Future<void> initialize({String mode = 'auto'}) async {
+  Future<void> initialize({
+    String mode = 'auto',
+    String appHome = '/',
+    BookReadingAssistant? assistant,
+    BookConfiguredAssistant? configuredAssistant,
+  }) async {
     directory = await Directory.systemTemp.createTemp(
       'zero-mobile-regression-',
     );
@@ -22,6 +28,8 @@ final class MobileAppFixture {
       directory,
       AppDatabase.memory(),
       radioEngine: FakePlayerEngine.new,
+      bookReadingAssistant: assistant,
+      configuredBookAssistant: configuredAssistant,
       platform: PlatformServices(
         applyFullscreen: (app, player) async {
           fullscreenCalls.add((app, player));
@@ -31,6 +39,7 @@ final class MobileAppFixture {
     await services.supervision.load();
     await services.settings.load();
     await services.settings.update({
+      'appHome': appHome,
       'navigationGuideSeen': true,
       'recommendation': 'off',
       'startFullscreen': true,
@@ -77,25 +86,7 @@ final class MobileAppFixture {
     await tester.pumpWidget(const SizedBox.shrink());
     if (_disposed) return;
     _disposed = true;
-    var closed = false;
-    Object? failure;
-    final closing = services.close().then(
-      (_) => closed = true,
-      onError: (Object error) {
-        failure = error;
-        closed = true;
-        return true;
-      },
-    );
-    for (var i = 0; i < 400 && !closed; i++) {
-      await tester.pump(const Duration(milliseconds: 10));
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 5)),
-      );
-    }
-    expect(closed, isTrue, reason: 'Application resources must close');
-    await closing;
-    if (failure != null) throw failure!;
+    await waitForAppShutdown(tester, services);
     await tester.runAsync(() => directory.delete(recursive: true));
   }
 
@@ -108,4 +99,29 @@ final class MobileAppFixture {
     }
     expect(complete(), isTrue);
   }
+}
+
+Future<void> waitForAppShutdown(
+  WidgetTester tester,
+  AppServices services,
+) async {
+  var closed = false;
+  Object? failure;
+  final closing = services.close().then(
+    (_) => closed = true,
+    onError: (Object error) {
+      failure = error;
+      closed = true;
+      return true;
+    },
+  );
+  for (var i = 0; i < 400 && !closed; i++) {
+    await tester.pump(const Duration(milliseconds: 10));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 5)),
+    );
+  }
+  expect(closed, isTrue, reason: 'Application resources must close');
+  await closing;
+  if (failure != null) throw failure!;
 }

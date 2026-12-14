@@ -3,6 +3,25 @@ import 'package:html/dom.dart' as dom;
 import '../book_html.dart';
 import 'legado_rule_tokens.dart';
 
+/// Download discovery only accepts a static link selector. Never retain
+/// scripts, request templates or expressions as part of this optional rule.
+bool isStaticBookDownloadRule(String rule) =>
+    rule.length <= 512 &&
+    rule.endsWith('@href') &&
+    !rule.contains('##') &&
+    !rule.toLowerCase().contains('addbookcase') &&
+    RegExp(r'^[\w\u3400-\u9fff .#@\[\]=!+>-]+$').hasMatch(rule);
+
+String? staticBookDownloadHref(dom.Document document, String rule) {
+  if (!isStaticBookDownloadRule(rule)) return null;
+  return selectLegadoCss(document, rule, list: false)
+      .whereType<String>()
+      .map((s) => s.trim())
+      .where((s) => s.isNotEmpty)
+      .toSet()
+      .singleOrNull;
+}
+
 Iterable<Object?> selectLegadoCss(
   dom.Node node,
   String rule, {

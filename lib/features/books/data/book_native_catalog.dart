@@ -19,11 +19,12 @@ extension _NativeBookCatalog on BookClient {
       pages.add(address);
     }
 
+    final workers = _limits[BookOperation.catalog.forKind(book.kind)];
     schedule(book.uri);
     var cursor = 0;
     while (cursor < pages.length) {
       // Use the original order even when requests finish out of order.
-      final batch = pages.skip(cursor).take(2).toList();
+      final batch = pages.skip(cursor).take(workers).toList();
       final responses = await Future.wait([
         for (final address in batch)
           fetch(
@@ -37,6 +38,9 @@ extension _NativeBookCatalog on BookClient {
       for (final response in responses) {
         token.check();
         final document = parseBookHtml(response.text, keepNavigation: true);
+        if (cursor == 0) {
+          _rememberTextDownload(source, book, response.uri, document);
+        }
         final toc = cursor++ == 0
             ? bookField(document, source.rules['toc'] ?? '')
             : '';
@@ -74,10 +78,10 @@ extension _NativeBookCatalog on BookClient {
     final rows = bookElements(
       document,
       source.rules['chapters']!,
-      limit: bookChapterCatalogLimit + 1,
+      limit: bookTransferCatalogLimit + 1,
     );
-    if (rows.length > bookChapterCatalogLimit) {
-      throw const FormatException('单页目录超过 $bookChapterCatalogLimit 项，未完整加载');
+    if (rows.length > bookTransferCatalogLimit) {
+      throw const FormatException('单页目录超过 $bookTransferCatalogLimit 项，未完整加载');
     }
     for (final row in rows) {
       final title = bookLabel(bookField(row, source.rules['chapterTitle']!));
@@ -93,8 +97,8 @@ extension _NativeBookCatalog on BookClient {
         continue;
       }
       if (chapters.containsKey(uri)) continue;
-      if (chapters.length == bookChapterCatalogLimit) {
-        throw const FormatException('目录超过 $bookChapterCatalogLimit 章，未完整加载');
+      if (chapters.length == bookTransferCatalogLimit) {
+        throw const FormatException('目录超过 $bookTransferCatalogLimit 章，未完整加载');
       }
       chapters[uri] = BookChapter(title, uri);
     }

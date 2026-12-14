@@ -1,0 +1,103 @@
+{
+  "lives": [
+    {
+      "url": "https://raw.githubusercontent.com/iptv-org/iptv/master/streams/cn.m3u",
+      "name": "iptv-org · 中国电视精选",
+      "origin": "https://github.com/iptv-org/iptv"
+    },
+    {
+      "url": "https://cdn.jsdelivr.net/gh/Guovin/iptv-api@gd/output/result.m3u",
+      "name": "分享 · 综合电视精选",
+      "origin": "https://raw.githubusercontent.com/maoystv/6/main/000.json"
+    },
+    {
+      "url": "https://down.nigx.cn/raw.githubusercontent.com/Kimentanm/aptv/master/m3u/iptv.m3u",
+      "name": "Kimentanm · 电视精选",
+      "origin": "https://9280.kstore.vip/newwex.json"
+    },
+    {
+      "url": "https://pan.29o.cn/down.php/aa846bceb7a1b4adb0385b1f61b192e8.txt",
+      "name": "哈基米 · 地方频道精选",
+      "origin": "https://17264.kstore.space/%E5%93%88%E5%9F%BA%E7%B1%B3.png"
+    },
+    {
+      "url": "https://www.iyouhun.com/tv/zb",
+      "name": "东篱 / 游魂 · 电视精选",
+      "origin": "https://raw.githubusercontent.com/chitue/dongliTV/main/api.json"
+    },
+    {
+      "url": "https://clun.top/lib/iptv_test.m3u",
+      "name": "追剧资源 · 拾光多仓 · cluntop_test",
+      "origin": "http://xmbjm.fh4u.org/dc.txt",
+      "discoveredVia": "https://github.com/laoma528/awesome-zhuiju-free"
+    },
+    {
+      "url": "https://szyyds.cn/tv/live/x.txt",
+      "name": "追剧资源 · 小马 · 手动不知何时更新",
+      "origin": "https://szyyds.cn/tv/x.json",
+      "discoveredVia": "https://github.com/laoma528/awesome-zhuiju-free"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/imDazui/Tvlist-awesome-m3u-m3u8/master/m3u/%E5%8F%B0%E6%B9%BE%E9%A6%99%E6%B8%AF%E6%BE%B3%E9%97%A8202506.m3u",
+      "name": "imDazui · raw.githubusercontent.com",
+      "origin": "https://github.com/imdazui/tvlist-awesome-m3u-m3u8"
+    },
+    {
+      "url": "https://iptv-org.github.io/iptv/categories/sports.m3u",
+      "name": "iptv-org · 国际体育精选",
+      "origin": "https://github.com/iptv-org/iptv"
+    },
+    {
+      "url": "https://urlzf.zone.id/iptv-api/output/user_result.m3u",
+      "name": "Zoo.ink · urlzf.zone.id",
+      "origin": "https://zoo.ink/tvbox.html"
+    },
+    {
+      "url": "https://live.zbds.top/tv/iptv4.txt",
+      "name": "直播电视 · live.zbds.top",
+      "origin": "https://live.zbds.top/tv/iptv4.txt"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/qist/tvbox/master/tvlive.txt",
+      "name": "qist/tvbox · raw.githubusercontent.com",
+      "origin": "https://github.com/qist/tvbox"
+    },
+    {
+      "url": "http://xhztv.top/xhz/live.txt",
+      "name": "Zoo.ink · xhztv.top",
+      "origin": "https://zoo.ink/tvbox.html"
+    },
+    {
+      "url": "https://raw.liucn.cc/box/libs/tv/tvlive.txt",
+      "name": "Zoo.ink · raw.liucn.cc",
+      "origin": "https://zoo.ink/tvbox.html"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/qist/tvbox/refs/heads/master/tvboxtv.txt",
+      "name": "qist/tvbox · 地方电视精选",
+      "origin": "https://github.com/qist/tvbox"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/xmbjm/svip/refs/heads/main/FM.json",
+      "name": "拾光 · 地方电视精选",
+      "origin": "https://github.com/xmbjm/svip"
+    },
+    {
+      "url": "http://api.hgyx.vip/TVBox/zb.json",
+      "name": "追剧资源 · 小盒子多仓 · redirect",
+      "origin": "http://xhztv.top/dc",
+      "discoveredVia": "https://github.com/laoma528/awesome-zhuiju-free"
+    },
+    {
+      "url": "http://124.71.19.220/live/1/1?v=1794883444",
+      "name": "追剧资源 · 影仓 · Guovin",
+      "origin": "http://124.71.19.220/c/1",
+      "discoveredVia": "https://github.com/laoma528/awesome-zhuiju-free"
+    },
+    {
+      "url": "https://gist.githubusercontent.com/morcodou/647ac79ca1b63271b4d954e3cf9b4c68/raw/iptv.m3u8",
+      "name": "morcodou · 国际电视精选",
+      "origin": "https://gist.github.com/morcodou/647ac79ca1b63271b4d954e3cf9b4c68"
+    }
+  ]
+}

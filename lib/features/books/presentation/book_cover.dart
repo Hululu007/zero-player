@@ -9,7 +9,13 @@ import '../domain/book.dart';
 
 /// Cover requests use the book source's declared hosts and bounded client.
 class BookCover extends StatefulWidget {
-  const BookCover({super.key, required this.book, required this.repository});
+  const BookCover({
+    super.key,
+    required this.book,
+    required this.repository,
+    this.offlineOnly = false,
+  });
+  final bool offlineOnly;
   final Book book;
   final BooksRepository repository;
   @override
@@ -27,7 +33,7 @@ class _BookCoverState extends State<BookCover> {
 
   void _load() {
     _token?.cancel();
-    _bytes = widget.book.cover.isEmpty
+    _bytes = widget.offlineOnly || widget.book.cover.isEmpty
         ? null
         : widget.repository
               .coverBytes(widget.book, _token = CancellationToken())
@@ -40,7 +46,8 @@ class _BookCoverState extends State<BookCover> {
   @override
   void didUpdateWidget(BookCover oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.repository, widget.repository) ||
+    if (oldWidget.offlineOnly != widget.offlineOnly ||
+        !identical(oldWidget.repository, widget.repository) ||
         oldWidget.book.id != widget.book.id ||
         oldWidget.book.cover != widget.book.cover) {
       _load();

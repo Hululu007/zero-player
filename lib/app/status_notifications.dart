@@ -2,25 +2,42 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+import '../features/books/data/book_download_coordinator.dart';
+import '../features/music/application/music_controller.dart';
 import 'app_services.dart';
 
 final class StatusNotifications {
   StatusNotifications(this.services) {
     _channel.setMethodCallHandler(_handle);
-    services.bookDownloads.addListener(refresh);
-    services.musicPlayer.addListener(refresh);
+    services.activityServices.addListener(_bindAvailableServices);
     services.contentPolicy.addListener(refresh);
-    services.books.sourceRiskChanges.addListener(refresh);
-    services.books.store.vault.addListener(refresh);
-    refresh();
+    _bindAvailableServices();
   }
 
   final AppServices services;
   static const _channel = MethodChannel('zero_player/status_notifications');
   Timer? _timer;
   bool _closed = false;
+  BookDownloadCoordinator? _bookDownloads;
+  MusicController? _musicPlayer;
   ({int count, int total, int finished})? _downloadState;
   ({bool active, bool playing, bool loading})? _musicState;
+
+  void _bindAvailableServices() {
+    if (services.bookDownloadsIfCreated case final downloads?
+        when _bookDownloads == null) {
+      _bookDownloads = downloads;
+      downloads.addListener(refresh);
+      services.books.sourceRiskChanges.addListener(refresh);
+      services.books.store.vault.addListener(refresh);
+    }
+    if (services.musicPlayerIfCreated case final player?
+        when _musicPlayer == null) {
+      _musicPlayer = player;
+      player.addListener(refresh);
+    }
+    refresh();
+  }
 
   Future<void> _handle(MethodCall call) async {
     if (_closed) return;
@@ -28,7 +45,10 @@ final class StatusNotifications {
       case 'refresh':
         invalidate();
       case 'toggleMusic':
-        if (services.musicPlayer.active) await services.musicPlayer.toggle();
+        if (services.musicPlayerIfCreated case final player?
+            when services.moduleEnabled('/music') && player.active) {
+          await player.toggle();
+        }
     }
   }
 
@@ -48,25 +68,27 @@ final class StatusNotifications {
 
   Future<void> _update() async {
     try {
-      final books = services.books;
-      final vault = books.store.vault;
-      await vault.ensureLoaded();
-      if (_closed) return;
       var count = 0, total = 0, finished = 0;
-      for (final task in services.bookDownloads.activeTasks) {
-        if (vault.isPrivate(task.book.id) || !books.bookAllowed(task.book)) {
-          continue;
+      if (_bookDownloads case final downloads?) {
+        final books = services.books;
+        final vault = books.store.vault;
+        await vault.ensureLoaded();
+        if (_closed) return;
+        for (final task in downloads.activeTasks) {
+          if (vault.isPrivate(task.book.id) || !books.bookAllowed(task.book)) {
+            continue;
+          }
+          count++;
+          total += task.total;
+          finished += task.finished;
         }
-        count++;
-        total += task.total;
-        finished += task.finished;
       }
       final downloads = (count: count, total: total, finished: finished);
-      final player = services.musicPlayer;
+      final player = services.moduleEnabled('/music') ? _musicPlayer : null;
       final music = (
-        active: player.active,
-        playing: player.playing,
-        loading: player.loading,
+        active: player?.active ?? false,
+        playing: player?.playing ?? false,
+        loading: player?.loading ?? false,
       );
       final updates = <Future<void>>[];
       if (downloads != _downloadState) {
@@ -102,11 +124,14 @@ final class StatusNotifications {
     _closed = true;
     _timer?.cancel();
     _channel.setMethodCallHandler(null);
-    services.bookDownloads.removeListener(refresh);
-    services.musicPlayer.removeListener(refresh);
+    services.activityServices.removeListener(_bindAvailableServices);
+    _bookDownloads?.removeListener(refresh);
+    _musicPlayer?.removeListener(refresh);
     services.contentPolicy.removeListener(refresh);
-    services.books.sourceRiskChanges.removeListener(refresh);
-    services.books.store.vault.removeListener(refresh);
+    if (_bookDownloads != null) {
+      services.books.sourceRiskChanges.removeListener(refresh);
+      services.books.store.vault.removeListener(refresh);
+    }
     unawaited(_clear());
   }
 

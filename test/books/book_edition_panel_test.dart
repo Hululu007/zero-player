@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/features/books/presentation/book_detail_page.dart';
+import 'package:zero_player/features/books/domain/book.dart';
 import 'package:zero_player/features/books/presentation/book_edition_panel.dart';
 
 import '../../test_support/book_editions_fixture.dart';
@@ -183,6 +184,18 @@ void _largeCatalogTest() {
       () => BookEditionsFixture.create(targetChapterCount: 160),
     ))!;
     addTearDown(() => tester.runAsync(f.close));
+    await tester.runAsync(() async {
+      final chapter = BookChapter(
+        '第125章 标题124',
+        Uri.https('target.example', '/chapter/124'),
+      );
+      await f.services.books.store.saveBook(
+        f.book,
+        last: chapter,
+        position: .35,
+        favorite: true,
+      );
+    });
     await tester.pumpWidget(
       MaterialApp(
         home: BookDetailPage(services: f.services, initial: f.book),
@@ -214,6 +227,10 @@ void _largeCatalogTest() {
     await tester.pumpAndSettle();
     expect(find.text('1/2'), findsOneWidget);
     expect(find.text('第1章 标题0').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('继续阅读').hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('定位当前章节'));
+    await tester.pumpAndSettle();
+    expect(find.text('第125章 标题124').hitTestable(), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.runAsync(f.close);

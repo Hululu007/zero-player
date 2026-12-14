@@ -37,20 +37,32 @@ void main() {
     }
   });
   test('cancelling during backoff stops retries', () async {
-    final responseSent = Completer<void>();
+    final backoff = Completer<Timer>();
+    const retryDelay = Duration(seconds: 2);
     var calls = 0;
     final server = await HttpTestServer.start((request) async {
       calls++;
       request.response.statusCode = 503;
-      request.response.headers.set('retry-after', '2');
-      if (!responseSent.isCompleted) responseSent.complete();
+      request.response.headers.set(
+        'retry-after',
+        retryDelay.inSeconds.toString(),
+      );
     });
     final http = MediaHttpClient(allowPrivateNetworks: true);
     final token = CancellationToken();
     try {
-      final pending = DocumentClient(
-        http,
-      ).get(server.baseUri, cancellation: token);
+      final pending = runZoned(
+        () => DocumentClient(http).get(server.baseUri, cancellation: token),
+        zoneSpecification: ZoneSpecification(
+          createTimer: (_, parent, zone, duration, callback) {
+            final timer = parent.createTimer(zone, duration, callback);
+            if (duration == retryDelay && !backoff.isCompleted) {
+              backoff.complete(timer);
+            }
+            return timer;
+          },
+        ),
+      );
       final checked = expectLater(
         pending,
         throwsA(
@@ -61,8 +73,11 @@ void main() {
           ),
         ),
       );
-      await responseSent.future;
+      final retryTimer = await backoff.future.timeout(
+        const Duration(seconds: 5),
+      );
       token.cancel();
+      expect(retryTimer.isActive, isFalse);
       await checked;
       expect(calls, 1);
     } finally {

@@ -50,7 +50,7 @@ void _persistenceTests() {
   test(
     'bad refresh preserves both database and disk success, then disk restores missing cache',
     () async {
-      final initial = await repository.load();
+      final initial = await repository.load(refresh: true);
       final subscription = (await repository.subscriptions()).single;
       final saved = repository.snapshots.file(subscription)!;
       final bytes = await saved.readAsString();
@@ -73,7 +73,7 @@ void _persistenceTests() {
   test(
     'favorites, duplicate subscriptions and disabled state persist through backup',
     () async {
-      final initial = await repository.load();
+      final initial = await repository.load(refresh: true);
       await repository.favorite(initial.stations.single, true);
       await repository.saveSubscription('订阅', server.baseUri);
       final sub = (await repository.subscriptions()).single;

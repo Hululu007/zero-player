@@ -8,7 +8,12 @@ import '../../../core/persistence/app_database.dart';
 /// Public subject pages only; never execute a verification page or substitute
 /// another work's description. Requests are lazy, deduplicated and bounded.
 final class SynopsisRepository {
-  SynopsisRepository(this.network, this.db, {this.endpoint = subjectUri});
+  SynopsisRepository(
+    this.network,
+    this.db, {
+    this.endpoint = subjectUri,
+    this.concurrency,
+  });
   final DocumentClient network;
   final AppDatabase db;
   final Uri Function(String) endpoint;
@@ -16,7 +21,11 @@ final class SynopsisRepository {
   final _failed = <String, DateTime>{};
   final _pending = <String, Future<String>>{};
   final _token = CancellationToken();
-  final _scheduler = RequestScheduler(globalLimit: 2);
+  final int Function()? concurrency;
+  late final _scheduler = RequestScheduler(
+    globalLimit: 2,
+    globalLimitProvider: concurrency,
+  );
   Future<void>? _loaded;
   static const _key = 'cache:douban-synopses';
 

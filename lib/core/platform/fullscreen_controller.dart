@@ -8,7 +8,7 @@ final class FullscreenController {
   final changing = ValueNotifier(false);
   bool _player = false;
   bool _suspended = false;
-  Future<void> _queue = Future.value();
+  late Future<void> _queue = Future.value();
 
   Future<void> setApplication(bool enabled) => _schedule(application: enabled);
   Future<void> setPlayer(bool enabled) => _schedule(player: enabled);

@@ -1,3 +1,4 @@
+import '../../settings/domain/task_pool.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -5,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 
+import '../../../core/network/cancellation_token.dart';
 import '../../../core/network/media_http_client.dart';
 import '../../../core/persistence/app_database.dart';
 import '../../settings/application/settings_controller.dart';
@@ -12,10 +14,12 @@ import '../../supervision/application/content_policy.dart';
 import '../../supervision/application/supervision_controller.dart';
 import '../../supervision/domain/adult_source_evidence.dart';
 import '../data/publication_http.dart';
+import '../data/publication_prelogin.dart';
 import '../data/publication_share.dart';
 import '../data/publication_space.dart';
 import '../data/publication_store.dart';
 import '../data/publication_transfer.dart';
+import '../data/website_prelogin.dart';
 import '../domain/publication.dart';
 import 'publication_acquisitions.dart';
 import 'publication_discovery.dart';
@@ -29,10 +33,12 @@ PublicationHttp publicationHttp(
   MediaHttpClient transport,
   ContentPolicy policy, {
   bool allowLoopback = false,
+  void Function()? authorizeModule,
 }) => PublicationHttp(
   transport,
   allowLoopback: allowLoopback,
   authorize: (uri) {
+    authorizeModule?.call();
     if (!publicationAcquisitionAllowed(policy, uri.host) ||
         (policy.filterAdult && knownAdultHost(uri.host))) {
       throw const PublicationFailure(PublicationProblem.blocked);
@@ -69,60 +75,168 @@ final class _AndroidWorker {
     transport,
     policy,
     allowLoopback: allowLoopback,
+    authorizeModule: _authorizeModule,
   );
   late final discovery = PublicationDiscovery(
     store,
     http,
     (value) => publicationAcquisitionAllowed(policy, value),
+    prelogin: prelogin,
+    limitProvider: (pool) => settings.value.limit(pool),
+  );
+  void _authorize(String value) {
+    _authorizeModule();
+    if (!publicationAcquisitionAllowed(policy, value)) {
+      throw const PublicationFailure(PublicationProblem.blocked);
+    }
+  }
+
+  late final prelogin = PublicationPrelogin(
+    store,
+    http,
+    _authorize,
+    reloadPolicy: _checkPolicy,
+    onChanged: _clearPreloginSessions,
+  );
+  late final websitePrelogin = WebsitePrelogin(prelogin);
+  late final resolver = PublicationShareResolver(
+    http,
+    catalogueFor: discovery.catalogueFor,
+    prelogin: prelogin,
   );
   late final space = PublicationSpace(
     store,
     Directory(p.join(root, 'publications')),
   );
-  late final transfer = PublicationTransfer(http, space);
+  late final transfer = PublicationTransfer(
+    http,
+    space,
+    rangeConcurrency: () => settings.value.limit(TaskPool.publicationRanges),
+  );
   late final runner = PublicationAcquisitions(
     store,
     discovery,
-    PublicationShareResolver(http, catalogueFor: discovery.catalogueFor),
+    resolver,
     transfer,
-    (value) {
-      if (!publicationAcquisitionAllowed(policy, value)) {
-        throw const PublicationFailure(PublicationProblem.blocked);
-      }
-    },
+    _authorize,
     reloadPolicy: _checkPolicy,
     checkDownload: _checkMetered,
     activity: () => unawaited(_notify()),
+    background: true,
+    websitePrelogin: websitePrelogin,
   );
   late String _policyFence;
   bool _closed = false;
+  bool _moduleAllowed = false;
+  int _pauseEpoch = 0;
+  int _acceptingStarts = 0;
+  Future<void>? _modulePauseWork;
   final _started = <String>{};
+
+  bool get _busy =>
+      _acceptingStarts != 0 || _modulePauseWork != null || runner.busy;
 
   Future<void> initialize() async {
     final before = await _fence();
     await supervision.load();
     await settings.load();
-    _policyFence = await _fence();
-    if (_policyFence != before) {
+    final current = await _fence();
+    _policyFence = current.protection;
+    _moduleAllowed = current.moduleEnabled;
+    if (_policyFence != before.protection) {
       throw const PublicationFailure(PublicationProblem.blocked);
     }
     await runner.recover(oldHostOnly: false);
   }
 
-  Future<String> _fence() async {
+  Future<({String protection, bool moduleEnabled})> _fence() async {
     final rule = (await db.rows('SELECT value FROM app_meta WHERE key=?', [
       SupervisionController.storageKey,
     ])).firstOrNull?['value'];
-    final filter = (await db.rows(
-      "SELECT value FROM settings WHERE key='filterAdult'",
-    )).firstOrNull?['value'];
+    final preferences = {
+      for (final row in await db.rows(
+        "SELECT key,value FROM settings WHERE key IN ('filterAdult','publicationsEnabled')",
+      ))
+        row['key']: row['value'],
+    };
     // The hash is process-local and never emitted over a channel or to logs.
-    return publicationId('$rule\n$filter');
+    return (
+      protection: publicationId('$rule\n${preferences['filterAdult']}'),
+      moduleEnabled:
+          (preferences['publicationsEnabled'] as String?)?.trim() != 'false',
+    );
   }
 
   Future<void> _checkPolicy() async {
-    if (await _fence() != _policyFence) {
+    _authorizeModule();
+    final epoch = _pauseEpoch;
+    final current = await _fence();
+    if (epoch != _pauseEpoch) throw const RequestCancelled();
+    if (!current.moduleEnabled) {
+      // The caller can be inside the active runner. Cancel immediately, then
+      // let this call unwind before waiting for its own checkpoint.
+      unawaited(_pauseModule().catchError((Object _, StackTrace _) {}));
+      throw const RequestCancelled();
+    }
+    _authorizeModule();
+    if (current.protection != _policyFence) {
       throw const PublicationFailure(PublicationProblem.blocked);
+    }
+  }
+
+  void _authorizeModule() {
+    if (_closed || !_moduleAllowed) throw const RequestCancelled();
+  }
+
+  Future<void> _pauseModule() {
+    _pauseEpoch++;
+    _moduleAllowed = false;
+    if (_modulePauseWork case final active?) return active;
+    prelogin.revoke();
+    _clearPreloginSessions();
+    final work = runner.pauseModule().whenComplete(
+      () => _modulePauseWork = null,
+    );
+    _modulePauseWork = work;
+    return work;
+  }
+
+  Future<void> _start(Map<Object?, Object?> args) async {
+    final id = args['id'] as String;
+    final generation = args['generation'] as int?;
+    final epoch = _pauseEpoch;
+    _started.add(id);
+    _acceptingStarts++;
+    try {
+      await _modulePauseWork;
+      if (_closed) return;
+      await settings.load();
+      final current = await _fence();
+      final matchingGeneration =
+          generation == null ||
+          (await store.task(id))?.generation == generation;
+      if (_closed) return;
+      if (!current.moduleEnabled && epoch == _pauseEpoch) {
+        await _pauseModule();
+      }
+      if (!current.moduleEnabled || epoch != _pauseEpoch) {
+        if (!_closed && matchingGeneration) {
+          await runner.pause(id, generation: generation);
+        }
+        return;
+      }
+      if (!matchingGeneration) return;
+      _moduleAllowed = true;
+      await runner.start(
+        id,
+        generation: generation,
+        code: args['code'] as String?,
+        codeFor: args['codeFor'] as String?,
+        baiduAccessToken: args['baiduAccessToken'] as String?,
+      );
+    } finally {
+      _acceptingStarts--;
+      await _notify();
     }
   }
 
@@ -141,28 +255,26 @@ final class _AndroidWorker {
     if (_closed) return null;
     switch (call.method) {
       case 'idle':
-        return !runner.busy;
+        return !_busy;
       case 'start':
-        final args = call.arguments as Map;
-        _started.add(args['id'] as String);
-        runner.start(
-          args['id'] as String,
-          code: args['code'] as String?,
-          codeFor: args['codeFor'] as String?,
-          baiduAccessToken: args['baiduAccessToken'] as String?,
-        );
-        await _notify();
+        await _start(call.arguments as Map<Object?, Object?>);
       case 'pause':
         final args = call.arguments as Map;
-        await runner.pause(
-          args['id'] as String,
-          generation: args['generation'] as int?,
-        );
+        final id = args['id'] as String;
+        _started.add(id);
+        await runner.pause(id, generation: args['generation'] as int?);
+        await _notify();
+      case 'pauseModule':
+        await _pauseModule();
         await _notify();
       case 'recheck':
         try {
           await _checkPolicy();
+        } on RequestCancelled {
+          await _modulePauseWork;
         } on PublicationFailure {
+          prelogin.revoke();
+          _clearPreloginSessions();
           runner.cancelRunning(reason: PublicationProblem.blocked);
         }
       case 'timeout':
@@ -177,8 +289,11 @@ final class _AndroidWorker {
 
   Future<void> _stop({PublicationProblem? reason}) async {
     _closed = true;
+    prelogin.revoke();
+    _clearPreloginSessions();
     if (reason != null) runner.cancelRunning(reason: reason);
     await runner.close();
+    await _modulePauseWork;
     discovery.close();
     transport.close();
     policy.dispose();
@@ -187,12 +302,18 @@ final class _AndroidWorker {
     await db.close();
   }
 
+  void _clearPreloginSessions() {
+    discovery.clearZlibrarySessions();
+    websitePrelogin.revoke();
+    resolver.clearPreloginSessions();
+  }
+
   Future<void> _notify() async {
     if (_closed) return;
     final tasks = await store.tasks();
     if (_closed) return;
     await bridge.invokeMethod<void>('progress', {
-      'busy': runner.busy,
+      'busy': _busy,
       'tasks': [
         for (final task in tasks)
           if (_started.contains(task.id))

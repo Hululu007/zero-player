@@ -6,13 +6,13 @@ import 'package:integration_test/integration_test.dart';
 import 'package:zero_player/app/app_services.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
-import 'package:zero_player/features/books/data/aoaostar_book_catalog.dart';
+import '../test_support/archive_book_catalog.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'bundled Dushu Legado source reads a current online chapter',
+    'catalog Dushu Legado source reads a current online chapter',
     (tester) async {
       final root = await Directory.systemTemp.createTemp('zero-dushu-online-');
       final services = AppServices.scoped(root, AppDatabase.memory());
@@ -20,7 +20,7 @@ void main() {
         await services.settings.load();
         await services.supervision.load();
         await tester.pumpWidget(const SizedBox());
-        final catalog = await AoaoStarBookCatalog.load();
+        final catalog = await nativeRuleTestCatalog();
         final sources = await catalog.read(packId: 'b778fe6b');
         final source = sources.sources.firstWhere(
           (source) =>

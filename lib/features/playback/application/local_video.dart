@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:path/path.dart' as p;
+import '../../../core/network/cancellation_token.dart';
 import '../../../media/gateway/offline_server.dart';
 import '../../library/data/history_repository.dart';
 import '../../../core/platform/video_files.dart';
@@ -24,11 +25,14 @@ final class LocalVideo {
     String path, {
     String? previousId,
     String? documentIdentity,
+    CancellationToken? cancellation,
   }) async {
+    cancellation?.check();
     if (!isLocalVideo(path)) throw const FormatException('请选择受支持的视频文件');
     final file = File(path);
     if (!await file.exists()) throw const FileSystemException('视频文件不存在或已移动');
     final canonical = await file.resolveSymbolicLinks();
+    cancellation?.check();
     final id =
         (documentIdentity == null ? previousId : null) ??
         stableId(
@@ -44,11 +48,14 @@ final class LocalVideo {
     // Local files follow the same title and supervision boundary as online items.
     requireItem(item);
     final previous = await latestHistory(id);
+    cancellation?.check();
     requireItem(item);
     final session = await openFile(File(canonical));
     try {
+      cancellation?.check();
       requireItem(item);
       await rememberPath(id, canonical);
+      cancellation?.check();
       requireItem(item);
     } catch (_) {
       session.close();

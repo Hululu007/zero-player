@@ -125,6 +125,25 @@ final class _DownloadsPageState extends State<DownloadsPage> {
           child: const Text('导出 TS'),
         ),
       ],
+      if (allowed &&
+          task.status == DownloadStatus.complete &&
+          task.localPath?.endsWith('.m3u8') == true)
+        OutlinedButton(
+          onPressed: () async {
+            if (await confirm(
+                  context,
+                  '重新校验离线视频',
+                  '将联网校验清单并补下分片，旧版下载可能需要重新获取整集。校验期间暂时无法离线播放。',
+                ) &&
+                mounted) {
+              await perform(
+                context,
+                () => widget.services.downloadScheduler.recheckHls(task.id),
+              );
+            }
+          },
+          child: const Text('校验并补下'),
+        ),
       if (task.status == DownloadStatus.running ||
           task.status == DownloadStatus.queued ||
           task.status == DownloadStatus.pendingSave ||
@@ -211,6 +230,7 @@ final class _DownloadsPageState extends State<DownloadsPage> {
       remoteId,
       line,
       episode,
+      episodeKey: task.episodeKey,
     );
     final item = recordedItem(task.row);
     final session = await widget.services.offline.open(
@@ -233,7 +253,9 @@ final class _DownloadsPageState extends State<DownloadsPage> {
           tags: item?.tags ?? '',
           description: item?.description ?? '',
           lines: [
-            PlayLine(line, [Episode(episode, session.uri)]),
+            PlayLine(line, [
+              Episode(episode, session.uri, savedKey: task.episodeKey),
+            ]),
           ],
         ),
         position: saved?.position ?? Duration.zero,

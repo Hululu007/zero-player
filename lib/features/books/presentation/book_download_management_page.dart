@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import '../../settings/presentation/book_parallelism_dialog.dart';
 
 import '../../../app/app_services.dart';
 import '../data/book_download_coordinator.dart';
@@ -10,6 +11,7 @@ import '../domain/book.dart';
 import '../domain/book_download_plan.dart';
 import 'book_batch_actions.dart';
 import 'book_detail_page.dart';
+import 'book_library_whole_translation.dart';
 import 'book_vault_dialogs.dart';
 import 'book_page_route.dart';
 import 'book_text_policy_dialog.dart';
@@ -21,6 +23,7 @@ part 'book_download_batch.dart';
 
 typedef _DownloadItem = ({
   BookShelfEntry entry,
+  bool shelfCatalog,
   BookDownloadPlan? plan,
   Set<String> saved,
   Map<String, String> blocked,
@@ -57,6 +60,7 @@ final class _BookDownloadManagementPageState
   late BookKind? _kind = widget.initialKind;
   _DownloadFilter _filter = _DownloadFilter.all;
   int _sequence = 0;
+  Future<void>? _refreshing;
   bool _loading = true;
   String? _error;
 
@@ -95,6 +99,10 @@ final class _BookDownloadManagementPageState
   void _policyChanged() {
     if (!mounted) return;
     setState(() {
+      if (_kind case final kind?
+          when !widget.services.bookModuleEnabled(kind)) {
+        _kind = null;
+      }
       _items.removeWhere(
         (item) => !widget.services.books.bookAllowed(item.entry.book),
       );
@@ -119,8 +127,22 @@ final class _BookDownloadManagementPageState
     BookKind.audio => widget.services.books.savedAudio(book),
   };
 
-  Future<void> _reload() async {
-    final sequence = ++_sequence;
+  Future<void> _reload() {
+    _sequence++;
+    return _refreshing ??= _drainReloads().whenComplete(
+      () => _refreshing = null,
+    );
+  }
+
+  Future<void> _drainReloads() async {
+    while (mounted) {
+      final sequence = _sequence;
+      await _readItems(sequence);
+      if (_sequence == sequence) break;
+    }
+  }
+
+  Future<void> _readItems(int sequence) async {
     if (mounted) setState(() => _loading = true);
     try {
       await widget.services.books.ensureSourceRiskLoaded();
@@ -128,13 +150,15 @@ final class _BookDownloadManagementPageState
       final plans = widget.private
           ? await store.vaultDownloadPlans()
           : await store.downloadPlans();
-      final shelf = [
-        ...widget.private ? await store.vaultShelf() : await store.shelf(),
-        ...await store.detachedShelf(private: widget.private),
-      ];
+      final shelf = widget.private
+          ? await store.vaultShelf()
+          : await store.shelf();
+      final detached = await store.detachedShelf(private: widget.private);
+      final shelfIds = {for (final entry in shelf) entry.book.id};
       final items = <_DownloadItem>[];
       final seen = <String>{};
-      for (final entry in shelf) {
+      for (final entry in [...shelf, ...detached]) {
+        if (!mounted || sequence != _sequence) return;
         final book = entry.book;
         if (!widget.services.books.bookAllowed(book) || !seen.add(book.id)) {
           continue;
@@ -149,6 +173,7 @@ final class _BookDownloadManagementPageState
             failed.isNotEmpty) {
           items.add((
             entry: entry,
+            shelfCatalog: shelfIds.contains(book.id),
             plan: plan,
             saved: saved,
             blocked: await _blocked(book),
@@ -167,6 +192,7 @@ final class _BookDownloadManagementPageState
         }
         items.add((
           entry: BookShelfEntry(book, task.chapters, null, 0, false, 0),
+          shelfCatalog: false,
           plan: plans[book.id],
           saved: await _saved(book),
           blocked: await _blocked(book),
@@ -244,17 +270,53 @@ final class _BookDownloadManagementPageState
           builder: (context, _) {
             final visible = _bookVisible(book);
             final canRetry = visible && _manager.active(book) == null;
+            final eligible = visible
+                ? [
+                    for (final (_, chapter, _) in chapters)
+                      if (allowed(chapter)) chapter.id,
+                  ]
+                : const <String>[];
+            final checked = eligible.where(selected.contains).length;
             return AlertDialog(
-              title: const Text('下载失败章节'),
+              title: const Text('仅重试所选失败章节'),
               content: visible
                   ? SizedBox(
                       width: 420,
                       height: 320,
-                      child: _failureChapters(
-                        chapters,
-                        selected,
-                        allowed,
-                        update,
+                      child: Column(
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '已选 $checked / ${eligible.length} 章',
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: eligible.isEmpty
+                                    ? null
+                                    : () => update(() {
+                                        if (checked == eligible.length) {
+                                          selected.clear();
+                                        } else {
+                                          selected.addAll(eligible);
+                                        }
+                                      }),
+                                child: Text(
+                                  checked == eligible.length ? '清空选择' : '全选',
+                                ),
+                              ),
+                            ],
+                          ),
+                          Expanded(
+                            child: _failureChapters(
+                              chapters,
+                              selected,
+                              allowed,
+                              update,
+                            ),
+                          ),
+                        ],
                       ),
                     )
                   : const Text('作品当前不可访问'),
@@ -263,23 +325,19 @@ final class _BookDownloadManagementPageState
                   onPressed: () => Navigator.pop(context),
                   child: const Text('关闭'),
                 ),
-                if (item.plan != null && canRetry)
+                if (canRetry && book.kind != BookKind.comic)
                   TextButton(
-                    onPressed: () => Navigator.pop(context, 'resume'),
-                    child: const Text('重试未完成章节'),
+                    onPressed: checked > 0
+                        ? () => Navigator.pop(context, 'fallback')
+                        : null,
+                    child: const Text('跳过原源，仅用其他书源'),
                   ),
                 if (canRetry)
                   FilledButton(
-                    onPressed:
-                        chapters.any(
-                          (row) =>
-                              selected.contains(row.$2.id) && allowed(row.$2),
-                        )
-                        ? () => Navigator.pop(context, 'fallback')
+                    onPressed: checked > 0
+                        ? () => Navigator.pop(context, 'original')
                         : null,
-                    child: Text(
-                      book.kind == BookKind.comic ? '重试所选章节' : '所选章节自动换源重试',
-                    ),
+                    child: const Text('用原源重试所选章节'),
                   ),
               ],
             );
@@ -293,11 +351,6 @@ final class _BookDownloadManagementPageState
         !_bookVisible(book)) {
       return;
     }
-    if (retry == 'resume') {
-      // The coordinator rechecks each chapter under the current policy.
-      _manager.start(book, item.entry.chapters, item.plan!);
-      return;
-    }
     final retryIds = [
       for (final (_, chapter, _) in chapters)
         if (selected.contains(chapter.id) && allowed(chapter)) chapter.id,
@@ -309,11 +362,12 @@ final class _BookDownloadManagementPageState
       BookDownloadPlan(
         1,
         item.entry.chapters.length,
-        book.kind != BookKind.comic,
+        retry == 'fallback' && book.kind != BookKind.comic,
         chapterIds: retryIds,
         retryCount: item.plan?.retryCount ?? BookDownloadPlan.defaultRetryCount,
       ),
       keepPlan: false,
+      otherSourcesOnly: retry == 'fallback',
     );
   }
 
@@ -458,6 +512,15 @@ final class _BookDownloadManagementPageState
         books.bookAllowed(book);
   }
 
+  bool _canTranslateWhole(_DownloadItem item) =>
+      !widget.private &&
+      item.shelfCatalog &&
+      item.plan == null &&
+      _manager.active(item.entry.book) == null &&
+      item.entry.catalogOmitted == 0 &&
+      canInspectDownloadedBook(widget.services.books, item.entry.book) &&
+      hasDownloadedCatalog(item.entry.chapters, item.saved);
+
   List<_DownloadItem> get _visible => _items.where((item) {
     if (!_bookVisible(item.entry.book)) return false;
     if (_kind != null && item.entry.book.kind != _kind) return false;
@@ -522,11 +585,19 @@ final class _BookDownloadManagementPageState
         final kinds = DropdownButton<BookKind?>(
           value: _kind,
           isExpanded: constraints.maxWidth < 620,
-          items: const [
-            DropdownMenuItem(value: null, child: Text('全部类型')),
-            DropdownMenuItem(value: BookKind.text, child: Text('文字')),
-            DropdownMenuItem(value: BookKind.comic, child: Text('漫画')),
-            DropdownMenuItem(value: BookKind.audio, child: Text('听书')),
+          items: [
+            const DropdownMenuItem(value: null, child: Text('全部类型')),
+            for (final kind in BookKind.values.where(
+              widget.services.bookModuleEnabled,
+            ))
+              DropdownMenuItem(
+                value: kind,
+                child: Text(switch (kind) {
+                  BookKind.text => '文字',
+                  BookKind.comic => '漫画',
+                  BookKind.audio => '听书',
+                }),
+              ),
           ],
           onChanged: (value) => setState(() => _kind = value),
         );
@@ -548,12 +619,21 @@ final class _BookDownloadManagementPageState
           onChanged: (value) =>
               setState(() => _filter = value ?? _DownloadFilter.all),
         );
+        final settings = IconButton(
+          tooltip: '书籍下载与搜索并发',
+          icon: const Icon(Icons.tune),
+          onPressed: () => showBookParallelism(
+            context,
+            widget.services.settings,
+            kind: _kind,
+          ),
+        );
         if (constraints.maxWidth >= 620) {
           return Wrap(
             spacing: 8,
             runSpacing: 4,
             crossAxisAlignment: WrapCrossAlignment.center,
-            children: [kinds, states],
+            children: [kinds, states, settings],
           );
         }
         // On phones keep both filters on a single row so they never wrap into
@@ -563,6 +643,7 @@ final class _BookDownloadManagementPageState
             Expanded(child: kinds),
             const SizedBox(width: 8),
             Expanded(child: states),
+            settings,
           ],
         );
       },
@@ -576,8 +657,11 @@ final class _BookDownloadManagementPageState
     final count = item.saved.length;
     final plan = item.plan;
     final canResume =
-        task == null && plan != null && item.entry.chapters.isNotEmpty;
-    final planned = plan == null
+        task == null &&
+        plan != null &&
+        (item.entry.chapters.isNotEmpty ||
+            book.kind == BookKind.text && book.sourceId != 'local');
+    final planned = task != null || plan == null
         ? const <String>{}
         : plan.chapterIds?.toSet() ??
               item.entry.chapters
@@ -622,14 +706,30 @@ final class _BookDownloadManagementPageState
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(status, maxLines: 2, overflow: TextOverflow.ellipsis),
+          if (canResume && !_selecting)
+            Text(
+              '${plan.rangeDescription} · ${plan.sourceDescription} · 每章最多重试 ${plan.retryCount} 次',
+            ),
+          if (canResume && !_selecting)
+            TextButton.icon(
+              onPressed: busy
+                  ? null
+                  : () => _manager.start(book, item.entry.chapters, plan),
+              icon: const Icon(Icons.play_arrow, size: 18),
+              label: const Text('继续计划内未完成章节'),
+            ),
           if (task?.aggregationProgress case final progress?) Text(progress),
           if (task?.aggregationNotice case final notice?) Text(notice),
           if (missing > 0) Text('目录缺少 $missing 个目标章节，计划已保留'),
           if (item.blocked.isNotEmpty)
             Text('过滤跳过 ${item.blocked.length} 章，可在管理菜单复核'),
           if ((task?.failedChapters.length ?? item.failed.length) > 0)
-            Text(
-              '下载失败 ${task?.failedChapters.length ?? item.failed.length} 章，可在管理菜单重试',
+            Text('下载失败 ${task?.failedChapters.length ?? item.failed.length} 章'),
+          if (task == null && item.failed.isNotEmpty && !_selecting && !busy)
+            TextButton.icon(
+              icon: const Icon(Icons.refresh, size: 18),
+              label: const Text('查看并重试失败章节'),
+              onPressed: () => _failureReport(item),
             ),
           if (task != null && task.total > 0)
             LinearProgressIndicator(value: task.finished / task.total),
@@ -658,18 +758,32 @@ final class _BookDownloadManagementPageState
                       _manager.start(
                         book,
                         item.entry.chapters,
-                        action == 'resume_fallback'
-                            ? plan.withFallback()
-                            : plan,
+                        plan.withFallback(action == 'resume_fallback'),
                       );
                     }
                   case 'remove':
                     unawaited(_removePlan(book));
+                  case 'translate_whole':
+                    if (_canTranslateWhole(item)) {
+                      unawaited(
+                        showLibraryWholeTranslation(
+                          context,
+                          books: widget.services.books,
+                          book: book,
+                          platform: widget.services.platform,
+                        ),
+                      );
+                    }
                   case 'delete':
                     unawaited(_deleteOffline(book));
                 }
               },
               itemBuilder: (_) => [
+                if (_canTranslateWhole(item))
+                  const PopupMenuItem(
+                    value: 'translate_whole',
+                    child: Text(translateDownloadedBookLabel),
+                  ),
                 if (item.failed.isNotEmpty)
                   const PopupMenuItem(
                     value: 'failures',
@@ -683,14 +797,13 @@ final class _BookDownloadManagementPageState
                 if (task != null)
                   const PopupMenuItem(value: 'pause', child: Text('暂停')),
                 if (canResume)
-                  const PopupMenuItem(value: 'resume', child: Text('继续下载')),
+                  const PopupMenuItem(value: 'resume', child: Text('仅用原源继续计划')),
                 if (canResume &&
-                    !plan.fallback &&
                     book.kind == BookKind.text &&
                     book.sourceId != 'local')
                   const PopupMenuItem(
                     value: 'resume_fallback',
-                    child: Text('换源续传'),
+                    child: Text('继续计划，失败后自动换源'),
                   ),
                 if (item.plan != null)
                   const PopupMenuItem(value: 'remove', child: Text('移除下载计划')),

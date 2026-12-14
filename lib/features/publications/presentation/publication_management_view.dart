@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../../books/data/local_book.dart' show maxLocalBookBytes;
 import '../application/publication_collections.dart';
 import '../data/publication_share.dart';
 import '../data/publication_share_provider.dart';
+import '../data/publication_zlibrary_catalogue.dart';
 import '../domain/acquisition_task.dart';
 import '../domain/publication.dart';
 import '../domain/publication_library.dart';
@@ -244,6 +246,22 @@ class _PublicationShelfViewState extends State<PublicationShelfView>
           ),
           if (entry.resident)
             const PopupMenuItem(value: 'export', child: Text('导出图书文件')),
+          if (entry.resident &&
+              entry.format.supportsEditions &&
+              entry.bytes <= maxLocalBookBytes)
+            const PopupMenuItem(value: 'readEdition', child: Text('阅读分支')),
+          if (entry.resident)
+            const PopupMenuItem(value: 'backupWork', child: Text('备份作品包')),
+          if (entry.hasWorkArchive) ...[
+            const PopupMenuItem(
+              value: 'exportWorkArchive',
+              child: Text('另存 ZIP 原包'),
+            ),
+            const PopupMenuItem(
+              value: 'removeWorkArchive',
+              child: Text('移除 ZIP 原包'),
+            ),
+          ],
           if (entry.resident)
             const PopupMenuItem(value: 'save', child: Text('保存到指定目录')),
           if (entry.resident)
@@ -440,7 +458,10 @@ class _PublicationTasksViewState extends State<PublicationTasksView>
       AcquisitionState.paused ||
       AcquisitionState.waiting => (
         'retry',
-        requiresPublicationFileChoice(task.candidate)
+        task.problem == PublicationProblem.login &&
+                isZlibrarySource(task.candidate.source)
+            ? '登录并重试'
+            : requiresPublicationFileChoice(task.candidate)
             ? '选择网盘文件'
             : (task.state == AcquisitionState.failed ? '重试' : '继续下载'),
       ),
@@ -458,6 +479,13 @@ class _PublicationTasksViewState extends State<PublicationTasksView>
           TextButton(
             onPressed: () => widget.action(task, 'website'),
             child: const Text('网站操作'),
+          ),
+        if (!active &&
+            task.problem == PublicationProblem.challenge &&
+            isZlibrarySource(task.candidate.source))
+          TextButton(
+            onPressed: () => widget.action(task, 'siteVerification'),
+            child: const Text('打开网页验证'),
           ),
         if (widget.browserDownloadAvailable?.call(task) == true) ...[
           TextButton(
@@ -505,6 +533,14 @@ class _PublicationTasksViewState extends State<PublicationTasksView>
             child: const Text('导入并保留 ZIP'),
           ),
         if (task.retainedArchive) ...[
+          OutlinedButton(
+            onPressed: () => widget.action(task, 'backupArchiveWork'),
+            child: const Text('备份 ZIP 作品包'),
+          ),
+          OutlinedButton(
+            onPressed: () => widget.action(task, 'exportArchive'),
+            child: const Text('另存下载原 ZIP'),
+          ),
           OutlinedButton(
             onPressed: () => widget.action(task, 'readArchive'),
             child: const Text('从原 ZIP 再导入'),

@@ -1,5 +1,21 @@
 part of 'books_repository.dart';
 
+extension BookCatalogVisibility on BooksRepository {
+  /// Evaluates one catalog snapshot without opening chapter bodies.
+  List<BookChapter> visibleCatalogChapters(
+    Book book,
+    Iterable<BookChapter> catalog,
+  ) {
+    if (!bookAllowed(book)) throw const ContentBlocked();
+    return [
+      for (final chapter in catalog)
+        if (policy.textAllowed(chapter.title) &&
+            _chapterTargetAllowed(book, chapter))
+          chapter,
+    ];
+  }
+}
+
 extension _BookRepositoryRequestPolicy on BooksRepository {
   String? _catalogReparseRevision(Book book, BookShelfEntry? saved) {
     const current = 'yingsx-page-index-v1';
@@ -117,14 +133,14 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
     Book book,
     CancellationToken token,
   ) => _withBookRequestGuard(source, book, token, (active, guard) async {
-    final chapters =
-        (await client.chapters(source, book, active, requestGuard: guard))
-            .where(
-              (chapter) =>
-                  policy.textAllowed(chapter.title) &&
-                  _chapterTargetAllowed(book, chapter),
-            )
-            .toList();
+    final raw = await client.chapters(
+      source,
+      book,
+      active,
+      requestGuard: guard,
+    );
+    final chapters = visibleCatalogChapters(book, raw);
+    if (chapters.length != raw.length) _directText.remove(book.id);
     active.check();
     if (!sourceAllowed(source) ||
         !bookAllowed(book) ||
@@ -167,7 +183,11 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
     bool invalidationIsBlocked = false,
   }) async {
     if (source.format != BookFormat.html && source.kind != BookKind.comic) {
-      return action(cancellation, null);
+      return _withModuleRequest(
+        source.kind,
+        cancellation,
+        (active) => action(active, null),
+      );
     }
     final lease = _DiscoveryLease(
       this,
@@ -208,6 +228,29 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
       rethrow;
     } finally {
       lease.dispose();
+    }
+  }
+
+  Future<T> _withModuleRequest<T>(
+    BookKind kind,
+    CancellationToken cancellation,
+    Future<T> Function(CancellationToken) action,
+  ) async {
+    cancellation.check();
+    if (closing) throw const RequestCancelled();
+    if (!_activeKinds.contains(kind)) {
+      throw const ContentBlocked('该阅读模块已停用');
+    }
+    final active = CancellationToken();
+    final unlink = cancellation.listen(active.cancel);
+    _moduleTokens[active] = kind;
+    try {
+      final result = await action(active);
+      active.check();
+      return result;
+    } finally {
+      unlink();
+      _moduleTokens.remove(active);
     }
   }
 }

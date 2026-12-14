@@ -9,16 +9,200 @@ import 'publication_http.dart';
 
 typedef _QuarkPage = ({List<Map> rows, bool more});
 
+final class QuarkAccountSession {
+  QuarkAccountSession._(this._values);
+
+  final Map<String, String> _values;
+  static const _names = {'__pus', '__puus', '__uid'};
+  static final _cookieValue = RegExp(r'^[\x21-\x2b\x2d-\x3a\x3c-\x7e]+$');
+
+  factory QuarkAccountSession.parse(String cookie) {
+    const invalid = FormatException('请输入本人夸克网页会话的 Cookie，需包含 __pus 和 __puus');
+    if (cookie.length > 8192 || cookie.contains(RegExp(r'[\r\n]'))) {
+      throw invalid;
+    }
+    final values = <String, String>{};
+    for (final part in cookie.split(';')) {
+      final separator = part.indexOf('=');
+      if (separator < 1) continue;
+      final name = part.substring(0, separator).trim();
+      if (!_names.contains(name)) continue;
+      final value = part.substring(separator + 1).trim();
+      if (values.containsKey(name) ||
+          value.length > 4096 ||
+          !_cookieValue.hasMatch(value)) {
+        throw invalid;
+      }
+      values[name] = value;
+    }
+    if (!values.containsKey('__pus') || !values.containsKey('__puus')) {
+      throw invalid;
+    }
+    return QuarkAccountSession._(Map.unmodifiable(values));
+  }
+
+  GuestShareSession _forOrigin(Uri address) {
+    final session = GuestShareSession((uri) => uri.origin == address.origin);
+    session.receive(address, [
+      for (final entry in _values.entries)
+        Cookie(entry.key, entry.value)
+          ..path = '/'
+          ..secure = true,
+    ]);
+    return session.freeze();
+  }
+}
+
 final class QuarkPublicShare {
   QuarkPublicShare(this.http);
   final PublicationHttp http;
   static final _origin = Uri.https('pan.quark.cn', '/');
   static final _api = Uri.https('drive-pc.quark.cn', '/1/clouddrive/');
+  // Keep the file negotiation and CDN requests on the same client profile.
+  static const _downloadVersion = '6.9.7.761';
+  static const _downloadAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 '
+      'QuarkPC/$_downloadVersion QuarkCloudDrivePC/$_downloadVersion '
+      'quark-cloud-drive/2.5.40';
+  static const _downloadChunkBytes = 4 << 20;
   static final _fid = RegExp(r'^[A-Za-z0-9_-]{1,80}$');
   static final _cdn = RegExp(r'^dl-guest-[a-z0-9-]+\.drive\.quark\.cn$');
+  static final _accountCdn = RegExp(
+    r'^dl-[a-z0-9-]+\.(?:pds|drive)\.quark\.cn$',
+  );
   static const _pageSize = 100;
   static const _maxPagesPerFolder = 8;
   static const _directoryBudget = 20;
+  static Uri get accountOrigin => _origin;
+
+  Future<CloudSharedFile> findAccountFile(
+    String path,
+    QuarkAccountSession account,
+    CancellationToken token,
+  ) async {
+    final parts = path.split('/');
+    if (!path.startsWith('/') ||
+        path.length > 1024 ||
+        parts.length > 21 ||
+        parts
+            .skip(1)
+            .any((part) => part.isEmpty || part == '.' || part == '..') ||
+        RegExp(r'[\x00-\x1f\x7f]').hasMatch(path)) {
+      throw const FormatException('请输入夸克网盘中的完整文件路径，如 /资料/文件.zip');
+    }
+    var parent = '0';
+    for (var index = 1; index < parts.length; index++) {
+      final directory = index < parts.length - 1;
+      final row = await _findAccountEntry(
+        parent,
+        parts[index],
+        directory,
+        account,
+        token,
+      );
+      final id = row['fid'];
+      if (id is! String || !_fid.hasMatch(id)) {
+        throw const PublicationFailure(PublicationProblem.invalid);
+      }
+      if (directory) {
+        parent = id;
+      } else if (_file(row, parent, id) case final file?) {
+        return file;
+      } else {
+        throw const PublicationFailure(PublicationProblem.invalid);
+      }
+    }
+    throw const PublicationFailure(PublicationProblem.missing);
+  }
+
+  Future<Map> _findAccountEntry(
+    String parent,
+    String name,
+    bool directory,
+    QuarkAccountSession account,
+    CancellationToken token,
+  ) async {
+    for (var page = 1; page <= _maxPagesPerFolder; page++) {
+      final (result, _) = await _request(
+        'file/sort',
+        token,
+        account: account,
+        query: {
+          'pdir_fid': parent,
+          '_page': '$page',
+          '_size': '$_pageSize',
+          '_fetch_total': '1',
+          '_sort': 'file_name:asc',
+        },
+      );
+      final data = result['data'];
+      final rows = data is Map ? data['list'] : null;
+      if (rows is! List || rows.length > _pageSize) {
+        throw const PublicationFailure(PublicationProblem.invalid);
+      }
+      for (final row in rows.whereType<Map>()) {
+        if (row['file_name'] == name && row['dir'] == directory) return row;
+      }
+      final metadata = result['metadata'];
+      final total = metadata is Map ? metadata['_total'] : null;
+      if (total is int ? page * _pageSize >= total : rows.length < _pageSize) {
+        throw const PublicationFailure(PublicationProblem.missing);
+      }
+    }
+    throw const FormatException('该网盘目录文件较多，请将目标文件移到较小的目录后重试');
+  }
+
+  Future<PublicationDownload> resolveAccountFile(
+    CloudSharedFile file,
+    QuarkAccountSession account,
+    CancellationToken token,
+  ) async {
+    final fid = file.id?.split(':').last;
+    if (fid == null || !_fid.hasMatch(fid)) {
+      throw const PublicationFailure(PublicationProblem.invalid);
+    }
+    final (result, _) = await _request(
+      'file/download',
+      token,
+      account: account,
+      query: {'sys': 'win32', 've': _downloadVersion},
+      body: {
+        'fids': [fid],
+      },
+    );
+    final rows = result['data'];
+    final row = rows is List ? rows.singleOrNull : null;
+    if (row is! Map ||
+        row['fid'] != fid ||
+        row['size'] != file.bytes ||
+        publicationLabel(row['file_name']) != file.name) {
+      throw const PublicationFailure(PublicationProblem.invalid);
+    }
+    final raw = row['download_url'];
+    final url = raw is String && raw.length <= 8192 ? Uri.tryParse(raw) : null;
+    if (url == null ||
+        url.scheme != 'https' ||
+        url.port != 443 ||
+        url.hasFragment ||
+        url.userInfo.isNotEmpty ||
+        !_accountCdn.hasMatch(url.host)) {
+      throw const PublicationFailure(PublicationProblem.unsupported);
+    }
+    return PublicationDownload(
+      url,
+      referer: _origin,
+      guest: account._forOrigin(url),
+      userAgent: _downloadAgent,
+      rangeChunkBytes: _downloadChunkBytes,
+      responseProblem: _downloadProblem,
+      scope: (target) {
+        if (target.origin != url.origin || target.userInfo.isNotEmpty) {
+          throw const PublicationFailure(PublicationProblem.unsupported);
+        }
+      },
+    );
+  }
 
   Future<List<PublicationSharedFile>> inspect(
     Uri link,
@@ -134,11 +318,12 @@ final class QuarkPublicShare {
       throw const PublicationFailure(PublicationProblem.unsupported);
     }
     final id = _shareId(link);
-    final ticket = await _ticket(id, code, token);
+    final guest = GuestShareSession((uri) => uri.origin == _api.origin);
+    final ticket = await _ticket(id, code, token, guest: guest);
     final parent = parts[0];
     final fid = parts[1];
     for (var index = 1; index <= _maxPagesPerFolder; index++) {
-      final page = await _page(id, ticket, parent, index, token);
+      final page = await _page(id, ticket, parent, index, token, guest: guest);
       final row = page.rows.where((row) => row['fid'] == fid).firstOrNull;
       if (row != null) {
         final file = _file(row, parent, fid);
@@ -149,7 +334,7 @@ final class QuarkPublicShare {
             !_isTicket(fileTicket)) {
           throw const PublicationFailure(PublicationProblem.invalid);
         }
-        return _download(id, ticket, fid, fileTicket as String, token);
+        return _download(id, ticket, fid, fileTicket as String, token, guest);
       }
       if (!page.more) break;
     }
@@ -182,11 +367,13 @@ final class QuarkPublicShare {
   Future<String> _ticket(
     String id,
     String? code,
-    CancellationToken token,
-  ) async {
+    CancellationToken token, {
+    GuestShareSession? guest,
+  }) async {
     final (result, _) = await _request(
       'share/sharepage/token',
       token,
+      guest: guest,
       body: {
         'pwd_id': id,
         'passcode': code ?? '',
@@ -210,11 +397,13 @@ final class QuarkPublicShare {
     String ticket,
     String parent,
     int index,
-    CancellationToken token,
-  ) async {
+    CancellationToken token, {
+    GuestShareSession? guest,
+  }) async {
     final (result, _) = await _request(
       'share/sharepage/detail',
       token,
+      guest: guest,
       query: {
         'pwd_id': id,
         'stoken': ticket,
@@ -245,11 +434,13 @@ final class QuarkPublicShare {
     String fid,
     String fileTicket,
     CancellationToken token,
+    GuestShareSession guest,
   ) async {
     final (result, cookies) = await _request(
       'file/download',
       token,
-      query: {'sys': 'win32', 've': '3.23.2'},
+      guest: guest,
+      query: {'sys': 'win32', 've': _downloadVersion},
       body: {
         'pwd_id': id,
         'stoken': ticket,
@@ -271,14 +462,51 @@ final class QuarkPublicShare {
         !_cdn.hasMatch(url.host)) {
       throw const PublicationFailure(PublicationProblem.unsupported);
     }
-    return bindPublicationGuest(url, _origin, 'quark.cn', cookies);
+    final issued = _guestCookies(cookies);
+    final stored = guest
+        .forAddress(_api.resolve('file/download'))
+        ?.split('; ')
+        .first;
+    return bindPublicationGuest(
+      url,
+      _origin,
+      'quark.cn',
+      [
+        if (issued.isNotEmpty)
+          ...issued
+        else if (stored != null)
+          Cookie('__pugs', stored.substring('__pugs='.length))
+            ..domain = 'quark.cn'
+            ..path = '/'
+            ..secure = true,
+      ],
+      userAgent: _downloadAgent,
+      rangeChunkBytes: _downloadChunkBytes,
+      responseProblem: _downloadProblem,
+    );
   }
+
+  static PublicationProblem? _downloadProblem(int status) => switch (status) {
+    HttpStatus.forbidden => PublicationProblem.downloadLinkRejected,
+    HttpStatus.preconditionFailed => PublicationProblem.login,
+    _ => null,
+  };
+
+  static List<Cookie> _guestCookies(List<Cookie> cookies) => [
+    for (final cookie in cookies)
+      if (cookie.name == '__pugs' &&
+          const {'quark.cn', '.quark.cn'}.contains(cookie.domain) &&
+          RegExp(r'^[^\x00-\x20\x7f;,]*$').hasMatch(cookie.value))
+        cookie,
+  ];
 
   Future<(Map, List<Cookie>)> _request(
     String path,
     CancellationToken token, {
     Map<String, String> query = const {},
     Map<String, Object?>? body,
+    QuarkAccountSession? account,
+    GuestShareSession? guest,
   }) async {
     final endpoint = _api
         .resolve(path)
@@ -288,6 +516,13 @@ final class QuarkPublicShare {
       token,
       json: body,
       referer: _origin,
+      guest: account?._forOrigin(endpoint) ?? guest?.freeze(),
+      userAgent: path == 'file/download' ? _downloadAgent : null,
+      scope: (target) {
+        if (target != endpoint) {
+          throw const PublicationFailure(PublicationProblem.unsupported);
+        }
+      },
       redirect: false,
       interactive: true,
     );
@@ -308,14 +543,21 @@ final class QuarkPublicShare {
           ? const {HttpStatus.badRequest}
           : const {HttpStatus.ok},
     );
-    final Object? result = jsonDecode(text);
+    final Object? result;
+    try {
+      result = jsonDecode(text);
+    } on FormatException {
+      throw const PublicationFailure(PublicationProblem.invalid);
+    }
     if (result is! Map) {
       throw const PublicationFailure(PublicationProblem.invalid);
     }
     if (guestFailure || result['code'] != 0 || result['status'] != 200) {
       throw _failure(result);
     }
-    return (result, response.response.cookies);
+    final cookies = response.response.cookies;
+    guest?.receive(endpoint, _guestCookies(cookies));
+    return (result, cookies);
   }
 
   PublicationFailure _failure(Map result) {

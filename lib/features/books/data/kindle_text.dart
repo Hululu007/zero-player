@@ -1,11 +1,56 @@
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:kindle_unpack/kindle_unpack.dart' as kindle;
 
-const _maxText = 16 << 20;
+const maxKindleTextBytes = 16 << 20;
 const _maxCompressedRecord = 64 << 10;
 const invalidKindle = FormatException('Kindle 电子书的记录损坏或超过大小限制');
+const _windows1252High =
+    '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008DŽ\u008F\u0090‘’“”•–—˜™š›œ\u009DžŸ';
+
+kindle.PdbFile kindleSectionRecords(
+  kindle.PdbFile file,
+  kindle.KindleSection section, {
+  kindle.KindleSection? next,
+}) {
+  final start = section.recordOffset;
+  final end = next == null
+      ? start + section.recordCount
+      : next.recordOffset - 1;
+  if (end <= start || end > file.records.length) throw invalidKindle;
+  if (start == 0 && end == file.records.length) return file;
+  return kindle.PdbFile(
+    header: file.header,
+    records: file.records.sublist(start, end),
+  );
+}
+
+String decodeKindleWindows1252(Uint8List bytes) => String.fromCharCodes(
+  bytes.map(
+    (byte) => byte >= 0x80 && byte < 0xa0
+        ? _windows1252High.codeUnitAt(byte - 0x80)
+        : byte,
+  ),
+);
+
+List<int> encodeKindleWindows1252Markup(String text) {
+  final output = BytesBuilder();
+  for (final rune in text.runes) {
+    if (rune < 0x80 || rune >= 0xa0 && rune <= 0xff) {
+      output.addByte(rune);
+      continue;
+    }
+    final mapped = _windows1252High.indexOf(String.fromCharCode(rune));
+    if (mapped >= 0) {
+      output.addByte(0x80 + mapped);
+    } else {
+      output.add(ascii.encode('&#$rune;'));
+    }
+  }
+  return output.takeBytes();
+}
 
 Uint8List decodeKindleText(kindle.PdbFile file, kindle.KindleSection section) {
   final header = section.palmDoc;
@@ -17,14 +62,14 @@ Uint8List decodeKindleText(kindle.PdbFile file, kindle.KindleSection section) {
       recordSize < 1 ||
       recordSize > 32768 ||
       header.textLength < 1 ||
-      header.textLength > _maxText) {
+      header.textLength > maxKindleTextBytes) {
     throw invalidKindle;
   }
   final huffman = header.compression == kindle.CompressionType.huffCdic
-      ? _KindleHuffman.read(file.records, section.mobi, recordSize)
+      ? _KindleHuffman.read(file, section, recordSize)
       : null;
   final output = BytesBuilder(copy: false);
-  final limit = math.min(_maxText, header.textLength + recordSize);
+  final limit = math.min(maxKindleTextBytes, header.textLength + recordSize);
   for (final record in file.records.skip(1).take(count)) {
     if (record.length > _maxCompressedRecord) throw invalidKindle;
     final payload = kindle.stripTrailingDataEntries(
@@ -45,35 +90,46 @@ Uint8List decodeKindleText(kindle.PdbFile file, kindle.KindleSection section) {
   return output.takeBytes();
 }
 
+({int start, int end}) kindleHuffmanRecordRange(
+  kindle.PdbFile file,
+  kindle.KindleSection section,
+) {
+  final start = section.mobi.huffmanRecordOffset;
+  final count = section.mobi.huffmanRecordCount;
+  final end = start + count;
+  if (start <= section.palmDoc.textRecordCount ||
+      count < 2 ||
+      count > 128 ||
+      end > file.records.length) {
+    throw invalidKindle;
+  }
+  return (start: start, end: end);
+}
+
 /// Decode with limits on each expansion and on retained dictionary phrases.
 final class _KindleHuffman {
   _KindleHuffman(this.codes, this.dictionary, this.recordSize);
 
   factory _KindleHuffman.read(
-    List<kindle.PdbRecord> records,
-    kindle.MobiHeader header,
+    kindle.PdbFile file,
+    kindle.KindleSection section,
     int recordSize,
   ) {
-    final offset = header.huffmanRecordOffset;
-    final count = header.huffmanRecordCount;
-    if (offset < 1 ||
-        count < 2 ||
-        count > 128 ||
-        offset + count > records.length) {
-      throw invalidKindle;
-    }
+    final (:start, :end) = kindleHuffmanRecordRange(file, section);
     final dictionaryRecords = [
-      for (var i = offset + 1; i < offset + count; i++) records[i].data,
+      for (var i = start + 1; i < end; i++) file.records[i].data,
     ];
     for (final data in dictionaryRecords) {
       if (data.length < 16 || data.length > 256 << 10) throw invalidKindle;
       final header = ByteData.sublistView(data);
-      if (header.getUint32(8) > 65536 || header.getUint32(12) > 16) {
+      if (header.getUint32(0) != 0x43444943 ||
+          header.getUint32(8) > 65536 ||
+          header.getUint32(12) > 16) {
         throw invalidKindle;
       }
     }
     return _KindleHuffman(
-      kindle.HuffTable.parse(records[offset].data),
+      kindle.HuffTable.parse(file.records[start].data),
       kindle.CdicTable.parse(dictionaryRecords),
       recordSize,
     );
@@ -121,7 +177,7 @@ final class _KindleHuffman {
       final bytes = expand(phrase.bytes);
       _expanding.remove(index);
       _expandedBytes += bytes.length;
-      if (_expandedBytes > _maxText) throw invalidKindle;
+      if (_expandedBytes > maxKindleTextBytes) throw invalidKindle;
       phrase.bytes = bytes;
       phrase.precoded = true;
     }

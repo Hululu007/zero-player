@@ -11,13 +11,17 @@ import '../../../core/network/source_certificate.dart';
 import 'book_certificate_dialog.dart';
 import '../../../core/platform/protected_book_export.dart';
 import '../../supervision/domain/supervision_rules.dart';
+import '../application/book_chapter_variants.dart';
+import '../application/book_work_reading.dart';
 import '../data/book_offline_export.dart';
+import 'book_export_format_dialog.dart';
 import '../data/book_catalog_rebuild.dart';
 import 'book_rebuild_dialog.dart';
 import '../data/books_repository.dart';
 import '../data/book_download_coordinator.dart';
 import '../data/book_shelf_lists.dart';
 import '../domain/book.dart';
+import 'book_chapter_version_dialog.dart';
 import 'book_reader_page.dart';
 import 'book_page_route.dart';
 import 'books_page.dart';
@@ -27,15 +31,24 @@ import 'book_edition_panel.dart';
 import 'book_links.dart';
 import 'audiobook_player_page.dart';
 import 'book_download_dialog.dart';
+import 'book_chapter_writing_page.dart';
+import 'book_library_whole_translation.dart';
 import 'book_source_favorite.dart';
 import 'book_text_policy_dialog.dart';
 import 'book_blocked_chapters_dialog.dart';
 import 'book_vault_dialogs.dart';
 import 'book_vault_gate.dart';
 import '../data/book_store.dart';
+import '../data/book_vault.dart';
 import '../data/book_site_check.dart';
+import '../data/local_book_library.dart';
+import '../data/local_book_picker.dart';
+import '../domain/book_original.dart';
 
 part 'book_detail_catalog.dart';
+part 'book_detail_download.dart';
+part 'book_detail_original.dart';
+part 'book_detail_work_reading.dart';
 
 final class BookDetailPage extends StatelessWidget {
   const BookDetailPage({
@@ -92,7 +105,18 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
   List<BookChapter> get _readerCatalog =>
       !_showOriginalCatalog && _rebuilt.isNotEmpty ? _rebuilt : _chapters;
   Set<String> _saved = {};
-  String? _last, _error;
+  String? _savedLast, _error;
+  BookLocation? _counterpart;
+  BookLocation? get _mapped {
+    final other = _counterpart;
+    return other != null &&
+            isRebuiltBookChapter(other.chapter) ==
+                identical(_readerCatalog, _rebuilt)
+        ? other
+        : null;
+  }
+
+  String? get _last => _mapped?.chapter.id ?? _savedLast;
   SourceCertificateFailure? _certificateError, _temporaryCertificate;
   String _chapterQuery = '';
   bool _favorite = false, _busy = false, _offline = false;
@@ -117,6 +141,7 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
   final _filter = TextEditingController();
   BookDownloadTask? _downloadTask;
   int _downloadGeneration = 0;
+  final _lastCatalogPaint = Stopwatch();
   CancellationToken? _token;
   late String _policySnapshot;
   BooksRepository get _books => widget.services.books;
@@ -132,6 +157,7 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
     _policySnapshot = bookSitePolicySnapshot(_books.policy);
     _books.policy.addListener(_contentPolicyChanged);
     _books.sourceConfigurationChanges.addListener(_policyChanged);
+    _books.moduleChanges.addListener(_contentPolicyChanged);
     _books.bookPolicyChanges.addListener(_bookPolicyChanged);
     _downloadTask = widget.services.bookDownloads.active(_book);
     _downloadTask?.addListener(_downloadChanged);
@@ -145,6 +171,7 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
     _downloadTask?.removeListener(_downloadChanged);
     _books.policy.removeListener(_contentPolicyChanged);
     _books.sourceConfigurationChanges.removeListener(_policyChanged);
+    _books.moduleChanges.removeListener(_contentPolicyChanged);
     _books.bookPolicyChanges.removeListener(_bookPolicyChanged);
     _catalogScroll.dispose();
     _filter.dispose();
@@ -163,8 +190,8 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
   void _policyChanged() {
     _token?.cancel();
     if (!mounted) return;
-    if (!_local) {
-      if (!_books.bookAllowed(_book)) _downloadTask?.pause();
+    if (!_books.bookAllowed(_book)) _downloadTask?.pause();
+    if (!_local && !_offline) {
       _policyReloadPending = true;
       setState(() => _checkingDetails = true);
       _queuePolicyReload();
@@ -208,6 +235,16 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
     final task = _downloadTask;
     if (task == null || !mounted) return;
     if (task.status == BookDownloadStatus.running) {
+      // The progress strip listens directly. Avoid filtering a long catalogue
+      // on every progress tick when only the offline badges need a refresh.
+      if (_chapters.length == task.chapters.length &&
+          _lastCatalogPaint.isRunning &&
+          _lastCatalogPaint.elapsedMilliseconds < 1000) {
+        return;
+      }
+      _lastCatalogPaint
+        ..reset()
+        ..start();
       setState(() {
         _saved.addAll(task.savedChapterIds);
         if (_chapters.length != task.chapters.length) {
@@ -218,70 +255,6 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
     }
     _attachDownloadTask(null);
     unawaited(_finishDownload(task));
-  }
-
-  Future<void> _finishDownload(BookDownloadTask task) async {
-    final generation = _downloadGeneration;
-    try {
-      final saved = task.book.kind == BookKind.audio
-          ? await _books.savedAudio(task.book)
-          : task.book.kind == BookKind.comic
-          ? await _books.store.savedImages(task.book)
-          : await _books.store.savedText(task.book);
-      final plan = BookDownloadPlan.fromJson(
-        await _books.store.readBookValue(
-          task.book,
-          'books_download:${task.book.id}',
-        ),
-      );
-      if (!mounted ||
-          _book.id != task.book.id ||
-          generation != _downloadGeneration) {
-        return;
-      }
-      setState(() {
-        _saved = saved;
-        _chapters = List.of(task.chapters);
-        _plan = plan;
-      });
-    } on Exception {
-      if (mounted &&
-          _book.id == task.book.id &&
-          generation == _downloadGeneration) {
-        _toast('下载状态读取失败，请刷新目录');
-      }
-      return;
-    }
-    switch (task.status) {
-      case BookDownloadStatus.completed:
-      case BookDownloadStatus.partial:
-        _toast(
-          '已保存 ${task.total - task.failures} 章，过滤跳过 ${task.blockedChapters.length} 章，其他失败 ${task.failures - task.blockedChapters.length} 章${task.failures > 0 ? '；可继续下载重试' : ''}'
-          '${task.missingChapterIds.isEmpty ? '' : '。目录缺少 ${task.missingChapterIds.length} 个目标章节，计划已保留'}'
-          '${task.aggregationNotice == null ? '' : '。${task.aggregationNotice}'}',
-        );
-        if (task.blockedChapters.isNotEmpty && mounted) {
-          await showBlockedChaptersDialog(
-            context,
-            chapters: [
-              for (final (index, chapter) in task.chapters.indexed)
-                if (task.blockedChapters[chapter.id] case final block?)
-                  (
-                    position: index + 1,
-                    reason: block.supervised ? '监管关键词命中' : '成人正文规则命中',
-                    review: () => reviewBlockedChapter(context, _books, block),
-                  ),
-            ],
-            replacements: () => showBookTextReplacements(context, _books),
-          );
-        }
-      case BookDownloadStatus.paused:
-        _toast(task.error ?? '下载已暂停');
-      case BookDownloadStatus.failed:
-        _toast(task.error ?? '下载未完成');
-      case BookDownloadStatus.running:
-        break;
-    }
   }
 
   void _toast(String text) {
@@ -345,7 +318,11 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
       _books.store.readBookValue(book, 'books_download:${book.id}'),
     ).wait;
     if (!allowed || !mounted || token.isCancelled) return;
-    final rebuilt = await BookCatalogRebuild(_books).catalog(book);
+    final rebuild = BookCatalogRebuild(_books);
+    final rebuilt = await rebuild.catalog(book);
+    final counterpart = existing == null
+        ? null
+        : await rebuild.counterpart(existing, rebuilt, token);
     if (!mounted || token.isCancelled) return;
     Object? catalogError;
     final (channel, chapters) = await (
@@ -368,7 +345,8 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
       _channel = channel;
       _rebuilt = rebuilt;
       _chapters = chapters.isEmpty ? existing?.chapters ?? [] : chapters;
-      _last = existing?.last;
+      _savedLast = existing?.last;
+      _counterpart = counterpart;
       _favorite = existing?.favorite ?? false;
       _following = existing?.following ?? false;
       _position = existing?.position ?? 0;
@@ -433,7 +411,8 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
         _chapters = [];
         _rebuilt = [];
         _saved = {};
-        _last = null;
+        _savedLast = null;
+        _counterpart = null;
         _plan = null;
       });
       return false;
@@ -480,7 +459,7 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
     }
   }
 
-  Future<void> _open(BookChapter chapter) async {
+  Future<void> _open(BookChapter chapter, {bool aiWorkbench = false}) async {
     if (_openingReader) return;
     _openingReader = true;
     final book = _book;
@@ -526,10 +505,18 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
               book: book,
               chapters: chapters,
               initial: chapter,
+              initialLocation: _mapped?.chapter.id == chapter.id
+                  ? _mapped
+                  : null,
+              offlineChapterIds: _offline && !_local
+                  ? Set.unmodifiable(_saved)
+                  : null,
               temporaryCertificate: _temporaryCertificate,
               platform: widget.services.platform,
+              openAiWorkbench: aiWorkbench,
             );
       final route = BookPageRoute<void>(
+        edgeBack: false,
         builder: (_) => BookVaultGate(
           store: _books.store,
           bookId: book.id,
@@ -546,8 +533,13 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
           updated == null) {
         return;
       }
+      final counterpart = await BookCatalogRebuild(
+        _books,
+      ).counterpart(updated, _rebuilt, CancellationToken());
+      if (!mounted || _book.id != book.id || !_pageBookAllowed) return;
       setState(() {
-        _last = updated.last;
+        _savedLast = updated.last;
+        _counterpart = counterpart;
         _position = updated.position;
         _favorite = updated.favorite;
         _following = updated.following;
@@ -589,11 +581,16 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
 
   Future<void> _exportOffline() => _run((token) async {
     final book = _book;
+    final chapters = _readerCatalog;
+    final format = await chooseOfflineBookExportFormat(context, book.kind);
+    if (format == null || !mounted || !identical(_book, book)) return;
+    token.check();
     final count = await BookOfflineExport(_books).save(
       book,
-      _readerCatalog,
+      chapters,
       token,
       visible: () => mounted && identical(_book, book) && _pageBookAllowed,
+      textFormat: format,
     );
     if (mounted) _toast('已导出 $count 章');
   });
@@ -618,23 +615,32 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
     await _run((token) async {
       final entry = await _books.store.entry(book);
       if (entry == null) throw const FormatException('没有已下载的书架记录');
+      var skipped = 0;
       final catalog = await rebuild.rebuild(
         entry,
         selected,
         token,
+        onSkipped: (n) => skipped = n,
         available: () =>
             mounted &&
             _book.id == book.id &&
             _pageBookAllowed &&
             widget.services.bookDownloads.active(book) == null,
       );
-      if (mounted) {
+      final current = await _books.store.entry(book);
+      final counterpart = current == null
+          ? null
+          : await rebuild.counterpart(current, catalog, token);
+      if (mounted && !token.isCancelled) {
         setState(() {
+          _savedLast = current?.last;
+          _position = current?.position ?? 0;
+          _counterpart = counterpart;
           _rebuilt = catalog;
           _showOriginalCatalog = false;
           _catalogPage = 0;
         });
-        _toast('已重建 ${catalog.length} 章');
+        _toast('已重建 ${catalog.length} 章，跳过 $skipped 章');
       }
     });
   }
@@ -738,7 +744,13 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
     token.check();
     if (!mounted) return;
     _requirePageBook(_book);
-    final last = _chapters.where((chapter) => chapter.id == _last).firstOrNull;
+    final originalId =
+        _counterpart != null && !isRebuiltBookChapter(_counterpart!.chapter)
+        ? _counterpart!.chapter.id
+        : _savedLast;
+    final last = _chapters
+        .where((chapter) => chapter.id == originalId)
+        .firstOrNull;
     final next = last == null
         ? null
         : _books.matchingChapter(chosen.chapters, last);
@@ -814,7 +826,10 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
     _choosingDownload = true;
     try {
       final book = _book;
-      if (_catalogOmitted > 0 && !_local && !_sourceUnavailable) {
+      if ((_audio || _comic) &&
+          _catalogOmitted > 0 &&
+          !_local &&
+          !_sourceUnavailable) {
         await _run((token) async {
           final fresh = await _books.chapters(book, token, refresh: true);
           if (mounted &&
@@ -838,8 +853,10 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
       final selection = await showBookDownloadDialog(
         context,
         _chapters.length,
+        omitted: !_local && !_audio && !_comic ? _catalogOmitted : 0,
         allowAggregateLatest: !_audio && !_comic,
         allowFallback: !_comic,
+        hasDirectText: _chapters.length >= 2 && _books.hasDirectText(book),
         publicLists: publicLists,
         privateLists: privateLists,
         loadPrivateLists: () async {
@@ -897,54 +914,26 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
     }
   }
 
-  List<Widget> _downloadIndicators() {
-    final task = _downloadTask;
-    return [
-      if (_busy || task != null)
-        LinearProgressIndicator(
-          value: task != null && task.total > 0
-              ? task.finished / task.total
-              : null,
-        ),
-      if (task?.preparation case final preparation?) Text(preparation),
-      if (task?.aggregationProgress case final progress?) Text(progress),
-      if (task?.aggregationNotice case final notice?) Text(notice),
-    ];
-  }
-
-  Widget _downloadActions() => Wrap(
-    spacing: 6,
-    children: [
-      if (_plan case final BookDownloadPlan plan)
-        FilledButton.tonal(
-          onPressed: _busy || _downloadTask != null
-              ? null
-              : () => _download(plan),
-          child: const Text('继续下载'),
-        ),
-      if (_plan case final plan?
-          when !plan.fallback && !_local && !_audio && !_comic)
-        TextButton(
-          onPressed: _busy || _downloadTask != null
-              ? null
-              : () => _download(plan.withFallback()),
-          child: const Text('换源续传'),
-        ),
-      OutlinedButton(
-        onPressed: _busy || _downloadTask != null ? null : _chooseDownload,
-        child: const Text('离线下载'),
-      ),
-    ],
-  );
-
-  Future<void> _download(BookDownloadPlan plan, {bool keepPlan = true}) async {
+  Future<void> _download(
+    BookDownloadPlan plan, {
+    bool keepPlan = true,
+    BookChapter? selectedChapter,
+  }) async {
     if (_busy || _downloadTask != null || !_pageBookAllowed) return;
-    final task = widget.services.bookDownloads.start(
-      _book,
-      _chapters,
-      plan,
-      keepPlan: keepPlan,
-    );
+    final manager = widget.services.bookDownloads;
+    final BookDownloadTask task;
+    try {
+      task = manager.start(
+        _book,
+        _chapters,
+        plan,
+        keepPlan: keepPlan,
+        selectedChapter: selectedChapter,
+      );
+    } on FormatException catch (error) {
+      _toast(error.message);
+      return;
+    }
     _attachDownloadTask(task);
     if (keepPlan) setState(() => _plan = plan);
   }
@@ -1015,14 +1004,9 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
   @override
   Widget build(BuildContext context) {
     final last = _readerCatalog
-        .where(
-          (chapter) =>
-              chapter.id == _last && _books.policy.textAllowed(chapter.title),
-        )
+        .where((chapter) => chapter.id == _last && _canList(chapter))
         .firstOrNull;
-    final first = _readerCatalog
-        .where((chapter) => _books.policy.textAllowed(chapter.title))
-        .firstOrNull;
+    final first = _readerCatalog.where(_canList).firstOrNull;
     final visible = _visibleChapters;
     final page = _currentCatalogPage(visible.length);
     final pageChapters = visible
@@ -1030,14 +1014,36 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
         .take(_catalogPageSize)
         .toList();
     return Scaffold(
-      appBar: _appBar(last != null, page, visible.length),
+      appBar: _appBar(page, visible.length),
       floatingActionButton:
           !_checkingDetails && _pageBookAllowed && _chapters.isNotEmpty
-          ? FloatingActionButton.small(
-              heroTag: null,
-              tooltip: '目录回到开头',
-              onPressed: () => _locateChapter((_) => true),
-              child: const Icon(Icons.vertical_align_top),
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 8,
+              children: [
+                if (last != null && !_audio)
+                  FloatingActionButton.small(
+                    heroTag: null,
+                    tooltip: '继续阅读',
+                    onPressed: _busy || _openingReader
+                        ? null
+                        : () => _open(last),
+                    child: const Icon(Icons.menu_book),
+                  ),
+                if (last != null)
+                  FloatingActionButton.small(
+                    heroTag: null,
+                    tooltip: '定位当前章节',
+                    onPressed: _jumpToCurrent,
+                    child: const Icon(Icons.my_location),
+                  ),
+                FloatingActionButton.small(
+                  heroTag: null,
+                  tooltip: '目录回到开头',
+                  onPressed: () => _locateChapter((_) => true),
+                  child: const Icon(Icons.vertical_align_top),
+                ),
+              ],
             )
           : null,
       body: _checkingDetails
@@ -1054,7 +1060,7 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
                     children: [
                       ..._downloadIndicators(),
                       _summary(last, first),
-                      if (!_local && !_audio && !_comic)
+                      if (!_offline && !_local && !_audio && !_comic)
                         BookEditionPanel(
                           repository: _books,
                           book: _book,
@@ -1106,7 +1112,9 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
                         _busy
                             ? '正在读取目录…'
                             : _offline
-                            ? '暂无离线章节'
+                            ? (_chapterQuery.isEmpty
+                                  ? '暂无离线章节，请先下载章节或关闭“仅离线”。'
+                                  : '没有匹配的离线章节')
                             : '暂无匹配章节',
                       ),
                     ),
@@ -1124,11 +1132,11 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
     );
   }
 
-  AppBar _appBar(bool hasLast, int page, int visibleCount) => AppBar(
+  AppBar _appBar(int page, int visibleCount) => AppBar(
     bottom: _pageBookAllowed && _chapters.isNotEmpty
         ? PreferredSize(
             preferredSize: const Size.fromHeight(48),
-            child: _catalogNavigation(hasLast, page, visibleCount),
+            child: _catalogNavigation(page, visibleCount),
           )
         : null,
     title: Text(
@@ -1225,7 +1233,7 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
             }),
           ),
         if (_catalogOmitted > 0 && identical(_readerCatalog, _chapters))
-          const Text('本地仅保留部分目录。可刷新目录重新加载；离线下载覆盖当前目录中的章节。'),
+          const Text('本地只保留了部分目录。全本下载会重新核对完整目录。'),
         if (_readerCatalog.length > 10)
           TextField(
             controller: _filter,
@@ -1242,6 +1250,18 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
       ],
     ),
   );
+
+  BookChapter? _aiStartingChapter(BookChapter? last) {
+    if (_local || _book.kind != BookKind.text || _saved.isEmpty) return null;
+    if (last != null && _saved.contains(last.id)) return last;
+    return _readerCatalog
+        .where(
+          (chapter) =>
+              _saved.contains(chapter.id) &&
+              _books.policy.textAllowed(chapter.title),
+        )
+        .firstOrNull;
+  }
 
   Widget _summary(BookChapter? last, BookChapter? first) => Padding(
     padding: const EdgeInsets.fromLTRB(18, 12, 18, 8),
@@ -1267,8 +1287,12 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
           ),
         if (last != null)
           Text(
-            '当前进度  ${last.title}${_audio ? '' : ' · ${(_position.clamp(0, 1) * 100).round()}%'}',
+            '当前进度  ${last.title}${_audio ? '' : ' · ${((_mapped?.fraction ?? _position).clamp(0, 1) * 100).round()}%'}',
           ),
+        if (_savedLast != null && last == null && _rebuilt.isNotEmpty)
+          const Text('当前目录无法定位上次阅读的位置，已保留原进度。请切换目录，或补齐离线章节后重新重建。')
+        else if (_offline && _last != null && last == null)
+          const Text('上次阅读的章节暂时无法离线打开。请选择已下载章节，或关闭“仅离线”后继续。'),
         if (_book.rankLabel.isNotEmpty) Text('排行榜  第 ${_book.rankLabel} 名'),
         if (_book.updatedLabel.isNotEmpty) Text('更新时间  ${_book.updatedLabel}'),
         if (_book.updatedLabel.isEmpty && _chapterUpdatedAt != null)
@@ -1281,7 +1305,10 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
           runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            if (first != null)
+            if (first != null &&
+                !((_offline || _rebuilt.isNotEmpty) &&
+                    _last != null &&
+                    last == null))
               FilledButton.icon(
                 onPressed: _busy ? null : () => _open(last ?? first),
                 icon: Icon(_audio ? Icons.play_arrow : Icons.menu_book),
@@ -1290,6 +1317,28 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
                       ? (_audio ? '开始听书' : '开始阅读')
                       : '继续${_audio ? '听书' : '阅读'}',
                 ),
+              ),
+            if (!_local && !_audio && !_comic && _chapters.isNotEmpty)
+              OutlinedButton.icon(
+                onPressed: _busy
+                    ? null
+                    : () => openChapterWriting(
+                        context,
+                        _books,
+                        _book,
+                        platform: widget.services.platform,
+                        initialId: last?.id,
+                      ),
+                icon: const Icon(Icons.post_add),
+                label: const Text('AI 续写与补章'),
+              ),
+            if (_aiStartingChapter(last) case final chapter?)
+              OutlinedButton.icon(
+                onPressed: _busy
+                    ? null
+                    : () => _open(chapter, aiWorkbench: true),
+                icon: const Icon(Icons.auto_awesome),
+                label: const Text('AI 工作台'),
               ),
             OutlinedButton.icon(
               onPressed: _busy
@@ -1315,7 +1364,12 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
             FilterChip(
               label: const Text('仅离线'),
               selected: _offline,
-              onSelected: (value) => setState(() => _offline = value),
+              onSelected: _busy
+                  ? null
+                  : (value) => setState(() {
+                      _offline = value;
+                      _catalogPage = 0;
+                    }),
             ),
             if (!_local)
               FilterChip(
@@ -1334,6 +1388,22 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
   );
 
   List<Widget> _storageActions() => [
+    if (_canChooseEdition)
+      OutlinedButton.icon(
+        onPressed: _busy ? null : () => _run(_chooseEdition),
+        icon: const Icon(Icons.alt_route),
+        label: const Text('阅读分支'),
+      ),
+    if (_canBackUpRecoveredWork)
+      OutlinedButton.icon(
+        onPressed: _busy ? null : () => _run(_backUpRecoveredWork),
+        icon: const Icon(Icons.backup_outlined),
+        label: const Text('备份作品包'),
+      ),
+    if (_local &&
+        !_books.policy.supervision.enabled &&
+        !_books.policy.supervision.corrupted)
+      _originalAction(),
     if (!_audio &&
         _saved.isNotEmpty &&
         (!_local || _book.documentFormat == 'txt'))
@@ -1370,7 +1440,11 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
       SizedBox(
         width: 64,
         height: 90,
-        child: BookCover(book: _book, repository: _books),
+        child: BookCover(
+          book: _book,
+          repository: _books,
+          offlineOnly: _offline,
+        ),
       ),
       const SizedBox(width: 14),
       Expanded(
@@ -1399,46 +1473,4 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
       ),
     ],
   );
-
-  Widget _chapter(BookChapter chapter) {
-    final saved = _saved.contains(chapter.id);
-    return ListTile(
-      title: Text(chapter.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-      selected: chapter.id == _last,
-      onTap: _busy ? null : () => _open(chapter),
-      trailing: _local || isRebuiltBookChapter(chapter)
-          ? null
-          : IconButton(
-              tooltip: saved ? '删除离线章节' : '下载章节',
-              icon: Icon(saved ? Icons.download_done : Icons.download_outlined),
-              onPressed: _busy || _downloadTask != null
-                  ? null
-                  : saved
-                  ? () => _run((token) async {
-                      _requirePageBook(_book, chapter);
-                      token.check();
-                      if (_audio) {
-                        await _books.removeSavedAudio(_book, chapter: chapter);
-                      } else if (_comic) {
-                        await _books.store.deleteImages(_book, chapter);
-                      } else {
-                        await _books.store.deleteText(_book, chapter);
-                      }
-                      if (mounted) {
-                        setState(() {
-                          _saved.remove(chapter.id);
-                          _rebuilt = [];
-                        });
-                      }
-                    })
-                  : () {
-                      final index = _chapters.indexOf(chapter) + 1;
-                      _download(
-                        BookDownloadPlan(index, index, false),
-                        keepPlan: false,
-                      );
-                    },
-            ),
-    );
-  }
 }

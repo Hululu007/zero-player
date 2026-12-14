@@ -129,13 +129,14 @@ final class SourceRepository {
     bool enabled = true,
     String classification = 'unknown',
     String kind = 'cms',
+    bool deduplicateSources = true,
   }) async {
     if (!{'http', 'https'}.contains(endpoint.scheme) ||
         endpoint.host.isEmpty ||
         endpoint.userInfo.isNotEmpty) {
       throw const FormatException('请输入 HTTP(S) 接口地址');
     }
-    if (!{'cms', 'kanju', 'macCmsHtml', 'webHome'}.contains(kind)) {
+    if (!VideoSource.supportedKinds.contains(kind)) {
       throw const FormatException('不支持的来源类型');
     }
     return db.atomic(() async {
@@ -144,7 +145,8 @@ final class SourceRepository {
       await db.customStatement(
         '''INSERT INTO sources(id,name,endpoint,kind,headers,manual,classification)
         VALUES(?,?,?,?,?,1,?) ON CONFLICT(id) DO UPDATE SET
-        name=excluded.name,headers=excluded.headers,manual=1,classification=excluded.classification''',
+        name=excluded.name,headers=excluded.headers,manual=1,
+        classification=CASE WHEN sources.classification='adult' THEN 'adult' ELSE excluded.classification END''',
         [
           id,
           name.trim(),
@@ -160,6 +162,7 @@ final class SourceRepository {
         enabled=excluded.enabled,suppressed=0''',
         [id, name.trim(), enabled ? 1 : 0],
       );
+      if (!deduplicateSources) return id;
       final merged = await _deduplicate();
       return merged[id] ?? id;
     }, tables: tables);
@@ -265,7 +268,10 @@ final class SourceRepository {
     Map<String, bool> initialEnabled = const {},
     bool replaceSources = true,
     bool deduplicateSources = true,
+    void Function()? validate,
   }) => db.atomic(() async {
+    validate?.call();
+    if (validate != null) db.beforeCommit(validate);
     final subscriptionId = stableId(url.toString());
     await db.customStatement(
       '''INSERT INTO subscriptions(id,name,url,last_success,snapshot)
@@ -287,6 +293,7 @@ final class SourceRepository {
       );
     }
     for (final candidate in candidates) {
+      validate?.call();
       final id = await SourceIdentityStore(
         db,
       ).resolve(candidate.kind.name, candidate.endpoint);
@@ -321,6 +328,7 @@ final class SourceRepository {
       );
     }
     if (deduplicateSources) await _deduplicate();
+    validate?.call();
   }, tables: tables);
 
   Future<List<Map<String, Object?>>> subscriptions() =>

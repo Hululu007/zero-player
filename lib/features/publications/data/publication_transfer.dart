@@ -9,7 +9,9 @@ import 'package:path/path.dart' as p;
 import '../../../core/network/cancellation_token.dart';
 import '../../../core/network/media_http_client.dart';
 import '../domain/publication.dart';
+import '../domain/publication_original_file.dart';
 import 'publication_http.dart';
+import 'publication_ranges.dart';
 import 'publication_space.dart';
 import 'publication_website_markup.dart';
 import 'publication_website_target.dart';
@@ -18,7 +20,8 @@ typedef TransferProgress = Future<void> Function(int received, int? total);
 typedef _Slice = ({int start, int end});
 
 final class PublicationTransfer {
-  PublicationTransfer(this.http, this.space);
+  PublicationTransfer(this.http, this.space, {this.rangeConcurrency});
+  final int Function()? rangeConcurrency;
   final PublicationHttp http;
   final PublicationSpace space;
   static const sliceBytes = 4 << 20;
@@ -35,6 +38,7 @@ final class PublicationTransfer {
     TransferProgress progress,
     void Function() authorize, {
     bool allowRanges = true,
+    void Function(PublicationArchiveEvidence)? onArchive,
   }) async {
     final path = part(id);
     await path.parent.create(recursive: true);
@@ -69,7 +73,7 @@ final class PublicationTransfer {
           rethrow;
         }
       }
-      if (source.detectGuestQuota &&
+      if ((source.detectGuestQuota || source.preloginPage != null) &&
           const {200, 401, 403, 429}.contains(probe.response.statusCode) &&
           publicationSameWebsite(source.uri, probe.uri) &&
           publicationWebsiteHtml(
@@ -83,12 +87,15 @@ final class PublicationTransfer {
         throw const PublicationFailure(PublicationProblem.challenge);
       }
       int? observedLength;
+      final recordArchive =
+          onArchive != null && candidate.format == PublicationFormat.zip;
+      var archiveName = recordArchive ? _archiveName(candidate, probe) : null;
       final chunkBytes = source.rangeChunkBytes ?? sliceBytes;
       if (retained != null ||
           !allowRanges ||
           probe.response.statusCode == 200) {
         final etag = source.preferWhole && allowRanges && retained == null
-            ? _strongEtag(probe)
+            ? publicationStrongEtag(probe)
             : null;
         await _single(
           probe,
@@ -113,7 +120,7 @@ final class PublicationTransfer {
       } else {
         observedLength = await _readProbe(probe, candidate, token);
         final status = probe.response.statusCode;
-        final etag = _strongEtag(probe);
+        final etag = publicationStrongEtag(probe);
         var complete = false;
         if (observedLength != null &&
             etag != null &&
@@ -160,6 +167,9 @@ final class PublicationTransfer {
                 : null,
             useProbedAddress: source.rangeChunkBytes != null,
           );
+          if (recordArchive) {
+            archiveName = _archiveName(candidate, whole) ?? archiveName;
+          }
           await _single(whole, path, id, candidate, token, progress, authorize);
         }
       }
@@ -170,12 +180,17 @@ final class PublicationTransfer {
         throw const PublicationFailure(PublicationProblem.invalid);
       }
       final expected = candidate.digest;
-      if (expected != null &&
-          await publicationFileDigest(path, token) != expected) {
+      final digest = expected != null || recordArchive
+          ? await publicationFileDigest(path, token)
+          : null;
+      if (expected != null && digest != expected) {
         throw const PublicationFailure(PublicationProblem.invalid);
       }
       token.check();
       authorize();
+      if (recordArchive) {
+        onArchive((digest: digest!, bytes: length, name: archiveName));
+      }
       return path;
     } finally {
       await space.release(
@@ -184,6 +199,58 @@ final class PublicationTransfer {
       );
     }
   }
+
+  String? _archiveName(AcquisitionCandidate candidate, HttpPayload payload) {
+    const zip = PublicationFormat.zip;
+    final sharedName = publicationOriginalFilename(
+      candidate.sharedFileName,
+      zip,
+    );
+    if (sharedName != null) return sharedName;
+    final disposition =
+        payload.response.headers['content-disposition']?.singleOrNull;
+    return _zipDispositionName(disposition) ??
+        publicationOriginalFilename(payload.uri.pathSegments.lastOrNull, zip) ??
+        publicationOriginalFilename(
+          candidate.link.pathSegments.lastOrNull,
+          zip,
+        );
+  }
+
+  static String? _zipDispositionName(String? value) {
+    if (value == null) return null;
+    const zip = PublicationFormat.zip;
+    try {
+      final parameters = HeaderValue.parse(value).parameters;
+      final encoded = parameters['filename*'];
+      final utf8 = encoded == null
+          ? null
+          : _utf8Filename.firstMatch(encoded)?[1];
+      if (utf8 != null) {
+        try {
+          final name = publicationOriginalFilename(
+            Uri.decodeComponent(utf8),
+            zip,
+          );
+          if (name != null) return name;
+        } on FormatException {
+          // A malformed optional filename still permits the verified download.
+        } on ArgumentError {
+          // Invalid percent escapes likewise fall back to the remaining names.
+        }
+      }
+      return publicationOriginalFilename(parameters['filename'], zip);
+    } on HttpException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static final _utf8Filename = RegExp(
+    r"^UTF-8'[^']*'(.*)$",
+    caseSensitive: false,
+  );
 
   Future<PublicationFailure> _websiteRefusal(
     HttpPayload payload,
@@ -223,6 +290,13 @@ final class PublicationTransfer {
       payload.uri,
       (uri) => publicationSameWebsite(download.uri, uri),
     );
+    final login = download.preloginPage;
+    if (login != null &&
+        fallback.problem != PublicationProblem.rateLimit &&
+        page.uri.path == login.path &&
+        page.forms.any((form) => form.passwordLogin)) {
+      return const PublicationFailure(PublicationProblem.login);
+    }
     return page.guestLimited
         ? PublicationFailure(
             PublicationProblem.guestLimit,
@@ -247,7 +321,7 @@ final class PublicationTransfer {
       token,
     );
     if (response.response.statusCode == 200 && expectedEtag != null) {
-      final actual = _strongEtag(response);
+      final actual = publicationStrongEtag(response);
       if (response.uri.origin != probed.origin ||
           response.uri.path != probed.path ||
           (actual != expectedEtag &&
@@ -266,16 +340,12 @@ final class PublicationTransfer {
     String? range,
     String? etag,
   }) async {
-    final response = await http.open(
-      uri,
+    final response = await http.openDownload(
+      source,
       token,
-      scope: source.scope,
-      guest: source.guest,
-      referer: source.referer,
+      uri: uri,
       range: range,
       ifRange: etag,
-      rangeTarget: source.rangeTarget,
-      mapRedirect: source.mapRedirect,
     );
     if (source.guest != null && response.response.statusCode == 412) {
       await discardPublicationResponse(response);
@@ -299,7 +369,7 @@ final class PublicationTransfer {
       }
       throw publicationHttpFailure(probe);
     }
-    final result = _responseRange(probe);
+    final result = publicationResponseRange(probe);
     if (result == null ||
         result.$1 != 0 ||
         result.$2 != 0 ||
@@ -462,7 +532,7 @@ final class PublicationTransfer {
     }
     await progress(received, length);
     final file = await path.open(mode: FileMode.append);
-    final writer = _RangeWriter(file);
+    final writer = PublicationRangeWriter(file);
     final run = CancellationToken();
     final unlink = token.listen(run.cancel);
     Object? failure;
@@ -493,7 +563,12 @@ final class PublicationTransfer {
     }
 
     try {
-      await Future.wait(List.generate(workers, (_) => work()));
+      await Future.wait(
+        List.generate(
+          (rangeConcurrency?.call() ?? workers).clamp(1, workers),
+          (_) => work(),
+        ),
+      );
       token.check();
       if (failure case final Object error) throw error;
       if (await writer.length() != length || received != length) {
@@ -512,7 +587,7 @@ final class PublicationTransfer {
     _Slice slice,
     int total,
     String etag,
-    _RangeWriter writer,
+    PublicationRangeWriter writer,
     CancellationToken token,
     void Function() authorize,
   ) async {
@@ -583,8 +658,8 @@ final class PublicationTransfer {
     );
     final size = end - start + 1;
     if (response.response.statusCode != 206 ||
-        _responseRange(response) != (start, end, total) ||
-        _strongEtag(response) != etag ||
+        publicationResponseRange(response) != (start, end, total) ||
+        publicationStrongEtag(response) != etag ||
         !_binary(response) ||
         response.response.contentLength != size ||
         response.uri.origin != uri.origin ||
@@ -718,27 +793,6 @@ final class _DigestSink implements Sink<Digest> {
   void close() {}
 }
 
-final class _RangeWriter {
-  _RangeWriter(this.file);
-  final RandomAccessFile file;
-  Future<void> _tail = Future.value();
-  Future<T> _serialize<T>(Future<T> Function() write) {
-    final next = _tail.then((_) => write());
-    _tail = next.then<void>((_) {}, onError: (Object _, StackTrace _) {});
-    return next;
-  }
-
-  Future<void> write(int offset, List<int> bytes, CancellationToken token) =>
-      _serialize(() async {
-        token.check();
-        await file.setPosition(offset);
-        token.check();
-        await file.writeFrom(bytes);
-      });
-  Future<void> flush() => _serialize(file.flush);
-  Future<int> length() => _serialize(file.length);
-}
-
 bool _binary(HttpPayload response) {
   final mime = response.response.headers.contentType?.mimeType;
   return identityPublicationEncoding(response) &&
@@ -747,24 +801,6 @@ bool _binary(HttpPayload response) {
       mime != 'application/json' &&
       mime != 'application/xhtml+xml' &&
       mime?.startsWith('image/') != true;
-}
-
-String? _strongEtag(HttpPayload response) {
-  final value = response.response.headers.value('etag')?.trim();
-  return value != null &&
-          RegExp(r'^"[^"\x00-\x20\x7f]{1,248}"$').hasMatch(value)
-      ? value
-      : null;
-}
-
-(int, int, int)? _responseRange(HttpPayload response) {
-  final header = response.response.headers.value('content-range');
-  final match = RegExp(
-    r'^bytes (\d{1,12})-(\d{1,12})/(\d{1,12})$',
-  ).firstMatch(header ?? '');
-  return match == null
-      ? null
-      : (int.parse(match[1]!), int.parse(match[2]!), int.parse(match[3]!));
 }
 
 int? _unsatisfiedLength(HttpPayload response) {
@@ -801,6 +837,21 @@ Future<String> publicationFileDigest(
       .first;
   token.check();
   return digest.toString();
+}
+
+Future<void> verifyPublicationArchive(
+  File file,
+  PublicationArchiveEvidence evidence,
+  CancellationToken token,
+) async {
+  token.check();
+  if (!await file.exists()) {
+    throw const PublicationFailure(PublicationProblem.missing);
+  }
+  if (await file.length() != evidence.bytes ||
+      await publicationFileDigest(file, token) != evidence.digest) {
+    throw const PublicationFailure(PublicationProblem.invalid);
+  }
 }
 
 Future<PublicationFormat?> detectPublicationFormat(File file) async {

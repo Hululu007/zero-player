@@ -6,14 +6,14 @@ import 'package:integration_test/integration_test.dart';
 import 'package:zero_player/app/app_services.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
-import 'package:zero_player/features/books/data/aoaostar_book_catalog.dart';
+import '../test_support/archive_book_catalog.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'bundled Kuwo text sources discover and read a free chapter',
+    'catalog Kuwo text sources discover and read a free chapter',
     (tester) async {
       final root = await Directory.systemTemp.createTemp('zero-kuwo-online-');
       final services = AppServices.scoped(root, AppDatabase.memory());
@@ -21,7 +21,7 @@ void main() {
         await services.settings.load();
         await services.supervision.load();
         await tester.pumpWidget(const SizedBox());
-        final catalog = await AoaoStarBookCatalog.load();
+        final catalog = await nativeRuleTestCatalog();
         final parsed = await catalog.read();
         const ids = {
           'e00ecd2dabff09c8b470cdec1aa7650f08b73902db2cc62a0e05272c3cf9dcbb',

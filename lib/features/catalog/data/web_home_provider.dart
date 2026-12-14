@@ -149,7 +149,13 @@ final class WebHomeProvider implements VodProvider {
               .whereType<Map>()) {
         final uri = Uri.tryParse('${entry['url']}');
         if (uri == null || !_direct(uri)) continue;
-        episodes.add(Episode(displayText('${entry['name'] ?? '播放'}'), uri));
+        episodes.add(
+          Episode(
+            displayText('${entry['name'] ?? '播放'}'),
+            uri,
+            sourceKey: entry['id']?.toString(),
+          ),
+        );
       }
       if (episodes.isNotEmpty) {
         result.add(

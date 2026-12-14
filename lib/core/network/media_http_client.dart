@@ -96,6 +96,7 @@ final class MediaHttpClient {
     RequestPriority priority = RequestPriority.playback,
     void Function(bool active)? onActivity,
     void Function(Uri target)? validateTarget,
+    Future<void> Function()? beforeSend,
     Uri Function(Uri target)? mapRedirect,
     SourceCertificate? certificate,
     bool followRedirects = true,
@@ -141,6 +142,7 @@ final class MediaHttpClient {
         ifRange: HeaderPolicy.origin(uri) == initialOrigin ? ifRange : null,
         cancellation: cancellation,
         onActivity: onActivity,
+        beforeSend: beforeSend,
         certificate: scoped,
         legacyQueryTarget: uri == legacyQueryTarget ? uri : null,
       );
@@ -174,6 +176,7 @@ final class MediaHttpClient {
     required String? ifRange,
     required CancellationToken? cancellation,
     required void Function(bool)? onActivity,
+    required Future<void> Function()? beforeSend,
     required SourceCertificate? certificate,
     required Uri? legacyQueryTarget,
   }) async {
@@ -200,6 +203,7 @@ final class MediaHttpClient {
         cancellation,
         method,
       );
+      if (beforeSend != null) request.done.ignore();
       request.followRedirects = false;
       if (certificate != null) {
         if (!certificate.active()) throw const RequestCancelled();
@@ -214,6 +218,7 @@ final class MediaHttpClient {
       remove = cancellation?.listen(
         () => request!.abort(const RequestCancelled()),
       );
+      if (beforeSend != null) await beforeSend();
       cancellation?.check();
       if (body != null) {
         request.contentLength = body.length;
@@ -262,6 +267,9 @@ final class MediaHttpClient {
     CancellationToken? token,
     String method,
   ) async {
+    // A client can reject a URL synchronously. Register cancellation only
+    // after we have a future to observe, so no orphan listener survives.
+    final opening = client.openUrl(method, uri);
     final result = Completer<HttpClientRequest>();
     var abandoned = false;
     final remove = token?.listen(() {
@@ -269,21 +277,19 @@ final class MediaHttpClient {
       if (!result.isCompleted) result.completeError(const RequestCancelled());
     });
     unawaited(
-      client
-          .openUrl(method, uri)
-          .then(
-            (request) {
-              if (abandoned) {
-                request.done.ignore();
-                request.abort();
-              } else {
-                result.complete(request);
-              }
-            },
-            onError: (Object error, StackTrace stack) {
-              if (!result.isCompleted) result.completeError(error, stack);
-            },
-          ),
+      opening.then(
+        (request) {
+          if (abandoned) {
+            request.done.ignore();
+            request.abort();
+          } else {
+            result.complete(request);
+          }
+        },
+        onError: (Object error, StackTrace stack) {
+          if (!result.isCompleted) result.completeError(error, stack);
+        },
+      ),
     );
     try {
       return await result.future.timeout(timeout);

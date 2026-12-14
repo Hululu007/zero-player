@@ -7,6 +7,7 @@ import '../data/catalog_document.dart';
 import '../data/catalog_url.dart';
 import '../data/source_repository.dart';
 import '../domain/source_catalog.dart';
+import '../domain/source_identity.dart';
 import '../../live/data/live_repository.dart';
 import '../../live/data/live_playlist_parser.dart';
 
@@ -84,7 +85,10 @@ final class SubscriptionService {
     CatalogPreview preview,
     String name, {
     bool enableNew = false,
+    CancellationToken? cancellation,
+    bool Function()? refreshLive,
   }) => _track(() async {
+    cancellation?.check();
     if (preview.catalog.sources.isEmpty && preview.catalog.lives.isEmpty) {
       throw const FormatException('目录没有可导入内容，已保留上次成功内容');
     }
@@ -95,10 +99,14 @@ final class SubscriptionService {
       preview.catalog.sources,
       enableNew: enableNew,
       replaceSources: preview.catalog.sources.isNotEmpty,
+      validate: cancellation?.check,
     );
+    cancellation?.check();
+    if (refreshLive?.call() == false) return;
     await _importLives(
       preview.catalog.lives,
       vodSaved: preview.catalog.sources.isNotEmpty,
+      cancellation: cancellation,
     );
   });
 
@@ -113,7 +121,19 @@ final class SubscriptionService {
           throw const FormatException('文件导入需要完整的 HTTP(S) 接口和直播地址');
         }
         await repository.db.atomic(() async {
+          repository.authorize?.call();
+          final existing = await repository.all(includeSuppressed: true);
+          final installed = {
+            for (final source in existing)
+              sourceIdentity(source.kind, source.endpoint),
+          };
+          var added = false;
           for (final source in preview.catalog.sources) {
+            if (!installed.add(
+              sourceIdentity(source.kind.name, source.endpoint),
+            )) {
+              continue;
+            }
             _cancellation.check();
             await repository.saveManual(
               source.name,
@@ -121,36 +141,70 @@ final class SubscriptionService {
               enabled: enableNew,
               kind: source.kind.name,
               classification: source.classification,
+              deduplicateSources: false,
+            );
+            added = true;
+          }
+          if (added) {
+            await repository.deduplicate(
+              preferred: existing.map((s) => s.id).toSet(),
             );
           }
         }, tables: SourceRepository.tables);
         await _importLives(
-          preview.catalog.lives,
+          await _newLiveLists(preview.catalog.lives),
           vodSaved: preview.catalog.sources.isNotEmpty,
         );
       });
 
-  Future<void> importLiveLists(List<LiveCatalogEntry> entries) =>
-      _track(() => _importLives(entries));
+  Future<List<LiveCatalogEntry>> _newLiveLists(
+    List<LiveCatalogEntry> entries,
+  ) async {
+    if (entries.isEmpty) return entries;
+    if (entries.any(
+      (e) =>
+          e.url.host == 'local-import.invalid' ||
+          e.epg?.host == 'local-import.invalid',
+    )) {
+      throw const FormatException('文件导入需要完整的 HTTP(S) 直播地址');
+    }
+    final seen = {
+      for (final row in await live.lists()) Uri.parse(row['url'] as String),
+    };
+    return [
+      for (final entry in entries)
+        if (seen.add(entry.url)) entry,
+    ];
+  }
+
+  Future<int> importLiveLists(
+    List<LiveCatalogEntry> entries, {
+    bool skipExisting = false,
+  }) => _track(() async {
+    final lists = skipExisting ? await _newLiveLists(entries) : entries;
+    await _importLives(lists);
+    return lists.length;
+  });
 
   Future<void> _importLives(
     List<LiveCatalogEntry> entries, {
     bool vodSaved = false,
-  }) async {
+    CancellationToken? cancellation,
+  }) => withLinkedCancellation(_cancellation, cancellation, (request) async {
     final failures = <String>[];
     for (final entry in entries) {
-      _cancellation.check();
+      request.check();
       try {
         await live.import(
           entry.name,
           entry.url,
           epg: entry.epg,
           headers: entry.headers,
-          cancellation: _cancellation,
+          cancellation: request,
           existingOnly: !(repository.canEnable?.call() ?? true),
         );
       } catch (_) {
-        _cancellation.check();
+        request.check();
         failures.add(entry.name);
       }
     }
@@ -159,7 +213,7 @@ final class SubscriptionService {
         '${vodSaved ? '已保存点播配置和成功的直播列表' : '已保存成功的直播列表'}，失败的直播列表保留旧内容：${failures.join('、')}',
       );
     }
-  }
+  });
 
   Future<List<CatalogPreview>> selectedChildren(
     List<CatalogReference> selected, {
@@ -215,7 +269,11 @@ final class SubscriptionService {
     return result;
   });
 
-  Future<void> refresh(Map<String, Object?> subscription) => _track(() async {
+  Future<void> refresh(
+    Map<String, Object?> subscription, {
+    CancellationToken? cancellation,
+    bool Function()? refreshLive,
+  }) => _track(() async {
     if ({
       awesomeZhuijuSubscription,
       awesomeZhuijuBuiltin,
@@ -223,15 +281,24 @@ final class SubscriptionService {
       throw const FormatException('请在 awesome-zhuiju-free 手动同步入口更新');
     }
     try {
-      final item = await preview(Uri.parse(subscription['url'] as String));
+      final item = await preview(
+        Uri.parse(subscription['url'] as String),
+        cancellation: cancellation,
+      );
       if (item.catalog.references.isNotEmpty &&
           item.catalog.sources.isEmpty &&
           item.catalog.lives.isEmpty) {
         throw const FormatException('此入口包含子仓，请重新预览并选择子仓');
       }
-      await import(item, subscription['name'] as String);
+      await import(
+        item,
+        subscription['name'] as String,
+        cancellation: cancellation,
+        refreshLive: refreshLive,
+      );
     } on PartialCatalogImportException catch (error) {
       _cancellation.check();
+      cancellation?.check();
       await repository.subscriptionFailure(
         subscription['id'] as String,
         error.message,
@@ -239,6 +306,7 @@ final class SubscriptionService {
       rethrow;
     } catch (_) {
       _cancellation.check();
+      cancellation?.check();
       await repository.subscriptionFailure(
         subscription['id'] as String,
         '刷新失败，已保留上次成功内容',
@@ -247,9 +315,14 @@ final class SubscriptionService {
     }
   });
 
-  Future<void> refreshDue() => _track(() async {
+  Future<void> refreshDue({
+    CancellationToken? cancellation,
+    bool Function()? refreshLive,
+  }) => _track(() async {
     for (final row in await repository.subscriptions()) {
-      if (_cancellation.isCancelled) return;
+      if (_cancellation.isCancelled || cancellation?.isCancelled == true) {
+        return;
+      }
       if (row['paused'] == 1 ||
           {
             awesomeZhuijuSubscription,
@@ -263,7 +336,11 @@ final class SubscriptionService {
           (row['refresh_hours'] as int) * 3600000;
       if (due) {
         try {
-          await refresh(row);
+          await refresh(
+            row,
+            cancellation: cancellation,
+            refreshLive: refreshLive,
+          );
         } catch (_) {
           // The stored message distinguishes partial updates from full failure.
         }

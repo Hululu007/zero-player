@@ -40,3 +40,25 @@ final class CancellationToken {
     if (firstError != null) Error.throwWithStackTrace(firstError, firstStack!);
   }
 }
+
+Future<T> withLinkedCancellation<T>(
+  CancellationToken? lifetime,
+  CancellationToken? caller,
+  Future<T> Function(CancellationToken) action,
+) async {
+  final request = CancellationToken();
+  final detachLifetime = lifetime?.listen(request.cancel);
+  final detachCaller = caller?.listen(request.cancel);
+  try {
+    request.check();
+    final result = await action(request);
+    request.check();
+    return result;
+  } catch (_) {
+    request.check();
+    rethrow;
+  } finally {
+    detachCaller?.call();
+    detachLifetime?.call();
+  }
+}

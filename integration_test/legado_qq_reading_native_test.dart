@@ -4,7 +4,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:zero_player/app/app_services.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
-import 'package:zero_player/features/books/data/aoaostar_book_catalog.dart';
+import '../test_support/archive_book_catalog.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 
 import '../test_support/verified_temp_directory.dart';
@@ -13,7 +13,7 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'bundled QQ Reading source searches and reads an available chapter',
+    'catalog QQ Reading source searches and reads an available chapter',
     (tester) async {
       final temporary = await VerifiedTempDirectory.create('zero-qq-reading-');
       final root = temporary.directory;
@@ -22,7 +22,7 @@ void main() {
         await services.settings.load();
         await services.supervision.load();
         await tester.pumpWidget(const SizedBox());
-        final catalog = await AoaoStarBookCatalog.load();
+        final catalog = await nativeRuleTestCatalog();
         final parsed = await catalog.read();
         final source = parsed.sources.firstWhere(
           (item) =>

@@ -41,7 +41,9 @@ void _migrationTests() {
       raw.close();
       final recovered = AppDatabase(file);
       addTearDown(recovered.close);
-      expect(await recovered.rows('SELECT * FROM settings'), isEmpty);
+      expect(await recovered.rows('SELECT * FROM settings'), [
+        {'key': 'appHome', 'value': '"/discover"'},
+      ]);
     },
   );
 

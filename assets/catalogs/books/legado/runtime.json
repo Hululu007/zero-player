@@ -1,0 +1,44 @@
+{
+  "repository": "https://github.com/aoaostar/legado",
+  "revision": "116806ea5342f6590a818aa8da0c8bb826177583",
+  "upstreamSha256": "012a0e0d6e6adc8d303c32b578510e14b562088b3e965cb01a1a647b5e7e034d",
+  "archiveSha256": "3fa70c7aee421fc3341dade0b099ee47481ef58da13235a512001ecebb95ef89",
+  "records": 1971,
+  "packs": [
+    {
+      "id": "b778fe6b",
+      "name": "全量书源",
+      "count": 1409
+    },
+    {
+      "id": "71e56d4f",
+      "name": "XIU2 精品书源",
+      "count": 20
+    },
+    {
+      "id": "4dc410d1",
+      "name": "破冰书源",
+      "count": 112
+    },
+    {
+      "id": "e3e5d620",
+      "name": "关耳女频",
+      "count": 57
+    },
+    {
+      "id": "e29e19ee",
+      "name": "shidahuilang 书源",
+      "count": 709
+    },
+    {
+      "id": "2a1f129b",
+      "name": "酷安 · 三舞313书源",
+      "count": 987
+    },
+    {
+      "id": "3bb7b751",
+      "name": "酷安 · 开源阅读软件",
+      "count": 1061
+    }
+  ]
+}

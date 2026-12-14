@@ -10,32 +10,66 @@ import 'book_download_source_health.dart';
 
 final _jitter = Random();
 
+final _chapterBudget = Object();
+
 Future<void> retryBookChapter(
   CancellationToken token,
   int retryCount,
   Future<void> Function() download,
-) => withoutDocumentRetries(() async {
-  final limit = retryCount.clamp(0, BookDownloadPlan.maxRetryCount);
-  for (var attempt = 0; ; attempt++) {
-    token.check();
-    try {
-      await withRequestPriority(RequestPriority.background, download);
-      return;
-    } on Exception catch (error) {
+) {
+  final budget = _RetryBudget(
+    retryCount.clamp(0, BookDownloadPlan.maxRetryCount),
+  );
+  return withoutDocumentRetries(
+    () => runZoned(
+      () => withRequestPriority(
+        RequestPriority.background,
+        () => budget.run(token, download),
+      ),
+      zoneValues: {_chapterBudget: budget},
+    ),
+  );
+}
+
+/// Keep already parsed pages on a transient GET failure. The outer chapter
+/// attempt and continuation GETs spend the same finite download retry budget.
+/// Interactive reads retain DocumentClient's own retry policy.
+Future<T> retryBookPage<T>(
+  CancellationToken token,
+  Future<T> Function() fetch,
+) {
+  final budget = Zone.current[_chapterBudget] as _RetryBudget?;
+  return budget == null ? fetch() : budget.run(token, fetch);
+}
+
+final class _RetryBudget {
+  _RetryBudget(this.limit);
+  final int limit;
+  int attempt = 0;
+
+  Future<T> run<T>(CancellationToken token, Future<T> Function() action) async {
+    while (true) {
       token.check();
-      if (attempt >= limit || !_transient(error)) rethrow;
-      final requested = error is RemoteFailure ? error.retryAfter : null;
-      if (requested != null && requested > const Duration(seconds: 30)) rethrow;
-      final backoff = Duration(
-        milliseconds: (250 << attempt) + _jitter.nextInt(150),
-      );
-      await _wait(
-        requested != null && requested > backoff ? requested : backoff,
-        token,
-      );
+      try {
+        return await action();
+      } on Exception catch (error) {
+        token.check();
+        if (attempt >= limit || !_transient(error)) rethrow;
+        final requested = error is RemoteFailure ? error.retryAfter : null;
+        if (requested != null && requested > const Duration(seconds: 30)) {
+          rethrow;
+        }
+        final backoff = Duration(
+          milliseconds: (250 << attempt++) + _jitter.nextInt(150),
+        );
+        await _wait(
+          requested != null && requested > backoff ? requested : backoff,
+          token,
+        );
+      }
     }
   }
-});
+}
 
 bool _transient(Exception error) => switch (error) {
   RemoteFailure(:final kind, :final status) =>

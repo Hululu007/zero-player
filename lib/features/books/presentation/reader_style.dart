@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import '../data/reader_fonts.dart';
 import 'reader_font_picker.dart';
+
+const readerPreferencesKey = 'books_reader_preferences';
 
 enum ReaderTurnMode {
   slide('横向滑动', '左右滑动或点按两侧翻页'),
@@ -11,6 +14,8 @@ enum ReaderTurnMode {
   scroll('连续滚动', '上下滚动，到章首或章末可继续滑动切章');
 
   const ReaderTurnMode(this.label, this.hint);
+
+  ReaderTurnMode get comicMode => this == curl ? slide : this;
   final String label, hint;
 
   bool get horizontal => this == slide || this == curl;
@@ -76,6 +81,7 @@ final class ReaderPreferences {
     this.family = 'system',
     this.fontSize = 21,
     this.lineHeight = 1.8,
+    this.paragraphSpacing = 0,
     this.letterSpacing = 0,
     this.margin = 22,
     this.bold = false,
@@ -110,6 +116,7 @@ final class ReaderPreferences {
         ? data['family'] as String
         : 'system',
     fontSize: _number(data['font'], 21, 12, 44),
+    paragraphSpacing: _number(data['paragraphSpacing'], 0, 0, 32),
     lineHeight: _number(data['line'], 1.8, 1.2, 2.6),
     letterSpacing: _number(data['spacing'], 0, 0, 2),
     margin: _number(data['margin'], 22, 12, 48),
@@ -133,7 +140,7 @@ final class ReaderPreferences {
   final ReaderTurnMode mode;
   final ReaderPaper paper;
   final String family;
-  final double fontSize, lineHeight, letterSpacing, margin;
+  final double fontSize, lineHeight, paragraphSpacing, letterSpacing, margin;
   final bool texture, animate, automatic, status, immersive, autoEnabled;
   final bool bold, justify, protectCutout, preloadUnmeteredOnly;
   final double topInset;
@@ -157,6 +164,7 @@ final class ReaderPreferences {
     String? family,
     double? fontSize,
     double? lineHeight,
+    double? paragraphSpacing,
     double? letterSpacing,
     double? margin,
     bool? bold,
@@ -180,6 +188,7 @@ final class ReaderPreferences {
     family: family ?? this.family,
     fontSize: fontSize ?? this.fontSize,
     lineHeight: lineHeight ?? this.lineHeight,
+    paragraphSpacing: paragraphSpacing ?? this.paragraphSpacing,
     letterSpacing: letterSpacing ?? this.letterSpacing,
     margin: margin ?? this.margin,
     bold: bold ?? this.bold,
@@ -205,6 +214,7 @@ final class ReaderPreferences {
     'family': family,
     'font': fontSize,
     'line': lineHeight,
+    'paragraphSpacing': paragraphSpacing,
     'spacing': letterSpacing,
     'margin': margin,
     'bold': bold,
@@ -305,6 +315,8 @@ Future<void> showReaderSettings(
   ValueChanged<ReaderPreferences> onChange, {
   bool rich = false,
   bool pdf = false,
+  bool comic = false,
+  bool verticalEpub = false,
   ReaderFontStore? fontStore,
   VoidCallback? onCleanupRules,
   VoidCallback? onClearCache,
@@ -329,11 +341,24 @@ Future<void> showReaderSettings(
               children: [
                 Text('阅读样式', style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 14),
-                if (!pdf) _turnModeSettings(settings, change),
-                ..._automationSettings(settings, change, pdf: pdf),
+                if (!pdf) _turnModeSettings(settings, change, comic: comic),
+                ..._automationSettings(
+                  settings,
+                  change,
+                  pdf: pdf,
+                  comic: comic,
+                  verticalEpub: verticalEpub,
+                ),
                 const SizedBox(height: 16),
                 if (!pdf) ..._paperSettings(context, settings, change),
-                if (!pdf) ..._typography(context, settings, change, fontStore),
+                if (!pdf)
+                  ..._typography(
+                    context,
+                    settings,
+                    change,
+                    fontStore,
+                    !rich && !comic,
+                  ),
                 if (!pdf)
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -388,8 +413,9 @@ Future<void> showReaderSettings(
 Future<bool?> showReaderQuickStyle(
   BuildContext context,
   ReaderPreferences initial,
-  ValueChanged<ReaderPreferences> onChange,
-) => showModalBottomSheet<bool>(
+  ValueChanged<ReaderPreferences> onChange, {
+  bool paragraphs = false,
+}) => showModalBottomSheet<bool>(
   context: context,
   isScrollControlled: true,
   showDragHandle: true,
@@ -438,12 +464,14 @@ Future<bool?> showReaderQuickStyle(
                 ),
                 _fontSizeSlider(settings, change),
                 _lineHeightSlider(settings, change),
+                if (paragraphs) _paragraphSlider(settings, change),
                 _StyleSlider(
                   label: '页边距',
                   value: settings.margin,
                   min: 12,
                   max: 48,
                   divisions: 18,
+                  commitOnRelease: true,
                   onChanged: (value) =>
                       change(settings.copyWith(margin: value)),
                 ),
@@ -504,31 +532,39 @@ List<Widget> _paperSettings(
 
 Widget _turnModeSettings(
   ReaderPreferences settings,
-  ValueChanged<ReaderPreferences> change,
-) => Column(
-  crossAxisAlignment: CrossAxisAlignment.start,
-  children: [
-    const Text('翻页方式'),
-    Wrap(
-      spacing: 7,
-      children: [
-        for (final mode in ReaderTurnMode.values)
-          ChoiceChip(
-            label: Text(mode.label),
-            selected: settings.mode == mode,
-            onSelected: (_) => change(settings.copyWith(mode: mode)),
-          ),
-      ],
-    ),
-    Text(settings.mode.hint),
-  ],
-);
+  ValueChanged<ReaderPreferences> change, {
+  required bool comic,
+}) {
+  final selected = comic ? settings.mode.comicMode : settings.mode;
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const Text('翻页方式'),
+      Wrap(
+        spacing: 7,
+        children: [
+          for (final mode in ReaderTurnMode.values)
+            ChoiceChip(
+              label: Text(mode.label),
+              selected: selected == mode,
+              onSelected: comic && mode == ReaderTurnMode.curl
+                  ? null
+                  : (_) => change(settings.copyWith(mode: mode)),
+            ),
+        ],
+      ),
+      Text(selected.hint),
+      if (comic) const Text('图文章节使用滑动、上下分页或连续滚动。'),
+    ],
+  );
+}
 
 List<Widget> _typography(
   BuildContext context,
   ReaderPreferences settings,
   ValueChanged<ReaderPreferences> change,
   ReaderFontStore? fontStore,
+  bool paragraphs,
 ) => [
   DropdownButtonFormField<String>(
     key: ValueKey(settings.family),
@@ -583,6 +619,7 @@ List<Widget> _typography(
   ),
   _fontSizeSlider(settings, change),
   _lineHeightSlider(settings, change),
+  if (paragraphs) _paragraphSlider(settings, change),
   _StyleSlider(
     label: '字间距',
     value: settings.letterSpacing,
@@ -590,6 +627,7 @@ List<Widget> _typography(
     max: 2,
     divisions: 20,
     precision: 1,
+    commitOnRelease: true,
     onChanged: (value) => change(settings.copyWith(letterSpacing: value)),
   ),
   _StyleSlider(
@@ -598,6 +636,7 @@ List<Widget> _typography(
     min: 12,
     max: 48,
     divisions: 18,
+    commitOnRelease: true,
     onChanged: (value) => change(settings.copyWith(margin: value)),
   ),
   const SizedBox(height: 4),
@@ -645,6 +684,20 @@ const _typePresets = [
   _ReaderPreset('特大', 32, 2.0, 26),
 ];
 
+Widget _paragraphSlider(
+  ReaderPreferences settings,
+  ValueChanged<ReaderPreferences> change,
+) => _StyleSlider(
+  label: '段间距',
+  value: settings.paragraphSpacing,
+  min: 0,
+  max: 32,
+  divisions: 32,
+  commitOnRelease: true,
+  onChanged: (value) =>
+      change(settings.copyWith(paragraphSpacing: value.roundToDouble())),
+);
+
 Widget _lineHeightSlider(
   ReaderPreferences settings,
   ValueChanged<ReaderPreferences> change,
@@ -655,6 +708,7 @@ Widget _lineHeightSlider(
   max: 2.6,
   divisions: 28,
   precision: 2,
+  commitOnRelease: true,
   onChanged: (value) =>
       change(settings.copyWith(lineHeight: (value * 100).round() / 100)),
 );
@@ -676,12 +730,12 @@ Widget _fontSizeSlider(
             : null,
       ),
       Expanded(
-        child: Slider(
+        child: _LayoutSlider(
           value: size,
           min: 12,
           max: 44,
           divisions: 32,
-          label: size.round().toString(),
+          label: (value) => value.round().toString(),
           onChanged: (value) => change(settings.copyWith(fontSize: value)),
         ),
       ),
@@ -710,10 +764,12 @@ final class _StyleSlider extends StatelessWidget {
     required this.divisions,
     required this.onChanged,
     this.precision = 0,
+    this.commitOnRelease = false,
   });
   final String label;
   final double value, min, max;
   final int divisions, precision;
+  final bool commitOnRelease;
   final ValueChanged<double> onChanged;
 
   @override
@@ -721,56 +777,149 @@ final class _StyleSlider extends StatelessWidget {
     children: [
       Text(label),
       Expanded(
-        child: Slider(
-          value: value,
-          min: min,
-          max: max,
-          divisions: divisions,
-          label: label,
-          onChanged: onChanged,
-        ),
+        child: commitOnRelease
+            ? _LayoutSlider(
+                value: value,
+                min: min,
+                max: max,
+                divisions: divisions,
+                label: (value) => value.toStringAsFixed(precision),
+                onChanged: onChanged,
+              )
+            : Slider(
+                value: value,
+                min: min,
+                max: max,
+                divisions: divisions,
+                label: label,
+                onChanged: onChanged,
+              ),
       ),
       Text(value.toStringAsFixed(precision)),
     ],
   );
 }
 
+class _LayoutSlider extends StatefulWidget {
+  const _LayoutSlider({
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.label,
+    required this.onChanged,
+  });
+
+  final double value, min, max;
+  final int divisions;
+  final String Function(double) label;
+  final ValueChanged<double> onChanged;
+
+  @override
+  State<_LayoutSlider> createState() => _LayoutSliderState();
+}
+
+class _LayoutSliderState extends State<_LayoutSlider> {
+  double? _draft;
+  double? _previewed;
+  Timer? _preview;
+
+  void _apply(double value) {
+    if (value == (_previewed ?? widget.value)) return;
+    _previewed = value;
+    widget.onChanged(value);
+  }
+
+  @override
+  void dispose() {
+    _preview?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final value = _draft ?? widget.value;
+    return Slider(
+      value: value,
+      min: widget.min,
+      max: widget.max,
+      divisions: widget.divisions,
+      label: widget.label(value),
+      onChangeStart: (value) => setState(() {
+        _previewed = widget.value;
+        _draft = value;
+      }),
+      onChanged: (value) {
+        if (_draft == null) {
+          widget.onChanged(value);
+        } else {
+          setState(() => _draft = value);
+          _preview ??= Timer(const Duration(milliseconds: 120), () {
+            _preview = null;
+            if (_draft case final value?) _apply(value);
+          });
+        }
+      },
+      onChangeEnd: (value) {
+        _preview?.cancel();
+        _preview = null;
+        setState(() => _draft = null);
+        _apply(value);
+        _previewed = null;
+      },
+    );
+  }
+}
+
 List<Widget> _automationSettings(
   ReaderPreferences settings,
   ValueChanged<ReaderPreferences> change, {
   required bool pdf,
-}) => [
-  SwitchListTile(
-    contentPadding: EdgeInsets.zero,
-    title: const Text('全屏沉浸阅读'),
-    value: settings.immersive,
-    onChanged: (value) => change(settings.copyWith(immersive: value)),
-  ),
-  SwitchListTile(
-    contentPadding: EdgeInsets.zero,
-    title: const Text('自动阅读'),
-    value: settings.autoEnabled,
-    onChanged: (value) => change(settings.copyWith(autoEnabled: value)),
-  ),
-  if (settings.autoEnabled)
-    _StyleSlider(
-      label: '翻页间隔（秒）',
-      value: settings.autoSeconds,
-      min: 2,
-      max: 120,
-      divisions: 118,
-      onChanged: (v) => change(settings.copyWith(autoSeconds: v)),
+  required bool comic,
+  required bool verticalEpub,
+}) {
+  final scroll =
+      !pdf && !verticalEpub && settings.mode == ReaderTurnMode.scroll;
+  return [
+    SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      title: const Text('全屏沉浸阅读'),
+      value: settings.immersive,
+      onChanged: (value) => change(settings.copyWith(immersive: value)),
     ),
-  if (settings.autoEnabled && !pdf)
-    _StyleSlider(
-      label: '滚动速度',
-      value: settings.scrollSpeed,
-      min: 5,
-      max: 150,
-      divisions: 29,
-      onChanged: (v) => change(settings.copyWith(scrollSpeed: v)),
+    SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      title: const Text('自动阅读'),
+      value: !comic && settings.autoEnabled,
+      subtitle: comic
+          ? const Text('图文章节暂不支持自动阅读')
+          : verticalEpub && settings.mode == ReaderTurnMode.scroll
+          ? const Text('手动连续滚动，自动阅读按设定间隔翻页')
+          : null,
+      onChanged: comic
+          ? null
+          : (value) => change(settings.copyWith(autoEnabled: value)),
     ),
-];
+    if (!comic && settings.autoEnabled && !scroll)
+      _StyleSlider(
+        label: pdf ? '自动滚屏间隔（秒）' : '翻页间隔（秒）',
+        value: settings.autoSeconds,
+        min: 2,
+        max: 120,
+        divisions: 118,
+        onChanged: (v) => change(settings.copyWith(autoSeconds: v)),
+      ),
+    if (!comic && settings.autoEnabled && scroll)
+      _StyleSlider(
+        label: '滚动速度',
+        value: settings.scrollSpeed,
+        min: 5,
+        max: 150,
+        divisions: 29,
+        onChanged: (v) => change(settings.copyWith(scrollSpeed: v)),
+      ),
+  ];
+}
 
 List<Widget> _loadingSettings(
   ReaderPreferences settings,

@@ -6,7 +6,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:zero_player/app/app_services.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
-import 'package:zero_player/features/books/data/aoaostar_book_catalog.dart';
+import '../test_support/archive_book_catalog.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 import 'package:zero_player/features/books/domain/book_search.dart';
 
@@ -14,7 +14,7 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'bundled Jingzhi source searches and reads a free chapter',
+    'catalog Jingzhi source searches and reads a free chapter',
     (tester) async {
       final root = await Directory.systemTemp.createTemp(
         'zero-jingzhi-online-',
@@ -24,7 +24,7 @@ void main() {
         await services.settings.load();
         await services.supervision.load();
         await tester.pumpWidget(const SizedBox());
-        final catalog = await AoaoStarBookCatalog.load();
+        final catalog = await nativeRuleTestCatalog();
         final parsed = await catalog.read();
         final source = parsed.sources.firstWhere(
           (item) =>

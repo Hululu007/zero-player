@@ -17,6 +17,7 @@ enum PublicationFormat {
   final int maxBytes;
 
   bool get isKindle => this == mobi || this == azw || this == azw3;
+  bool get supportsEditions => this == epub || this == pdf || isKindle;
 
   bool accepts(PublicationFormat? actual) =>
       actual == this || (isKindle && actual?.isKindle == true);
@@ -44,6 +45,8 @@ typedef PublicationSharedFile = ({
 
 enum PublicationProblem {
   blocked('当前内容策略限制此操作'),
+  moduleDisabled('出版图书已停用'),
+  cloudModuleDisabled('网盘资源已停用'),
   missing('文件或分享已失效'),
   noPublishedResources('来源暂未公布可用下载入口'),
   emptyResponse('来源未返回下载文件'),
@@ -55,8 +58,10 @@ enum PublicationProblem {
   pdfPassword('需要正确的 PDF 密码'),
   ebookProtection('此 Kindle 文件有 DRM 保护'),
   challenge('来源要求网页验证'),
+  sourceDenied('站点拒绝应用访问'),
   login('来源要求登录'),
   guestLimit('文件超过来源的游客下载限制'),
+  downloadLinkRejected('下载地址已失效或被网盘拒绝，请重新获取'),
   rateLimit('来源限流，请稍后重试'),
   timeout('来源响应超时，请稍后重试'),
   network('暂时无法访问来源'),
@@ -121,6 +126,12 @@ final class PublicationFailure implements Exception {
 
 String publicationId(String value) =>
     sha256.convert(utf8.encode(value)).toString();
+
+String publicationHoldingId(String editionId, String digest) =>
+    publicationId('$editionId:$digest');
+
+String publicationLocalEditionId(String digest) =>
+    publicationId('local:$digest');
 
 bool isPublicationDigest(String value) =>
     RegExp(r'^[a-f0-9]{64}$').hasMatch(value);

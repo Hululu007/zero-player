@@ -13,7 +13,7 @@ final class FakePlayerEngine implements PlayerEngine {
   final Future<void> Function(Duration)? onSeek;
   final Future<void> Function()? onOpen;
   final Future<void> Function()? onPlayOrPause;
-  final Duration initialDuration;
+  Duration initialDuration;
   final changes = StreamController<PlaybackSnapshot>.broadcast();
   final failures = StreamController<String>.broadcast();
   int opens = 0;

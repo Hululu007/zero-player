@@ -11,6 +11,8 @@ import 'book_download_evidence.dart';
 import 'book_store.dart';
 import 'books_repository.dart';
 
+part 'book_catalog_positions.dart';
+
 const defaultChapterRule = r'第[零〇一二三四五六七八九十百千万两0-9０-９]+[章节回卷部篇](?:.*)?';
 const _prefix = 'zero-player-rebuilt-';
 final _chapterMarker = RegExp(r'^zero-player-rebuilt-[0-9a-f]{64}-[0-9]+$');
@@ -48,12 +50,13 @@ final class BookCatalogRebuild {
     List<String> rules,
     CancellationToken token, {
     required bool Function() available,
+    void Function(int skipped)? onSkipped,
   }) async {
     final book = entry.book;
     if (book.kind != BookKind.text ||
         (book.sourceId == 'local' &&
             await books.localDocumentFormat(book) != 'txt')) {
-      throw const FormatException('章节重建适用于已经完整下载的文字书');
+      throw const FormatException('章节重建适用于已离线的文字书');
     }
     if (book.sourceId != 'local') await books.ensureSourceRiskLoaded();
     final store = books.store;
@@ -73,17 +76,33 @@ final class BookCatalogRebuild {
 
     validate();
     final saved = await store.savedText(book);
-    if (entry.catalogOmitted != 0 ||
-        entry.chapters.isEmpty ||
-        entry.chapters.any((chapter) => !saved.contains(chapter.id))) {
-      throw const FormatException('需完整下载原目录的所有章节后才能重建');
-    }
+    if (saved.isEmpty) throw const FormatException('请先下载至少一章正文');
     final (text, originals, evidence) = await _mergeOriginals(
       entry,
       token,
       validate,
+      saved,
     );
-    final headings = await _scanHeadings(text, rules, token);
+    if (originals.isEmpty) throw const FormatException('没有可用于重建的非空正文');
+    final skipped =
+        entry.catalogOmitted + entry.chapters.length - originals.length;
+    final headings = await _scanHeadings(
+      text,
+      rules,
+      token,
+      partial: skipped > 0,
+    );
+    if (skipped > 0) {
+      // Sparse downloads often have no headings in the body. Preserve the
+      // source boundaries so unrelated fragments never merge across a gap.
+      final offsets = {for (final h in headings) h.$1};
+      for (final source in originals) {
+        if (!offsets.contains(source.start)) {
+          headings.add((source.start, source.chapter.title));
+        }
+      }
+      headings.sort((a, b) => a.$1.compareTo(b.$1));
+    }
     validate();
     final revision = _digest(
       jsonEncode([
@@ -93,6 +112,7 @@ final class BookCatalogRebuild {
     );
     final catalog = <BookChapter>[];
     final records = <String, List<Map<String, Object?>>>{};
+    final indexBySource = <String, List<int>>{};
     var cursor = 0;
     for (final (index, (start, title)) in headings.indexed) {
       validate();
@@ -104,6 +124,7 @@ final class BookCatalogRebuild {
         book.uri.replace(fragment: '$_prefix$revision-$index'),
       );
       final body = text.substring(start, end);
+      if (body.trim().isEmpty) continue;
       books.requireBook(book, chapter);
       books.chapterPolicy.prepare(book, chapter, body);
       catalog.add(chapter);
@@ -117,6 +138,10 @@ final class BookCatalogRebuild {
         source++
       ) {
         final item = originals[source];
+        (indexBySource[item.chapter.id] ??= []).addAll([
+          (start - item.start).clamp(0, item.end - item.start),
+          catalog.length - 1,
+        ]);
         spans.add({
           'chapter': item.chapter.toJson(),
           'digest': item.digest,
@@ -129,14 +154,45 @@ final class BookCatalogRebuild {
     for (final source in evidence) {
       books.requireDownloadEvidence(source);
     }
+    // Older readers persisted the generated ID. Recover its source before
+    // replacing the only records capable of interpreting that ID.
+    BookLocation? recovered;
+    if (entry.last != null && !entry.chapters.any((c) => c.id == entry.last)) {
+      final old = await this.catalog(book);
+      if (old.any((c) => c.id == entry.last)) {
+        recovered = await counterpart(entry, old, token);
+        if (recovered == null) {
+          throw const FormatException('无法核对上次阅读位置，请先在原目录选择章节。');
+        }
+      }
+    }
     await store.replaceRebuiltCatalog(
       book,
       catalog,
       rules,
       records,
+      indexBySource: indexBySource,
+      recover: recovered == null
+          ? null
+          : (current) async {
+              if (current.last != entry.last ||
+                  current.position != entry.position ||
+                  current.textOffset != entry.textOffset) {
+                throw const FormatException('阅读进度已变化，请重新重建。');
+              }
+              await store.saveReadingPosition(
+                book,
+                recovered!.chapter,
+                recovered.fraction,
+                recovered.offset,
+              );
+            },
       originalIds: entry.chapters.map((chapter) => chapter.id),
+      savedAtStart: saved,
+      skipped: skipped,
       validate: validate,
     );
+    onSkipped?.call(skipped);
     return catalog;
   }
 
@@ -144,16 +200,18 @@ final class BookCatalogRebuild {
     BookShelfEntry entry,
     CancellationToken token,
     void Function() validate,
+    Set<String> saved,
   ) async {
     final merged = StringBuffer();
     final originals = <_Original>[];
     final evidence = <BookDownloadEvidence>{};
     for (final chapter in entry.chapters) {
       validate();
+      if (!saved.contains(chapter.id)) continue;
       final original = await books.offlineText(entry.book, chapter, token);
       final body = original.body;
       if (body == null || body.trim().isEmpty) {
-        throw const FormatException('存在缺失正文，请重新下载后再重建');
+        continue;
       }
       if (original.evidence case final source?) evidence.add(source);
       if (originals.isNotEmpty) merged.write('\n\n');
@@ -172,8 +230,10 @@ final class BookCatalogRebuild {
   Future<String> read(
     Book book,
     BookChapter chapter,
-    CancellationToken token,
-  ) async {
+    CancellationToken token, {
+    void Function(RebuiltPositions)? onPositions,
+  }) async {
+    final spans = <_PositionSpan>[];
     final store = books.store;
     final vault = store.vault;
     final private = await store.isPrivateBook(book.id);
@@ -196,11 +256,8 @@ final class BookCatalogRebuild {
         'start': final int start,
         'end': final int end,
       }) {
-        final original = await books.offlineText(
-          book,
-          BookChapter.fromJson(source),
-          token,
-        );
+        final sourceChapter = BookChapter.fromJson(source);
+        final original = await books.offlineText(book, sourceChapter, token);
         final body = original.body;
         if (body != null &&
             end <= body.length &&
@@ -208,6 +265,15 @@ final class BookCatalogRebuild {
             start < end &&
             _digest(body) == digest) {
           if (buffer.isNotEmpty) buffer.write('\n\n');
+          if (onPositions != null) {
+            spans.add((
+              source: sourceChapter,
+              start: start,
+              end: end,
+              at: buffer.length,
+              layout: _layout(books, book, sourceChapter, body),
+            ));
+          }
           buffer.write(body.substring(start, end));
           if (original.evidence case final source?) evidence.add(source);
           continue;
@@ -225,19 +291,31 @@ final class BookCatalogRebuild {
     for (final source in evidence) {
       books.requireDownloadEvidence(source);
     }
-    return books.chapterPolicy.prepare(book, chapter, buffer.toString());
+    final body = buffer.toString();
+    final prepared = books.chapterPolicy.prepare(book, chapter, body);
+    if (onPositions != null) {
+      onPositions(
+        RebuiltPositions._(
+          chapter,
+          _layout(books, book, chapter, body, prepared: prepared),
+          spans,
+        ),
+      );
+    }
+    return prepared;
   }
 }
 
 String _digest(String body) => sha256.convert(utf8.encode(body)).toString();
 
-typedef _HeadingRequest = (SendPort, String, List<String>);
+typedef _HeadingRequest = (SendPort, String, List<String>, bool);
 
 Future<List<(int, String)>> _scanHeadings(
   String text,
   List<String> patterns,
-  CancellationToken token,
-) async {
+  CancellationToken token, {
+  required bool partial,
+}) async {
   if (patterns.isEmpty ||
       patterns.length > 12 ||
       patterns.any((pattern) => pattern.isEmpty || pattern.length > 300)) {
@@ -252,6 +330,7 @@ Future<List<(int, String)>> _scanHeadings(
       results.sendPort,
       text,
       patterns,
+      partial,
     ));
     final matched = await Future.any<Object?>([
       results.first,
@@ -273,7 +352,7 @@ Future<List<(int, String)>> _scanHeadings(
 }
 
 void _matchHeadings(_HeadingRequest message) {
-  final (output, text, patterns) = message;
+  final (output, text, patterns, partial) = message;
   try {
     final rules = [
       for (final pattern in patterns)
@@ -288,17 +367,19 @@ void _matchHeadings(_HeadingRequest message) {
         final line = text.substring(offset, end).trim();
         if (line.isNotEmpty && rules.any((rule) => rule.hasMatch(line))) {
           final title = bookLabel(line);
-          if (headings.isEmpty && offset > 0) headings.add((0, '序章'));
+          if (!partial && headings.isEmpty && offset > 0) {
+            headings.add((0, '序章'));
+          }
           headings.add((offset, title));
-          if (headings.length > 25000) {
-            output.send('识别出的章节超过 25,000 项，请收紧分章规则');
+          if (headings.length > bookTransferCatalogLimit) {
+            output.send('识别出的章节超过 $bookTransferCatalogLimit 项，请收紧分章规则');
             return;
           }
         }
       }
       offset = end + 1;
     }
-    if (headings.isEmpty) {
+    if (headings.isEmpty && !partial) {
       output.send('没有找到符合规则的标题，请修改分章规则');
       return;
     }

@@ -1,21 +1,37 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../../../core/network/cancellation_token.dart';
+import '../../../core/persistence/metadata_domain.dart';
 import '../../books/data/book_site_check.dart';
 import '../../books/data/book_store.dart';
+import '../../books/data/book_vault.dart';
+import '../../books/data/kindle_text_revision.dart';
+import '../../books/data/local_book.dart';
+import '../../books/data/pdf_text_revision.dart';
+import '../../books/data/rich_book.dart';
 import '../../books/domain/book.dart';
+import '../../books/domain/book_story_entry.dart';
+import '../../books/domain/pdf_reading_anchor.dart';
+import '../../books/domain/rich_document_access.dart';
+import '../../books/domain/rich_work_history.dart';
 import '../../supervision/application/content_policy.dart';
 import '../data/publication_documents.dart';
 import '../data/publication_reading.dart';
 import '../data/publication_space.dart';
 import '../data/publication_store.dart';
 import '../data/publication_transfer.dart';
+import '../data/publication_work_archive_store.dart';
 import '../domain/acquisition_task.dart';
 import '../domain/publication.dart';
 import '../domain/publication_library.dart';
+import '../domain/publication_original_file.dart';
+
+part 'publication_editions.dart';
 
 typedef PublicationOpened = ({
   Book book,
@@ -32,21 +48,46 @@ final class PublicationLibrary {
     this.legacy,
     this.legacyDocuments,
     this.policy,
-    this.bookAllowed,
-  );
+    this.bookAllowed, {
+    this.moduleEnabled,
+  });
   final PublicationStore store;
   final PublicationSpace space;
   final BookStore legacy;
   final Directory legacyDocuments;
   final ContentPolicy policy;
   final bool Function(Book) bookAllowed;
+  final bool Function()? moduleEnabled;
+  late final workArchives = PublicationWorkArchiveStore(space);
+  int _moduleRevision = 0;
+
+  bool get enabled => moduleEnabled?.call() ?? true;
+  int get moduleRevision => _moduleRevision;
+
+  void invalidateModuleAccess() => _moduleRevision++;
+
+  bool moduleAllowed(int revision) => enabled && revision == _moduleRevision;
+
+  void requireEnabled([int? revision]) {
+    if (!moduleAllowed(revision ?? _moduleRevision)) {
+      throw const PublicationFailure(PublicationProblem.moduleDisabled);
+    }
+  }
 
   String get _policy => '1:${bookSitePolicySnapshot(policy)}';
 
   void requireImport(String text) {
+    requireEnabled();
     if (policy.supervision.enabled ||
         policy.supervision.corrupted ||
         !policy.textAllowed(text)) {
+      throw const PublicationFailure(PublicationProblem.blocked);
+    }
+  }
+
+  void requireWorkAccess(Book book) {
+    requireImport('${book.title} ${book.author}');
+    if (!bookAllowed(book) || legacy.vault.isPrivate(book.id)) {
       throw const PublicationFailure(PublicationProblem.blocked);
     }
   }
@@ -63,6 +104,8 @@ final class PublicationLibrary {
   Future<({List<PublicationHolding> entries, int hidden})> _holdings({
     required bool unlisted,
   }) async {
+    final revision = moduleRevision;
+    requireEnabled(revision);
     await store.initialize();
     final books = {
       for (final entry in [
@@ -78,7 +121,8 @@ final class PublicationLibrary {
         : 's.removed=0';
     final rows = await store.db.rows('''
       SELECT s.id,s.edition,s.digest,s.kept,s.added,
-        f.legacy_id,f.placement,f.format,f.bytes,f.last_read,d.group_id,d.finished
+        f.legacy_id,f.placement,f.format,f.bytes,f.last_read,d.group_id,d.finished,
+        EXISTS(SELECT 1 FROM publication_work_archives a WHERE a.holding=s.id) AS has_archive
       FROM publication_shelf s JOIN publication_files f ON f.digest=s.digest
       LEFT JOIN publication_shelf_details d ON d.holding=s.id
       WHERE $selection ORDER BY s.added DESC,s.id''');
@@ -123,9 +167,11 @@ final class PublicationLibrary {
           groupId: row['group_id'] as String?,
           finished: row['finished'] == 1,
           legacyId: id,
+          hasWorkArchive: row['has_archive'] == 1,
         ),
       );
     }
+    requireEnabled(revision);
     return (entries: results, hidden: hidden);
   }
 
@@ -158,6 +204,8 @@ final class PublicationLibrary {
   }
 
   Future<void> attachLegacy(Book book) async {
+    final revision = moduleRevision;
+    requireEnabled(revision);
     await store.initialize();
     final format = await _legacyFormat(book);
     if (format == null ||
@@ -189,6 +237,7 @@ final class PublicationLibrary {
       );
       await _hold(_legacyEdition(book), digest, attached: true);
       store.db.beforeCommit(() {
+        requireEnabled(revision);
         if (!bookAllowed(book) ||
             (legacy.vault.isPrivate(book.id) && !legacy.vault.unlocked)) {
           throw const PublicationFailure(PublicationProblem.blocked);
@@ -362,7 +411,9 @@ final class PublicationLibrary {
     final id = note['id'];
     if (id is! String || id.isEmpty) return;
     await store.db.write(
-      'INSERT OR IGNORE INTO publication_notes VALUES(?,?,?,?,?,?,?)',
+      'INSERT OR IGNORE INTO publication_notes '
+      '(id,digest,section,fraction,excerpt,text,created,source_offset,pdf_anchor) '
+      'VALUES(?,?,?,?,?,?,?,?,?)',
       [
         publicationId('$digest:$id'),
         digest,
@@ -371,6 +422,11 @@ final class PublicationLibrary {
         publicationLabel(note['quote'], max: 1200),
         publicationLabel(note['note'], max: 4000),
         note['created'] is int ? note['created'] : publicationNow(),
+        decodeRichSourceOffset(note['offset']),
+        if (PdfReadingAnchor.decode(note['pdfAnchor']) case final anchor?)
+          jsonEncode(anchor.toJson())
+        else
+          null,
       ],
     );
   }
@@ -382,17 +438,22 @@ final class PublicationLibrary {
     String owner,
     CancellationToken token, {
     PublicationEdition? edition,
+    String? originalName,
     String? pdfPassword,
     bool downloaded = false,
     void Function()? authorize,
     AcquisitionTask? task,
     Future<void> Function()? confirmSource,
     bool retainArchive = false,
+    bool exactFormat = false,
+    Future<void> Function(Book, int)? publishMetadata,
   }) async {
     final snapshot = _policy;
+    final revision = moduleRevision;
     void check([String text = '']) {
       token.check();
       authorize?.call();
+      requireEnabled(revision);
       requireImport(text);
       if (snapshot != _policy) {
         throw const PublicationFailure(PublicationProblem.blocked);
@@ -403,7 +464,9 @@ final class PublicationLibrary {
     final bytes = await file.length();
     final digest = await publicationFileDigest(file, token);
     final detected = await detectPublicationFormat(file);
-    if (detected == null || !format.accepts(detected)) {
+    if (detected == null ||
+        !format.accepts(detected) ||
+        exactFormat && detected != format) {
       throw const PublicationFailure(PublicationProblem.invalid);
     }
     // MOBI and AZW can contain identical bytes. Key the managed suffix
@@ -420,7 +483,7 @@ final class PublicationLibrary {
     final selected =
         edition ??
         PublicationEdition(
-          id: publicationId('local:$digest'),
+          id: publicationLocalEditionId(digest),
           title: admission.title,
           author: admission.author,
         );
@@ -448,6 +511,10 @@ final class PublicationLibrary {
       task: task,
       confirmSource: confirmSource,
       retainArchive: retainArchive,
+      originalName: publicationOriginalFilename(originalName, storedFormat),
+      publishMetadata: publishMetadata == null
+          ? null
+          : () => publishMetadata(book, admission.chapters.length),
     );
     return digest;
   }
@@ -467,6 +534,8 @@ final class PublicationLibrary {
     AcquisitionTask? task,
     Future<void> Function()? confirmSource,
     required bool retainArchive,
+    required String? originalName,
+    Future<void> Function()? publishMetadata,
   }) async {
     final target = space.managedFile(digest, format);
     await target.parent.create(recursive: true);
@@ -514,12 +583,18 @@ final class PublicationLibrary {
             ],
           );
           await _hold(edition, digest);
+          await _rememberOriginal(
+            book,
+            publicationHoldingId(edition.id, digest),
+            originalName,
+          );
           if (moved) await _commitSpace(owner, bytes);
           await store.db.write(
             'DELETE FROM publication_imports WHERE owner=?',
             [owner],
           );
           await confirmSource?.call();
+          await publishMetadata?.call();
           if (task != null) {
             await store.updateTask(
               task,
@@ -533,6 +608,7 @@ final class PublicationLibrary {
           store.db.beforeCommit(check);
         },
         tables: {
+          if (originalName != null || publishMetadata != null) 'app_meta',
           'publication_files',
           'publication_shelf',
           'publication_space',
@@ -609,7 +685,7 @@ final class PublicationLibrary {
     'INSERT INTO publication_shelf(id,edition,digest,added) VALUES(?,?,?,?) '
     'ON CONFLICT(id) DO UPDATE SET removed=0',
     [
-      publicationId('${edition.id}:$digest'),
+      publicationHoldingId(edition.id, digest),
       attached ? null : jsonEncode(edition.toJson()..remove('candidates')),
       digest,
       publicationNow(),
@@ -621,6 +697,8 @@ final class PublicationLibrary {
     CancellationToken token, {
     String? password,
   }) async {
+    final revision = moduleRevision;
+    requireEnabled(revision);
     final book = publicationReaderBook(
       holding.digest,
       holding.format,
@@ -631,6 +709,7 @@ final class PublicationLibrary {
       throw const PublicationFailure(PublicationProblem.blocked);
     }
     final (fileState, file, lease) = await store.db.atomic(() async {
+      requireEnabled(revision);
       final state = await _fileState(holding.digest);
       if (state == null || state['placement'] == null) {
         throw const PublicationFailure(PublicationProblem.missing);
@@ -640,6 +719,7 @@ final class PublicationLibrary {
     }, tables: {'publication_leases'});
     final snapshot = _policy;
     bool allowed() =>
+        moduleAllowed(revision) &&
         snapshot == _policy &&
         bookAllowed(book) &&
         (!legacy.vault.isPrivate(book.id) || legacy.vault.unlocked);
@@ -672,6 +752,7 @@ final class PublicationLibrary {
         password: password,
         scan: !cached,
         prepareReader: holding.format.isKindle,
+        expectedKindleDigest: holding.format.isKindle ? holding.digest : null,
       );
       final checked = (
         title: admission.title,
@@ -701,6 +782,45 @@ final class PublicationLibrary {
     } catch (_) {
       await space.unlease(lease);
       rethrow;
+    }
+  }
+
+  Future<String?> originalFilename(
+    PublicationHolding holding,
+    PublicationOpened opened,
+  ) async {
+    requireImport(opened.book.title);
+    if (opened.book.uri.path != holding.digest || !opened.allowed()) {
+      throw const PublicationFailure(PublicationProblem.blocked);
+    }
+    final raw = await legacy.readBookValue(
+      opened.book,
+      _originalKey(opened.book, holding.id),
+    );
+    requireImport(opened.book.title);
+    if (!opened.allowed()) {
+      throw const PublicationFailure(PublicationProblem.blocked);
+    }
+    final name = raw is String
+        ? publicationOriginalFilename(raw, holding.format)
+        : null;
+    return name != null && name == raw && policy.textAllowed(name)
+        ? name
+        : null;
+  }
+
+  String _originalKey(Book book, String holdingId) =>
+      'publication_original:${book.id}:$holdingId';
+
+  Future<void> _rememberOriginal(
+    Book book,
+    String holdingId,
+    String? name,
+  ) async {
+    if (name == null || !policy.textAllowed(name)) return;
+    final key = _originalKey(book, holdingId);
+    if (await legacy.readBookValue(book, key) == null) {
+      await legacy.writeBookValue(book, key, name);
     }
   }
 
@@ -764,6 +884,24 @@ final class PublicationLibrary {
     'UPDATE publication_shelf SET kept=? WHERE id=?',
     [value ? 1 : 0, entry.id],
   );
+
+  Future<void> removeWorkArchive(PublicationHolding holding) async {
+    final revision = moduleRevision;
+    await legacy.vault.ensureLoaded();
+    final book = publicationReaderBook(
+      holding.digest,
+      holding.format,
+      holding.edition.title,
+      holding.edition.author,
+    );
+    void check() {
+      requireEnabled(revision);
+      requireWorkAccess(book);
+    }
+
+    check();
+    await workArchives.remove(holding.id, check);
+  }
 
   Future<void> deleteFile(
     PublicationHolding entry, {

@@ -1,14 +1,16 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../domain/reading_mark.dart';
 import 'reader_curl.dart';
+import 'reader_input.dart';
 import 'reading_mark_span.dart';
 import 'reading_mark_tools.dart';
 import 'reader_style.dart';
+
+export 'reader_input.dart' show ReaderTapZones;
 
 /// Positions from older builds contain only a fraction of the chapter.
 typedef ReaderProgress = ({double fraction, int? offset, int page, int pages});
@@ -52,6 +54,7 @@ final class _ReaderLayout {
     this.scaler,
     this.direction, {
     this.headingEnd = 0,
+    this.paragraphSpacing = 0,
     this.textAlign = TextAlign.start,
   }) {
     for (final _ in _paginate()) {
@@ -66,6 +69,7 @@ final class _ReaderLayout {
     this.scaler,
     this.direction, {
     this.headingEnd = 0,
+    this.paragraphSpacing = 0,
     this.textAlign = TextAlign.start,
   });
 
@@ -155,6 +159,7 @@ final class _ReaderLayout {
   final TextScaler scaler;
   final TextDirection direction;
   final int headingEnd;
+  final double paragraphSpacing;
   final TextAlign textAlign;
   final slices = <_ReadingSlice>[];
   late final double totalHeight;
@@ -231,7 +236,27 @@ final class _ReaderLayout {
     TextRange? highlight,
     Color? highlightColor,
   }) {
+    // Only the first line after a hard break gets extra leading. Styling
+    // its first grapheme keeps selection, search and speech in source offsets.
+    final starts = <int, int>{};
+    if (paragraphSpacing > 0) {
+      final part = text.substring(start, end);
+      for (final match in RegExp(
+        r'\n+([^\r\n])',
+        unicode: true,
+      ).allMatches(part)) {
+        final offset = match.end - match[1]!.length;
+        final length = part
+            .substring(offset, math.min(offset + 64, part.length))
+            .characters
+            .first
+            .length;
+        starts[start + offset] = start + offset + length;
+      }
+    }
     final boundaries = <int>{
+      ...starts.keys,
+      ...starts.values,
       start,
       end,
       if (headingEnd > start && headingEnd < end) headingEnd,
@@ -247,6 +272,11 @@ final class _ReaderLayout {
           TextSpan(
             text: text.substring(boundaries[i - 1], boundaries[i]),
             style: TextStyle(
+              height: starts.containsKey(boundaries[i - 1])
+                  ? (style.height ?? 1.5) +
+                        paragraphSpacing /
+                            math.max(1, scaler.scale(style.fontSize ?? 21))
+                  : null,
               fontSize: boundaries[i - 1] < headingEnd
                   ? (style.fontSize ?? 21) + 5
                   : null,
@@ -282,12 +312,19 @@ class ReaderViewport extends StatefulWidget {
     required this.canCross,
     required this.onBoundary,
     required this.onSelection,
+    this.onReadSelection,
+    this.onCreativeSelection,
+    this.onStorySelection,
+    this.readingSelectionLabel = '阅读选区',
+    this.onSpeakSelection,
     required this.onAnnotate,
     this.onCleanup,
     this.onMark,
     this.marks = const [],
     this.highlight,
     this.align = TextAlign.start,
+    this.selecting = false,
+    this.paragraphSpacing = 0,
   });
 
   final String text;
@@ -297,7 +334,7 @@ class ReaderViewport extends StatefulWidget {
   final ReaderTurnMode mode;
   final bool animate;
   final bool texture;
-  final double margin;
+  final double margin, paragraphSpacing;
   final ReaderProgress initial;
   final TextRange? highlight;
   final TextAlign align;
@@ -305,10 +342,16 @@ class ReaderViewport extends StatefulWidget {
   final bool Function(int direction) canCross;
   final ValueChanged<int> onBoundary;
   final ValueChanged<String> onSelection;
-  final VoidCallback onAnnotate;
+  final ValueChanged<ReadingRange>? onReadSelection;
+  final ValueChanged<ReadingRange>? onCreativeSelection;
+  final ValueChanged<ReadingRange>? onStorySelection;
+  final String readingSelectionLabel;
+  final ValueChanged<ReadingRange>? onSpeakSelection;
+  final VoidCallback? onAnnotate;
   final VoidCallback? onCleanup;
   final void Function(ReadingRange, ReadingMarkStyle?)? onMark;
   final List<ReadingMark> marks;
+  final bool selecting;
 
   @override
   State<ReaderViewport> createState() => ReaderViewportState();
@@ -317,6 +360,7 @@ class ReaderViewport extends StatefulWidget {
 class ReaderViewportState extends State<ReaderViewport> {
   final _markSpans = ReadingMarkSpans();
   final _curl = GlobalKey<ReaderCurlState>();
+  final _paperKey = GlobalKey();
   final _selectionArea = GlobalKey<SelectionAreaState>();
   PageController? _pager;
   ScrollController? _scroller;
@@ -327,10 +371,19 @@ class ReaderViewportState extends State<ReaderViewport> {
   late ReaderProgress _progress = widget.initial;
   int _index = 0;
   double _overscroll = 0;
+  bool _hasSelection = false;
   bool _startEdge = false, _endEdge = false;
   bool get _scrolling => widget.mode == ReaderTurnMode.scroll;
   bool get _animate =>
       widget.animate && !MediaQuery.disableAnimationsOf(context);
+
+  int? get selectionOffset => _markSpans.selectedRange()?.start;
+
+  void clearSelection() =>
+      _selectionArea.currentState?.selectableRegion.clearSelection();
+
+  bool turnOnWheel(int direction) =>
+      !_scrolling || readerAtScrollBoundary(_scroller, direction);
 
   void jump(double fraction) {
     final layout = _layout;
@@ -344,7 +397,10 @@ class ReaderViewportState extends State<ReaderViewport> {
 
   void jumpToOffset(int offset) {
     final layout = _layout;
-    if (layout == null) return;
+    if (layout == null || _pendingLayoutKey != null) {
+      _progress = readerProgress(_progress.fraction, offset: offset);
+      return;
+    }
     if (_scrolling) {
       _jumpScroll(layout.pixelsForOffset(offset, center: true));
     } else {
@@ -378,15 +434,15 @@ class ReaderViewportState extends State<ReaderViewport> {
     return true;
   }
 
-  void turn(int direction) {
+  void turn(int direction, {bool immediate = false}) {
     final layout = _layout;
     if (layout == null) return;
     if (_scrolling) {
-      _scrollPage(direction);
+      _scrollPage(direction, immediate: immediate);
       return;
     }
     if (widget.mode == ReaderTurnMode.curl) {
-      _curl.currentState?.turn(direction);
+      _curl.currentState?.turn(direction, immediate: immediate);
       return;
     }
     final next = _index + direction;
@@ -396,7 +452,7 @@ class ReaderViewportState extends State<ReaderViewport> {
     }
     final pager = _pager;
     if (pager == null || !pager.hasClients) return;
-    if (_animate) {
+    if (_animate && !immediate) {
       pager.animateToPage(
         next,
         duration: const Duration(milliseconds: 225),
@@ -407,7 +463,7 @@ class ReaderViewportState extends State<ReaderViewport> {
     }
   }
 
-  void _scrollPage(int direction) {
+  void _scrollPage(int direction, {required bool immediate}) {
     final controller = _scroller;
     if (controller == null || !controller.hasClients) return;
     final position = controller.position;
@@ -423,7 +479,7 @@ class ReaderViewportState extends State<ReaderViewport> {
           position.minScrollExtent,
           position.maxScrollExtent,
         );
-    if (_animate) {
+    if (_animate && !immediate) {
       controller.animateTo(
         target,
         duration: const Duration(milliseconds: 190),
@@ -458,8 +514,6 @@ class ReaderViewportState extends State<ReaderViewport> {
     final layout = _layout!;
     if (index == _index) return;
     setState(() => _index = index);
-    _selectionArea.currentState?.selectableRegion.clearSelection();
-    widget.onSelection('');
     _publish(_pageProgress(layout));
   }
 
@@ -507,9 +561,11 @@ class ReaderViewportState extends State<ReaderViewport> {
       final distance = _overscroll;
       _overscroll = 0;
       _startEdge = _endEdge = false;
-      if (distance.abs() >= 42) {
+      if (!widget.selecting && !_hasSelection && distance.abs() >= 42) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) widget.onBoundary(distance > 0 ? 1 : -1);
+          if (mounted && !widget.selecting && !_hasSelection) {
+            widget.onBoundary(distance > 0 ? 1 : -1);
+          }
         });
       }
     }
@@ -528,6 +584,7 @@ class ReaderViewportState extends State<ReaderViewport> {
     final key = (
       widget.text,
       widget.titleLength,
+      widget.paragraphSpacing,
       widget.style,
       size,
       scaler,
@@ -548,6 +605,7 @@ class ReaderViewportState extends State<ReaderViewport> {
         scaler,
         direction,
         headingEnd: widget.titleLength,
+        paragraphSpacing: widget.paragraphSpacing,
         textAlign: widget.align,
       );
       _layoutKey = key;
@@ -612,6 +670,7 @@ class ReaderViewportState extends State<ReaderViewport> {
       scaler,
       direction,
       headingEnd: widget.titleLength,
+      paragraphSpacing: widget.paragraphSpacing,
       textAlign: widget.align,
     );
     bool current() => mounted && _layoutGeneration == generation;
@@ -648,13 +707,23 @@ class ReaderViewportState extends State<ReaderViewport> {
         highlight: widget.highlight,
         highlightColor: widget.palette.accent.withValues(alpha: .28),
       ),
+      // Match the TextPainter without inheriting the surrounding UI font.
+      style: const TextStyle(inherit: false),
       textAlign: widget.align,
       maxLines: page.lines,
       overflow: TextOverflow.clip,
     );
-    return widget.onMark == null
-        ? text
-        : ReadingMarkSpan(_markSpans, page.start, page.visibleEnd, text);
+    return MouseRegion(
+      cursor: SystemMouseCursors.text,
+      child:
+          widget.onMark == null &&
+              widget.onSpeakSelection == null &&
+              widget.onReadSelection == null &&
+              widget.onCreativeSelection == null &&
+              widget.onStorySelection == null
+          ? text
+          : ReadingMarkSpan(_markSpans, page.start, page.visibleEnd, text),
+    );
   }
 
   Widget _pageText(int index, EdgeInsets padding) => Padding(
@@ -664,14 +733,59 @@ class ReaderViewportState extends State<ReaderViewport> {
 
   Widget _selectable(Widget child) => SelectionArea(
     key: _selectionArea,
-    onSelectionChanged: (selection) =>
-        widget.onSelection(selection?.plainText ?? ''),
+    onSelectionChanged: (selection) {
+      final text = selection?.plainText ?? '';
+      _hasSelection = text.isNotEmpty;
+      widget.onSelection(text);
+    },
     contextMenuBuilder: (context, region) {
       final range = _markSpans.selectedRange();
       return AdaptiveTextSelectionToolbar.buttonItems(
         anchors: region.contextMenuAnchors,
         buttonItems: [
-          ...region.contextMenuButtonItems,
+          ...region.contextMenuButtonItems.where(
+            (item) => item.type == ContextMenuButtonType.copy,
+          ),
+          if (widget.onSpeakSelection != null && range != null)
+            ContextMenuButtonItem(
+              label: '朗读选区',
+              onPressed: () {
+                region.hideToolbar();
+                widget.onSpeakSelection!(range);
+              },
+            ),
+          if (widget.onAnnotate case final annotate?)
+            ContextMenuButtonItem(
+              label: '摘录或写笔记',
+              onPressed: () {
+                annotate();
+                ContextMenuController.removeAny();
+              },
+            ),
+          if (widget.onReadSelection != null && range != null)
+            ContextMenuButtonItem(
+              label: widget.readingSelectionLabel,
+              onPressed: () {
+                region.hideToolbar();
+                widget.onReadSelection!(range);
+              },
+            ),
+          if (widget.onCreativeSelection != null && range != null)
+            ContextMenuButtonItem(
+              label: '创意改写',
+              onPressed: () {
+                region.hideToolbar();
+                widget.onCreativeSelection!(range);
+              },
+            ),
+          if (widget.onStorySelection != null && range != null)
+            ContextMenuButtonItem(
+              label: '记录设定依据',
+              onPressed: () {
+                region.hideToolbar();
+                widget.onStorySelection!(range);
+              },
+            ),
           if (widget.onMark != null &&
               range != null &&
               range.end - range.start <= 1200)
@@ -687,12 +801,8 @@ class ReaderViewportState extends State<ReaderViewport> {
                 ContextMenuController.removeAny();
               },
             ),
-          ContextMenuButtonItem(
-            label: '摘录或写笔记',
-            onPressed: () {
-              widget.onAnnotate();
-              ContextMenuController.removeAny();
-            },
+          ...region.contextMenuButtonItems.where(
+            (item) => item.type != ContextMenuButtonType.copy,
           ),
         ],
       );
@@ -710,7 +820,7 @@ class ReaderViewportState extends State<ReaderViewport> {
     builder: (context, constraints) {
       final scaler = MediaQuery.textScalerOf(context);
       final direction = Directionality.of(context);
-      final side = math.max(widget.margin, (constraints.maxWidth - 840) / 2);
+      final side = readerBodyInset(constraints.maxWidth, widget.margin);
       final pagePadding = EdgeInsets.fromLTRB(side, 8, side, 30);
       final size = Size(
         math.max(1, constraints.maxWidth - pagePadding.horizontal),
@@ -719,6 +829,7 @@ class ReaderViewportState extends State<ReaderViewport> {
       final key = (
         widget.text,
         widget.titleLength,
+        widget.paragraphSpacing,
         widget.style,
         size,
         scaler,
@@ -752,160 +863,86 @@ class ReaderViewportState extends State<ReaderViewport> {
     // The scroll or curl recognizer receives a horizontal drag before the
     // selection area. Long presses and mouse selection still reach the text.
     return ClipRect(
-      child: _selectable(switch (widget.mode) {
-        ReaderTurnMode.curl => ReaderCurl(
-          key: _curl,
-          paper: widget.palette.paper,
-          background: ReaderPaperSurface(
-            palette: widget.palette,
-            texture: widget.texture,
+      child: readerSelectionSurface(
+        context,
+        _paperKey,
+        switch (widget.mode) {
+          ReaderTurnMode.curl => ReaderCurl(
+            key: _curl,
+            paper: widget.palette.paper,
+            background: ReaderPaperSurface(
+              palette: widget.palette,
+              texture: widget.texture,
+            ),
+            animate: _animate,
+            allowDrag: !widget.selecting,
+            page: _index,
+            canTurn: (delta) {
+              if (_hasSelection) return false;
+              final target = _index + delta;
+              return target >= 0 && target < layout.slices.length ||
+                  widget.canCross(delta);
+            },
+            onTurn: (delta) {
+              final target = _index + delta;
+              if (target >= 0 && target < layout.slices.length) {
+                _pageChanged(target);
+              } else {
+                widget.onBoundary(delta);
+              }
+            },
+            pageBuilder: (index, selectable) {
+              if (index < 0 || index >= layout.slices.length) {
+                return const SizedBox.expand();
+              }
+              final page = _pageText(index, pagePadding);
+              return selectable
+                  ? page
+                  : SelectionContainer.disabled(child: page);
+            },
           ),
-          animate: _animate,
-          page: _index,
-          canTurn: (delta) {
-            final target = _index + delta;
-            return target >= 0 && target < layout.slices.length ||
-                widget.canCross(delta);
-          },
-          onTurn: (delta) {
-            final target = _index + delta;
-            if (target >= 0 && target < layout.slices.length) {
-              _pageChanged(target);
-            } else {
-              widget.onBoundary(delta);
-            }
-          },
-          pageBuilder: (index, selectable) {
-            if (index < 0 || index >= layout.slices.length) {
-              return const SizedBox.expand();
-            }
-            final page = _pageText(index, pagePadding);
-            return selectable ? page : SelectionContainer.disabled(child: page);
-          },
-        ),
-        ReaderTurnMode.scroll => Padding(
-          padding: pagePadding,
-          child: NotificationListener<ScrollNotification>(
-            onNotification: _onScroll,
-            child: Scrollbar(
-              controller: _scroller,
-              child: ListView.builder(
-                key: ValueKey(_scroller),
+          ReaderTurnMode.scroll => Padding(
+            padding: pagePadding,
+            child: NotificationListener<ScrollNotification>(
+              onNotification: _onScroll,
+              child: Scrollbar(
                 controller: _scroller,
-                physics: _physics,
-                padding: EdgeInsets.zero,
-                itemCount: layout.slices.length,
-                itemExtentBuilder: (index, _) => index < layout.slices.length
-                    ? layout.slices[index].height
-                    : null,
-                itemBuilder: (_, index) =>
-                    Align(alignment: Alignment.topLeft, child: _text(index)),
+                child: ListView.builder(
+                  key: ValueKey(_scroller),
+                  controller: _scroller,
+                  physics: _physics,
+                  padding: EdgeInsets.zero,
+                  itemCount: layout.slices.length,
+                  itemExtentBuilder: (index, _) => index < layout.slices.length
+                      ? layout.slices[index].height
+                      : null,
+                  itemBuilder: (_, index) =>
+                      Align(alignment: Alignment.topLeft, child: _text(index)),
+                ),
               ),
             ),
           ),
-        ),
-        _ => NotificationListener<ScrollNotification>(
-          onNotification: _onScroll,
-          child: PageView.builder(
-            key: ValueKey(_pager),
-            controller: _pager,
-            physics: _physics,
-            scrollDirection: widget.mode.horizontal
-                ? Axis.horizontal
-                : Axis.vertical,
-            itemCount: layout.slices.length,
-            onPageChanged: _pageChanged,
-            itemBuilder: (_, index) => _pageText(index, pagePadding),
+          _ => NotificationListener<ScrollNotification>(
+            onNotification: _onScroll,
+            child: PageView.builder(
+              key: ValueKey(_pager),
+              controller: _pager,
+              physics: widget.selecting
+                  ? const NeverScrollableScrollPhysics()
+                  : _physics,
+              scrollDirection: widget.mode.horizontal
+                  ? Axis.horizontal
+                  : Axis.vertical,
+              itemCount: layout.slices.length,
+              onPageChanged: _pageChanged,
+              itemBuilder: (_, index) =>
+                  ReaderSelectionPage(child: _pageText(index, pagePadding)),
+            ),
           ),
-        ),
-      }),
+        },
+        selecting: widget.selecting,
+        wrap: _selectable,
+      ),
     );
   }
-}
-
-/// Pointer taps coexist with text selection and the viewport's drag gestures.
-class ReaderTapZones extends StatefulWidget {
-  const ReaderTapZones({
-    super.key,
-    required this.horizontal,
-    this.reverse = false,
-    this.tapRevision,
-    required this.selectionActive,
-    required this.onTurn,
-    required this.onMenu,
-    required this.child,
-  });
-  final bool horizontal, reverse;
-  final int Function()? tapRevision;
-  final bool Function() selectionActive;
-  final ValueChanged<int> onTurn;
-  final VoidCallback onMenu;
-  final Widget child;
-
-  @override
-  State<ReaderTapZones> createState() => _ReaderTapZonesState();
-}
-
-class _ReaderTapZonesState extends State<ReaderTapZones> {
-  PointerDownEvent? _start;
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) => Listener(
-      behavior: HitTestBehavior.opaque,
-      onPointerDown: (event) {
-        if (_start != null || widget.selectionActive()) {
-          _start = null;
-        } else if (event.buttons == kPrimaryButton) {
-          _start = event;
-        }
-      },
-      onPointerMove: (event) {
-        final start = _start;
-        if (start != null &&
-            start.pointer == event.pointer &&
-            (event.position - start.position).distance > 12) {
-          _start = null;
-        }
-      },
-      onPointerCancel: (_) => _start = null,
-      onPointerUp: (event) {
-        final start = _start;
-        _start = null;
-        if (start == null ||
-            start.pointer != event.pointer ||
-            event.timeStamp - start.timeStamp >
-                const Duration(milliseconds: 340) ||
-            widget.selectionActive()) {
-          return;
-        }
-        final fraction = widget.horizontal
-            ? event.localPosition.dx / constraints.maxWidth
-            : event.localPosition.dy / constraints.maxHeight;
-        void dispatch() {
-          if (fraction < .28) {
-            widget.onTurn(widget.reverse ? 1 : -1);
-          } else if (fraction > .72) {
-            widget.onTurn(widget.reverse ? -1 : 1);
-          } else {
-            widget.onMenu();
-          }
-        }
-
-        final revision = widget.tapRevision?.call();
-        if (revision == null) {
-          dispatch();
-        } else {
-          scheduleMicrotask(() {
-            if (mounted &&
-                widget.tapRevision?.call() == revision &&
-                !widget.selectionActive()) {
-              dispatch();
-            }
-          });
-        }
-      },
-      child: widget.child,
-    ),
-  );
 }

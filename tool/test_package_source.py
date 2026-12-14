@@ -27,7 +27,7 @@ class PackageSourceTest(unittest.TestCase):
     def write(self, name, text):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding='utf-8')
+        path.write_bytes(text.encode('utf-8'))
 
     def archive(self):
         with patch.object(package_source, 'ROOT', self.root):
@@ -52,6 +52,39 @@ class PackageSourceTest(unittest.TestCase):
         (self.root / 'lib/main.dart').unlink()
         with ZipFile(self.archive()) as archive:
             self.assertEqual(archive.read('lib/main.dart'), self.git('show', ':lib/main.dart'))
+
+    def test_release_rejects_mixed_staging_and_built_assets(self):
+        self.write('pubspec.yaml', 'version: 1.2.3+4\nflutter:\n  assets:\n    - assets/live/\n')
+        for name in ('LICENSE', 'NOTICE.md', 'README.md', 'assets/live/list.json'):
+            self.write(name, 'reviewed')
+        self.git('add', '.')
+        source = self.archive()
+        name = 'assets/live/list.json'
+        self.write('build/data/flutter_assets/' + name, 'reviewed')
+        package = self.root / 'test.apk'
+        with ZipFile(package, 'w') as apk:
+            apk.writestr('assets/flutter_assets/' + name, 'reviewed')
+        with patch.object(package_source, 'ROOT', self.root):
+            def verify():
+                package_source.verify_release(source, self.root / 'build', [package])
+
+            verify()
+            self.write('README.md', 'unstaged')
+            with self.assertRaisesRegex(SystemExit, 'stage release inputs'):
+                verify()
+            self.write('README.md', 'reviewed')
+            self.write('build/data/flutter_assets/' + name, 'old')
+            with self.assertRaisesRegex(SystemExit, 'Rebuild Windows'):
+                verify()
+            self.write('build/data/flutter_assets/' + name, 'reviewed')
+            with ZipFile(package, 'w') as apk:
+                apk.writestr('assets/flutter_assets/' + name, 'old')
+            with self.assertRaisesRegex(SystemExit, 'Rebuild test.apk'):
+                verify()
+            self.write('lib/main.dart', 'new code')
+            self.git('add', 'lib/main.dart')
+            with self.assertRaisesRegex(SystemExit, 'stale file'):
+                verify()
 
     def test_staged_signing_key_is_rejected(self):
         self.write('android/signing.jks', 'not a real key')

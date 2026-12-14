@@ -11,23 +11,42 @@ final class AppBackDispatcher extends RootBackButtonDispatcher {
     required this.platform,
     required this.shutdown,
     required this.closeDrawer,
+    this.returnToRoot,
+    this.leaveFullscreen,
   });
 
   final GoRouter router;
   final PlatformServices platform;
   final Future<void> Function() shutdown;
   final bool Function() closeDrawer;
+  final VoidCallback? returnToRoot;
+  final Future<bool> Function()? leaveFullscreen;
   bool _dialogOpen = false;
   bool _exiting = false;
+  bool _handlingBack = false;
 
   @override
-  Future<bool> invokeCallback(Future<bool> defaultValue) async {
-    if (_exiting) return true;
-    if (closeDrawer()) return true;
-    if (await super.invokeCallback(defaultValue)) return true;
-    if (!platform.android) return false;
-    unawaited(confirmExit());
-    return true;
+  Future<bool> invokeCallback(Future<bool> defaultValue) =>
+      _handle(defaultValue);
+
+  Future<bool> invokeEscape() => _handle(Future.value(false), escape: true);
+
+  Future<bool> _handle(Future<bool> defaultValue, {bool escape = false}) async {
+    if (_exiting || _handlingBack) return true;
+    _handlingBack = true;
+    try {
+      if (closeDrawer()) return true;
+      if (await super.invokeCallback(defaultValue)) return true;
+      if (escape && await leaveFullscreen?.call() == true) return true;
+      if (returnToRoot != null && router.state.uri.path != '/discover') {
+        returnToRoot!();
+        return true;
+      }
+      unawaited(confirmExit());
+      return true;
+    } finally {
+      _handlingBack = false;
+    }
   }
 
   Future<void> confirmExit() async {
@@ -57,8 +76,13 @@ final class AppBackDispatcher extends RootBackButtonDispatcher {
       );
       if (confirmed != true || !context.mounted) return;
       _exiting = true;
-      await shutdown();
-      await SystemNavigator.pop();
+      final desktop = platform.desktop;
+      if (desktop != null) {
+        await desktop.closeWindow(force: true);
+      } else {
+        await shutdown();
+        await SystemNavigator.pop();
+      }
     } catch (error, stack) {
       _exiting = false;
       FlutterError.reportError(

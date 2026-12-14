@@ -1,6 +1,25 @@
 part of 'book_store.dart';
 
 extension BookStoreOffline on BookStore {
+  Future<Set<String>> provenTextVersions(Book book, BookChapter chapter) =>
+      bookValueSuffixes(
+        book,
+        'books_proven_text_record:${book.id}:${chapter.id}:',
+      );
+
+  Future<Set<String>> bookValueSuffixes(Book book, String prefix) async {
+    final private = await isPrivateBook(book.id);
+    if (private && !vault.unlocked) return {};
+    final storedPrefix = private ? '${BookVault.dataPrefix}$prefix' : prefix;
+    final rows = await db.rows('SELECT key FROM app_meta WHERE key GLOB ?', [
+      '$storedPrefix*',
+    ]);
+    return {
+      for (final row in rows)
+        (row['key'] as String).substring(storedPrefix.length),
+    };
+  }
+
   Future<void> saveText(Book book, BookChapter chapter, String text) async {
     await saveTexts(book, {chapter: text});
   }
@@ -55,30 +74,44 @@ extension BookStoreOffline on BookStore {
     }, tables: {'app_meta'});
   }
 
-  Future<List<Map>> annotations(Book book) async {
+  String _notesKey(Book book, String? scope) => scope == null
+      ? 'books_notes:${book.id}'
+      : editionReadingKey(book, scope, EditionReadingRecord.annotations);
+
+  Future<List<Map>> annotations(Book book, {String? editionScope}) async {
+    final key = _notesKey(book, editionScope);
     if (await isPrivateBook(book.id)) {
       if (!vault.unlocked) return [];
-      final raw = await vault.readStrict('books_notes:${book.id}');
+      final raw = await vault.readStrict(key);
       return raw is List ? raw.whereType<Map>().toList() : [];
     }
-    final raw = await read('books_notes:${book.id}');
+    final raw = await read(key);
     return raw is List ? raw.whereType<Map>().toList() : [];
   }
 
-  Future<void> addAnnotation(Book book, Map<String, Object?> entry) async {
+  Future<void> addAnnotation(
+    Book book,
+    Map<String, Object?> entry, {
+    String? editionScope,
+    bool Function()? allowed,
+  }) async {
     await vault.ensureLoaded();
     await db.atomic(
       () async {
         final private = vault.isPrivate(book.id);
-        final entries = await annotations(book);
+        final entries = await annotations(book, editionScope: editionScope);
         if (entries.length >= 1000) {
           throw const FormatException('每本书最多保存 1000 条记录');
         }
         final next = [entry, ...entries];
+        final key = _notesKey(book, editionScope);
+        if (allowed != null) {
+          db.beforeCommit(() => _requireReadingWrite(allowed));
+        }
         if (private) {
-          await vault.write('books_notes:${book.id}', next);
+          await vault.write(key, next);
         } else {
-          await write('books_notes:${book.id}', next);
+          await write(key, next);
         }
       },
       tables: {'app_meta'},
@@ -86,17 +119,22 @@ extension BookStoreOffline on BookStore {
     );
   }
 
-  Future<void> deleteAnnotation(Book book, String id) async {
+  Future<void> deleteAnnotation(
+    Book book,
+    String id, {
+    String? editionScope,
+  }) async {
     await vault.ensureLoaded();
     await db.atomic(
       () async {
         final private = vault.isPrivate(book.id);
-        final entries = await annotations(book);
+        final entries = await annotations(book, editionScope: editionScope);
         final next = entries.where((e) => e['id'] != id).toList();
+        final key = _notesKey(book, editionScope);
         if (private) {
-          await vault.write('books_notes:${book.id}', next);
+          await vault.write(key, next);
         } else {
-          await write('books_notes:${book.id}', next);
+          await write(key, next);
         }
       },
       tables: {'app_meta'},

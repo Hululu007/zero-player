@@ -79,6 +79,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
       latencyMs: null,
     ));
     return _searchSources(
+      kind,
       selected,
       query,
       token,
@@ -150,6 +151,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
   }
 
   Future<({List<Book> books, int failed})> _searchSources(
+    BookKind kind,
     List<BookSourceEntry> selected,
     String query,
     CancellationToken token,
@@ -238,12 +240,12 @@ extension _BookRepositoryDiscovery on BooksRepository {
       }
     }
 
-    final parallelism = interactive ? 18 : 4;
+    final operation = interactive
+        ? BookOperation.search
+        : BookOperation.discovery;
+    final workers = parallelism[operation.forKind(kind)];
     await Future.wait(
-      List.generate(
-        math.min(parallelism, selected.length),
-        (_) => fetchSources(),
-      ),
+      List.generate(math.min(workers, selected.length), (_) => fetchSources()),
     );
     token.check();
     return (
@@ -536,7 +538,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
   void _invalidateDiscovery() {
     _discoveryRevision++;
     _discoveryCursors.clear();
-    for (final token in _discoveryTokens.toList()) {
+    for (final token in _discoveryTokens.keys.toList()) {
       token.cancel();
     }
   }
@@ -555,6 +557,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
       _discoveryCursors.remove(_discoveryCursors.keys.first);
     }
     _discoveryCursors[key] = _DiscoveryCursor(
+      source.kind,
       source.id,
       bookSourceCheckFingerprint(source),
       scope,
@@ -615,12 +618,14 @@ final class _DiscoverySelection {
 
 final class _DiscoveryCursor {
   const _DiscoveryCursor(
+    this.kind,
     this.sourceId,
     this.fingerprint,
     this.scope,
     this.page,
     this.cursor,
   );
+  final BookKind kind;
   final String sourceId, fingerprint, scope, cursor;
   final int page;
   String? matching(String expected, int expectedPage) =>
@@ -636,7 +641,7 @@ final class _DiscoveryLease {
   }) : revision = books._discoveryRevision,
        fingerprint = bookSourceCheckFingerprint(source) {
     _unlink = cancellation.listen(token.cancel);
-    books._discoveryTokens.add(token);
+    books._discoveryTokens[token] = source.kind;
   }
 
   final BooksRepository books;

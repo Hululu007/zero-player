@@ -1,4 +1,9 @@
 import 'dart:async';
+import '../application/book_reading_assistant.dart';
+import '../application/book_configured_speech.dart';
+import '../application/book_model_transport.dart';
+import '../application/reader_local_speech.dart';
+import '../application/reader_offline_speech.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -9,16 +14,20 @@ import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import '../../../core/channel_profile.dart';
 import '../../../core/network/cancellation_token.dart';
 import '../../../core/network/document_client.dart';
 import '../../../core/network/header_policy.dart';
 import '../../../core/network/media_http_client.dart';
 import '../../../core/network/windows_public_https_route.dart';
 import '../../../core/network/request_scheduler.dart';
+import '../../settings/domain/book_parallelism.dart';
 import '../../../core/network/source_certificate.dart';
 import '../../../core/persistence/app_database.dart';
 import '../../../media/gateway/offline_server.dart';
+import '../../settings/data/model_scene_bindings.dart';
 import '../../supervision/application/content_policy.dart';
+import '../../supervision/application/external_sharing_policy.dart';
 import '../../supervision/domain/adult_source_evidence.dart';
 import '../../supervision/domain/supervision_rules.dart';
 import '../application/book_category_policy.dart';
@@ -68,6 +77,7 @@ export 'book_source_import_plan.dart' show BookImportChanges;
 
 part 'book_comic_download.dart';
 part 'book_chapter_download.dart';
+part 'book_direct_text.dart';
 part 'book_repository_discovery.dart';
 part 'book_repository_certificates.dart';
 part 'book_repository_builtin_catalog.dart';
@@ -82,6 +92,8 @@ part 'book_repository_site_lease.dart';
 part 'book_repository_shutdown.dart';
 part 'book_site_observed_sources.dart';
 part 'book_supervised_site_scan.dart';
+part 'book_repository_source_access.dart';
+part 'book_repository_source_changes.dart';
 
 typedef BookEdition = ({Book book, List<BookChapter> chapters});
 typedef VerifiedBookEdition = ({
@@ -113,29 +125,44 @@ final class BooksRepository {
     OfflineServer offline,
     this.policy,
     Future<void> Function(File, CancellationToken, String) validateAudio, {
+    this.parallelismProvider,
     int coverCacheMiB = 32,
     this.allowAggregateCertificateExceptions,
     this.downloadText,
+    this.readingAssistant,
+    this.configuredAssistant,
+    this.modelBindings,
+    this.modelSharingPolicy,
+    this.readerSpeech,
+    this.onReaderOpened,
+    LocalBookSpeechProvider? localSpeechProvider,
+    LocalSpeechSynthesis? modelSpeechSynthesis,
+    BookModelTransport? modelTransport,
+    Future<int> Function()? localSpeechFreeSpace,
     RemoveLinkedDocument? removeLinkedLocalDocument,
     HoldLocalDocument? holdLocalDocument,
-  }) : store = BookStore(db),
+    Iterable<BookKind> activeKinds = BookKind.values,
+  }) : _activeKinds = Set.unmodifiable(activeKinds),
+       store = BookStore(db, applyChannelProfile: true),
        riskStore = BookSourceRiskStore(db),
        coverCache = BookCoverCache(
          Directory(p.join(root.path, 'book_covers')),
          maxMiB: coverCacheMiB,
-       ),
-       _http = MediaHttpClient(
-         maxConnectionsPerHost: 2,
-         allowLegacyQueryEncoding: true,
-         publicHttpsRoute: WindowsPublicHttpsRoute(const {
-           'www.yymanhua.com',
-           'image.yymanhua.com',
-           'cover.yymanhua.com',
-           'www.xmanhua.com',
-           'image.xmanhua.com',
-           'cover.xmanhua.com',
-         }).connect,
        ) {
+    speechCache = ReaderSpeechCache(store, freeSpace: localSpeechFreeSpace);
+    readerLocalSpeech = localSpeechProvider == null
+        ? null
+        : ReaderLocalSpeechCache.shared(speechCache, localSpeechProvider);
+    configuredSpeech =
+        modelBindings == null ||
+            modelSharingPolicy == null ||
+            readerSpeech == null
+        ? null
+        : BookConfiguredSpeech(
+            speechCache,
+            synthesize: modelSpeechSynthesis,
+            transport: modelTransport,
+          );
     localBooks = LocalBookLibrary(
       store: store,
       documents: Directory(p.join(root.path, 'book_documents')),
@@ -163,6 +190,16 @@ final class BooksRepository {
     _sourceRiskChanges.addListener(_discoveryRiskChanged);
   }
 
+  final BookReadingAssistant? readingAssistant;
+  final BookConfiguredAssistant? configuredAssistant;
+  final ModelSceneBindings? modelBindings;
+  final ExternalSharingPolicy Function()? modelSharingPolicy;
+  final ReaderOfflineSpeech Function()? readerSpeech;
+  final void Function(ReaderSpeechLocation?)? onReaderOpened;
+  late final ReaderLocalSpeechCache? readerLocalSpeech;
+  late final ReaderSpeechCache speechCache;
+  late final BookConfiguredSpeech? configuredSpeech;
+
   late final LocalBookLibrary localBooks;
   Directory get documents => localBooks.documents;
   Future<String> localDocumentFormat(Book book) =>
@@ -179,15 +216,21 @@ final class BooksRepository {
     comicAllowed: comicAccess.allowed,
   );
   final _sourceRiskChanges = ValueNotifier<int>(0);
+  final _moduleChanges = ValueNotifier<int>(0);
+  Set<BookKind> _activeKinds;
   late final _allRiskChanges = Listenable.merge([
     _sourceRiskChanges,
     _bookPolicy.changes,
+    _moduleChanges,
   ]);
-  final _discoveryTokens = <CancellationToken>{};
+  final _discoveryTokens = <CancellationToken, BookKind>{};
+  final _moduleTokens = <CancellationToken, BookKind>{};
+  final _chapterModelWork = <Completer<void>>{};
   final _discoveryCursors = <String, _DiscoveryCursor>{};
   late String _discoveryPolicySnapshot;
   int _discoveryRevision = 0;
   Listenable get sourceRiskChanges => _allRiskChanges;
+  Listenable get moduleChanges => _moduleChanges;
   Listenable get sourceConfigurationChanges => _sourceRiskChanges;
   Listenable get bookPolicyChanges => _bookPolicy.changes;
   Listenable get bookObservationChanges => _bookPolicy.observationChanges;
@@ -222,7 +265,28 @@ final class BooksRepository {
     _coverAdultRestricted = adultRestricted;
   }
 
-  final MediaHttpClient _http;
+  final BookParallelism Function()? parallelismProvider;
+  BookParallelism get parallelism =>
+      parallelismProvider?.call() ?? const BookParallelism();
+  late final _requests = RequestScheduler(
+    globalLimit: 28,
+    playbackReserve: 2,
+    backgroundLimit: 20,
+    originLimitProvider: () => parallelism[BookPool.origin],
+  );
+  late final MediaHttpClient _http = MediaHttpClient(
+    maxConnectionsPerHost: BookPool.origin.maximum,
+    scheduler: _requests,
+    allowLegacyQueryEncoding: true,
+    publicHttpsRoute: WindowsPublicHttpsRoute(const {
+      'www.yymanhua.com',
+      'image.yymanhua.com',
+      'cover.yymanhua.com',
+      'www.xmanhua.com',
+      'image.xmanhua.com',
+      'cover.xmanhua.com',
+    }).connect,
+  );
   @visibleForTesting
   final Future<String> Function(
     BookSource,
@@ -232,10 +296,30 @@ final class BooksRepository {
   )?
   downloadText;
   final bool Function()? allowAggregateCertificateExceptions;
+  final _directText =
+      <String, ({Uri uri, String fingerprint, BookDownloadLease lease})>{};
   late final client = BookClient(
     DocumentClient(_http, sourceCertificates: true),
+    parallelismProvider: () => parallelism,
+    onTextDownload: (source, book, address) {
+      _directText.remove(book.id);
+      if (address == null || store.vault.isPrivate(book.id)) return;
+      if (_directText.length >= 48) _directText.remove(_directText.keys.first);
+      _directText[book.id] = (
+        uri: address,
+        fingerprint: bookDownloadSourceFingerprint(source),
+        lease: downloadGuard.lease(),
+      );
+    },
   );
-  late final qidian = QidianCatalog(DocumentClient(_http), policy, store.db);
+  late final qidian = QidianCatalog(
+    DocumentClient(_http),
+    policy,
+    store.db,
+    moduleEnabled: () => _activeKinds.contains(BookKind.text),
+    requestScope: <T>(token, action) =>
+        _withModuleRequest(BookKind.text, token, action),
+  );
   late final AudiobookFiles audioFiles;
   late final Future<List<BookSource>> _builtins = _loadBuiltins();
   Future<void>? _siteObservation;
@@ -250,6 +334,7 @@ final class BooksRepository {
   late final _bookPolicyEvidenceStore = BookPolicyEvidenceStore(store.db);
   late final BookPolicyTracker _bookPolicy;
   Future<void>? _riskLoading;
+  final _sourceRiskReloads = <Completer<void>>{};
   @visibleForTesting
   Future<void> Function()? beforeSourceRiskPublishForTesting;
   int _sourceConfigurationRevision = 0, _sourceConfigurationMutations = 0;
@@ -316,7 +401,14 @@ final class BooksRepository {
   /// Load source metadata before exposing saved works or offline chapters.
   /// Source assessments are separate records and survive removal of a source.
   Future<void> ensureSourceRiskLoaded() async {
+    if (closing) throw const RequestCancelled();
+    if (store.db.hasActiveTransaction &&
+        (!_sourceAccess.loaded || !comicAccess.loaded)) {
+      // A reload can need the same database connection held by this transaction.
+      throw const ContentBlocked('书源校验正在更新，请重试');
+    }
     if (!comicAccess.loaded) await comicAccess.load();
+    if (closing) throw const RequestCancelled();
     if (_sourceAccess.suspended) throw const ContentBlocked();
     if (_sourceAccess.loaded) return;
     final pending = _riskLoading ??= refreshSourceRisks();
@@ -325,31 +417,24 @@ final class BooksRepository {
     } finally {
       if (identical(_riskLoading, pending)) _riskLoading = null;
     }
+    if (closing) throw const RequestCancelled();
   }
 
   Future<void> refreshSourceRisks() async {
+    // Committed source mutations also refresh this in-memory snapshot. They
+    // can finish successfully during shutdown without rebuilding the cache.
+    if (closing) return;
     final generation = _sourceAccess.beginReload();
-    final entries = await store.sources(await _builtins);
-    await store.observeTrackedSources(entries);
-    final assessments = await riskStore.all();
-    final contentEpochs = await store.contentEpochs();
-    final blocked = await store.blockedSources();
-    final bookEvidence = await _bookPolicyEvidenceStore.load();
-    final beforePublish = beforeSourceRiskPublishForTesting;
-    if (beforePublish != null) await beforePublish();
-    // Source findings and reviewed work evidence share this reload barrier.
-    if (!_sourceAccess.publish(
-      generation: generation,
-      entries: entries,
-      assessments: assessments,
-      blocked: blocked.keys,
-    )) {
-      return refreshSourceRisks();
+    final builtins = await _builtins;
+    if (closing) return;
+    final done = Completer<void>();
+    _sourceRiskReloads.add(done);
+    try {
+      await _refreshSourceRisks(generation, builtins);
+    } finally {
+      _sourceRiskReloads.remove(done);
+      done.complete();
     }
-    _contentEpochs
-      ..clear()
-      ..addAll(contentEpochs);
-    _bookPolicy.mergeLoaded(bookEvidence);
   }
 
   void suspendSourceRisks() {
@@ -361,12 +446,13 @@ final class BooksRepository {
   }
 
   Future<void> resumeSourceRisks() async {
+    if (closing) throw const RequestCancelled();
     _sourceAccess.resume();
     try {
       await refreshSourceRisks();
     } finally {
-      _sourceRiskChanges.value++;
       if (!_evidenceClosing) {
+        _sourceRiskChanges.value++;
         unawaited(
           ensureSiteObservations().catchError((Object error, StackTrace _) {
             if (error is! RequestCancelled) {
@@ -388,37 +474,6 @@ final class BooksRepository {
   }) => _withEvidenceMutation(
     () => _markSourceRisk(source, adult: adult, quarantine: quarantine),
   );
-
-  Future<void> _markSourceRisk(
-    BookSource source, {
-    required bool adult,
-    required bool quarantine,
-  }) async {
-    if (!adult && !quarantine) throw const FormatException('没有可保存的风险证据');
-    _requireSubscriptionAccess();
-    await ensureSourceRiskLoaded();
-    late BookSourceAssessment assessment;
-    await store.db.atomic(() async {
-      _requireSubscriptionAccess();
-      final current = await store.source(
-        _verifiedSources[source.id],
-        source.id,
-      );
-      if (current == null ||
-          jsonEncode(current.source.toJson()) != jsonEncode(source.toJson())) {
-        throw const FormatException('来源规则已变化，请重新检测');
-      }
-      assessment = await riskStore.addEvidence(
-        source,
-        adult: adult,
-        quarantine: quarantine,
-        rootPageEvidence: true,
-      );
-      _requireSubscriptionAccess();
-    }, tables: {'app_meta'});
-    _sourceAccess.rememberAssessment(assessment);
-    policy.refresh();
-  }
 
   /// Risk review is separate from ordinary source lists, which hide the source.
   /// Content policy also applies to the review list itself.
@@ -446,67 +501,65 @@ final class BooksRepository {
     );
   }
 
-  bool kindAllowed(BookKind kind) => _sourceAccess.kindAllowed(kind);
-  bool sourceAllowed(BookSource source) => _sourceAccess.sourceAllowed(source);
+  void setActiveKinds(Set<BookKind> kinds) {
+    if (closing || setEquals(_activeKinds, kinds)) return;
+    _activeKinds = Set.unmodifiable(kinds);
+    _discoveryCursors.removeWhere((_, cursor) => !kinds.contains(cursor.kind));
+    for (final entry in [
+      ..._discoveryTokens.entries,
+      ..._moduleTokens.entries,
+    ]) {
+      if (!kinds.contains(entry.value)) entry.key.cancel();
+    }
+    final siteScan = _siteScanLease;
+    if (siteScan != null && !kinds.containsAll(siteScan.kinds)) {
+      siteScan.token.cancel();
+    }
+    _moduleChanges.value++;
+  }
+
+  bool kindAllowed(BookKind kind) =>
+      _activeKinds.contains(kind) && _sourceAccess.kindAllowed(kind);
+  bool sourceAllowed(BookSource source) =>
+      _activeKinds.contains(source.kind) && _sourceAccess.sourceAllowed(source);
 
   /// Evaluate both source metadata and the user's stored group at display time.
   bool sourceEntryAllowed(BookSourceEntry entry) =>
+      _activeKinds.contains(entry.source.kind) &&
       _sourceAccess.entryAllowed(entry);
 
-  bool bookAllowed(Book book) {
-    if (!_sourceAccess.loaded && book.sourceId != 'local') return false;
-    final verified = _verifiedSources[book.sourceId];
-    final sourceEntry = _sourceAccess.entry(book.sourceId);
-    final ruleSource = sourceEntry?.source ?? verified;
-    final restrictedBookAddress =
-        policy.filterAdult &&
-        ruleSource != null &&
-        bookDiscoveryStaticBookDenied(
-          ruleSource,
-          book,
-          [
-            ...?ruleSource.legado?.categories,
-            ...ruleSource.discoveryCategories,
-          ].where((category) => !bookCategoryAllowed(policy, category)),
-        );
-    return kindAllowed(book.kind) &&
-        (book.kind != BookKind.comic ||
-            book.sourceId == 'local' ||
-            (sourceEntry != null && comicAccess.allowed(sourceEntry.source))) &&
-        !restrictedBookAddress &&
-        !_sourceAccess.blocked(book.sourceId) &&
-        !(sourceEntry == null && quarantinedBookSourceId(book.sourceId)) &&
-        !(sourceEntry != null &&
-            quarantinedBookSourceId(book.sourceId) &&
-            book.uri.host.toLowerCase() !=
-                sourceEntry.source.endpoint.host.toLowerCase()) &&
-        !(policy.filterAdult &&
-            sourceEntry == null &&
-            verified == null &&
-            book.sourceId != 'local' &&
-            book.sourceId != qidianRecommendationId) &&
-        !quarantinedBookHost(book.uri.host) &&
-        !_sourceAccess.assessedQuarantined(book.sourceId, book.uri.host) &&
-        (sourceEntry == null || sourceEntryAllowed(sourceEntry)) &&
-        (book.kind != BookKind.text ||
-            !BookSourceAccess.retiredNewsHost(book.uri.host)) &&
-        (!policy.supervision.enabled ||
-            (verified != null && sourceAllowed(verified))) &&
-        !(policy.filterAdult &&
-            (knownAdultHost(book.uri.host) ||
-                adultBookHost(book.uri.host) ||
-                adultBundledSourceId(book.sourceId) ||
-                _sourceAccess.assessedAdult(book.sourceId, book.uri.host))) &&
-        _bookPolicy.allows(book);
-  }
+  /// Live findings also affect the category of an already visible source.
+  bool sourceAssessedAdult(BookSource source) =>
+      _sourceAccess.assessedAdult(source.id, source.endpoint.host) ||
+      source.mediaHosts.any(
+        (host) => _sourceAccess.assessedAdult(source.id, host),
+      );
+
+  bool bookAllowed(Book book) =>
+      _activeKinds.contains(book.kind) && _bookPolicyAllowed(book);
+
+  /// Shared publication documents follow the same local content rules.
+  bool localBookPolicyAllowed(Book book) =>
+      book.sourceId == 'local' && _bookPolicyAllowed(book);
 
   Future<List<BookSourceEntry>> sources(
     BookKind kind, {
     bool enabledOnly = false,
+    BookSourceRowCache? rowCache,
   }) async {
+    if (!_activeKinds.contains(kind)) return const [];
     await ensureSourceRiskLoaded();
+    if (closing) throw const RequestCancelled();
     final blocked = await store.blockedSources();
-    return (await store.sources(await _builtins, enabledOnly: enabledOnly))
+    final builtins = await _builtins;
+    if (closing) throw const RequestCancelled();
+    final entries = await store.sources(
+      builtins,
+      enabledOnly: enabledOnly,
+      rowCache: rowCache,
+    );
+    if (closing) throw const RequestCancelled();
+    return entries
         .where(
           (entry) =>
               entry.source.kind == kind &&
@@ -532,11 +585,6 @@ final class BooksRepository {
         .toList();
   }
 
-  Future<BookSource> _active(Book book) async {
-    if (!bookAllowed(book)) throw const ContentBlocked();
-    return _enabledSource(book.kind, book.sourceId);
-  }
-
   Future<BookSourceEntry?> sourceEntry(BookKind kind, String id) async {
     await ensureSourceRiskLoaded();
     await _builtins;
@@ -548,23 +596,6 @@ final class BooksRepository {
       return null;
     }
     return entry;
-  }
-
-  Future<BookSource> _enabledSource(BookKind kind, String id) async {
-    await ensureSourceRiskLoaded();
-    await _builtins;
-    if (await _blocked(id)) throw const ContentBlocked();
-    final entry = await store.source(_verifiedSources[id], id);
-    if (entry == null || !entry.enabled || entry.source.kind != kind) {
-      throw const FormatException('请先启用该来源');
-    }
-    if (!comicAccess.allowed(entry.source)) {
-      throw const ContentBlocked('漫画渠道未通过监管授权，仅新人漫画可直接启用');
-    }
-    if (!sourceEntryAllowed(entry)) {
-      throw const ContentBlocked();
-    }
-    return entry.source;
   }
 
   Future<List<LegadoCategory>> categories(
@@ -604,13 +635,6 @@ final class BooksRepository {
     sourceConfiguration: true,
   );
 
-  Future<void> _restoreDefaultSources(BookKind kind) async {
-    policy.supervision.require(SensitiveOperation.channels);
-    await ensureSourceRiskLoaded();
-    await _sourceEditor.restoreDefaults(kind, await _builtins);
-    await _refreshChangedSources();
-  }
-
   Future<void> saveSource(BookSource source, Map<String, Object?> updates) =>
       BookSourceEditor.changesConfiguration(updates)
       ? _withEvidenceMutation(
@@ -618,31 +642,6 @@ final class BooksRepository {
           sourceConfiguration: true,
         )
       : _saveSource(source, updates);
-
-  Future<void> _saveSource(
-    BookSource source,
-    Map<String, Object?> updates, {
-    void Function()? validate,
-  }) async {
-    validate?.call();
-    policy.supervision.require(SensitiveOperation.channels);
-    await ensureSourceRiskLoaded();
-    final retainedEvidence = await _sourceEditor.save(
-      source,
-      updates,
-      builtin: _verifiedSources[source.id],
-      validate: validate,
-    );
-    if (retainedEvidence != null) {
-      _sourceAccess.rememberAssessment(retainedEvidence);
-    }
-    if (BookSourceEditor.changesConfiguration(updates)) {
-      await _refreshChangedSources();
-      if (updates.containsKey('group') || updates.containsKey('source')) {
-        policy.refresh();
-      }
-    }
-  }
 
   Future<void> setSourcesEnabled(
     BookKind kind,
@@ -653,19 +652,6 @@ final class BooksRepository {
     sourceConfiguration: true,
   );
 
-  Future<void> _setSourcesEnabled(
-    BookKind kind,
-    Set<String> ids,
-    bool enabled,
-  ) async {
-    final changed = await _sourceEditor.setEnabled(
-      () => sources(kind),
-      ids,
-      enabled,
-    );
-    if (changed) await _refreshChangedSources();
-  }
-
   Future<void> authorizeAndEnableComics(List<BookSource> selection) =>
       _authorizeAndEnableComics(selection);
 
@@ -674,71 +660,17 @@ final class BooksRepository {
     sourceConfiguration: true,
   );
 
-  Future<void> _blockSource(BookSource source) async {
-    await ensureSourceRiskLoaded();
-    await _sourceEditor.block(source);
-    // Publish the committed restriction before rebuilding the full snapshot,
-    // so an active offline player pauses as soon as the blacklist changes.
-    _sourceAccess.block(source.id);
-    policy.refresh();
-    await refreshSourceRisks();
-    policy.refresh();
-  }
-
-  Future<bool> _blocked(String id) async =>
-      (await store.blockedSources()).containsKey(id);
-
   Future<void> unblockSource(String id) => _withEvidenceMutation(
     () => _unblockSource(id),
     sourceConfiguration: true,
   );
 
-  Future<void> _unblockSource(String id) async {
-    await _sourceEditor.unblock(id);
-    _sourceAccess.invalidate();
-    await refreshSourceRisks();
-    policy.refresh();
-  }
-
-  void _requireSubscriptionAccess() {
-    policy.supervision.require(SensitiveOperation.channels);
-    if (policy.supervision.enabled || policy.supervision.corrupted) {
-      throw const ContentBlocked();
-    }
-  }
-
   Future<({BookSourceImport parsed, BookImportChanges changes})> subscribe(
     String address,
-    CancellationToken token,
-  ) async {
-    _requireSubscriptionAccess();
-    final uri = bookSourceLink(address);
-    final id = bookSubscriptionId(uri);
-    if (!_refreshingSubscriptions.add(id)) {
-      throw const FormatException('此订阅正在刷新');
-    }
-    try {
-      final input = await BookSourceDocuments(client.network, (host) {
-        _requireSubscriptionAccess();
-        return policy.textAllowed(host) &&
-            !(policy.filterAdult && knownAdultHost(host));
-      }).load(uri, token);
-      token.check();
-      final parsed = await parseBookSourcesOffThread(input);
-      token.check();
-      if (parsed.sources.isEmpty) {
-        throw FormatException('没有可导入来源${parsed.issueSummary}');
-      }
-      final changes = await importSources(
-        parsed.sources,
-        subscription: uri,
-        token: token,
-      );
-      return (parsed: parsed, changes: changes);
-    } finally {
-      _refreshingSubscriptions.remove(id);
-    }
-  }
+    CancellationToken token, {
+    BookKind kind = BookKind.text,
+  }) =>
+      _withModuleRequest(kind, token, (active) => _subscribe(address, active));
 
   Future<List<BookSourceSubscription>> subscriptions() async {
     if (policy.supervision.enabled || policy.supervision.corrupted) return [];
@@ -795,72 +727,10 @@ final class BooksRepository {
     sourceConfiguration: true,
   );
 
-  Future<BookImportChanges> _importSources(
-    List<BookSource> incoming, {
-    Uri? subscription,
-    CancellationToken? token,
-    bool fromCatalog = false,
-    String? catalogRevision,
-    bool? catalogAdultFilter,
-  }) async {
-    policy.supervision.require(SensitiveOperation.channels);
-    await ensureSourceRiskLoaded();
-    final result =
-        await BookSourceImporter(
-          store: store,
-          policy: policy,
-          sourceAllowed: sourceAllowed,
-          adultAssessed: _sourceAccess.adultAssessed,
-          assessAdult: (source) => riskStore.addEvidence(
-            source,
-            adult: true,
-            quarantine: false,
-            rootPageEvidence: false,
-          ),
-        ).importSources(
-          incoming,
-          builtins: await _builtins,
-          subscription: subscription,
-          token: token,
-          fromCatalog: fromCatalog,
-          catalogRevision: catalogRevision,
-          catalogAdultFilter: catalogAdultFilter,
-        );
-    for (final assessment in result.assessments) {
-      _sourceAccess.rememberAssessment(assessment);
-    }
-    final changes = result.changes;
-    if (changes.added > 0 || changes.updated > 0) {
-      _sourceAccess.invalidate(unload: true);
-      _sourceRiskChanges.value++;
-      await refreshSourceRisks();
-      _sourceRiskChanges.value++;
-      policy.refresh();
-    }
-    if (result.assessments.isNotEmpty || result.recoveredQuarantine) {
-      policy.refresh();
-    }
-    return changes;
-  }
-
   Future<void> removeSource(BookSource source) => _withEvidenceMutation(
     () => _removeSource(source),
     sourceConfiguration: true,
   );
-
-  Future<void> _removeSource(BookSource source) async {
-    policy.supervision.require(SensitiveOperation.channels);
-    await ensureSourceRiskLoaded();
-    final retainedEvidence = await _sourceEditor.remove(
-      source,
-      builtin: _verifiedSources[source.id],
-    );
-    if (retainedEvidence != null) {
-      _sourceAccess.rememberAssessment(retainedEvidence);
-    }
-    await _refreshChangedSources();
-    policy.refresh();
-  }
 
   Future<void> probe(
     BookSource source,
@@ -905,6 +775,10 @@ final class BooksRepository {
     onSourceFailure: onSourceFailure,
     temporaryCertificates: temporaryCertificates,
   );
+
+  /// A supplied body provider owns its catalogue; it has no independent
+  /// network catalogue endpoint to refresh.
+  bool get canRefreshDownloadCatalog => downloadText == null;
 
   Future<List<BookChapter>> chapters(
     Book book,
@@ -1008,11 +882,13 @@ final class BooksRepository {
     void Function()? onTimeLimit,
     int? maxSources,
     void Function(VerifiedBookEdition)? onVerified,
+    BookPool? pool,
   }) => _inspectEditions(
     book,
     token,
     refresh: refresh,
     includeCurrent: includeCurrent,
+    workers: parallelism[pool ?? BookOperation.editions.forKind(book.kind)],
     onProgress: onProgress,
     timeLimit: timeLimit,
     onTimeLimit: onTimeLimit,
@@ -1034,6 +910,9 @@ final class BooksRepository {
   }
 
   void requireBook(Book book, BookChapter chapter) {
+    if (!_activeKinds.contains(book.kind)) {
+      throw const ContentBlocked('该阅读模块已停用');
+    }
     if (!bookAllowed(book)) {
       throw const ContentBlocked('作品或来源被内容策略限制，可能涉及来源隔离、作品标记或监管规则；章节未读取');
     }
@@ -1055,13 +934,18 @@ final class BooksRepository {
   Future<({String? body, BookDownloadEvidence? evidence})> offlineText(
     Book book,
     BookChapter chapter,
-    CancellationToken token,
-  ) async {
+    CancellationToken token, {
+    String? fingerprint,
+  }) async {
     token.check();
     await chapterPolicy.load();
     if (book.sourceId != 'local') await ensureSourceRiskLoaded();
     requireBook(book, chapter);
-    final proven = await store.provenText(book, chapter);
+    final proven = await store.provenText(
+      book,
+      chapter,
+      fingerprint: fingerprint,
+    );
     if (proven != null) {
       await downloadGuard.validate(proven.evidence);
       token.check();
@@ -1069,6 +953,9 @@ final class BooksRepository {
       chapterPolicy.prepare(book, chapter, proven.body);
       requireDownloadEvidence(proven.evidence);
       return (body: proven.body, evidence: proven.evidence);
+    }
+    if (fingerprint != null) {
+      throw const FormatException('此版本缺少已校验的底本正文');
     }
     final body = await store.text(book, chapter);
     token.check();
@@ -1088,8 +975,9 @@ final class BooksRepository {
   Future<Set<String>> reusableDownloads(
     Book book,
     Iterable<BookChapter> chapters,
-    CancellationToken token,
-  ) async {
+    CancellationToken token, {
+    void Function(int checked, int total)? onProgress,
+  }) async {
     if (book.kind == BookKind.comic) {
       return _reusableComicDownloads(book, chapters, token);
     }
@@ -1102,34 +990,57 @@ final class BooksRepository {
     final result = <String>{};
     // Proofs are independent per chapter, so validating a few at a time keeps
     // the pre-scan off the critical path for long catalogs.
+    if (book.kind == BookKind.text) {
+      // A short read transaction shares risk rows across multiple proofs.
+      // Yield between batches so a large resume cannot monopolize the store.
+      if (pending.isEmpty) return result;
+      await ensureSourceRiskLoaded();
+      final lease = downloadGuard.lease();
+      for (var start = 0; start < pending.length; start += 32) {
+        token.check();
+        final end = math.min(start + 32, pending.length);
+        await downloadGuard.withReadValidation(lease, (validate) async {
+          for (var index = start; index < end; index++) {
+            token.check();
+            final chapter = pending[index];
+            try {
+              final text = await store.provenText(book, chapter);
+              if (text == null) continue;
+              await validate(text.evidence);
+              chapterPolicy.prepare(book, chapter, text.body);
+              result.add(chapter.id);
+            } on RequestCancelled {
+              rethrow;
+            } on Exception {
+              token.check();
+            }
+          }
+        });
+        onProgress?.call(end, pending.length);
+      }
+      return result;
+    }
     var cursor = 0;
     Future<void> scan() async {
       while (cursor < pending.length) {
         final chapter = pending[cursor++];
         token.check();
         try {
-          if (book.kind == BookKind.audio) {
-            final audio = await store.provenAudio(book, chapter);
-            if (audio == null) continue;
-            final lease = downloadGuard.lease();
+          final audio = await store.provenAudio(book, chapter);
+          if (audio == null) continue;
+          final lease = downloadGuard.lease();
+          await downloadGuard.validate(audio.evidence, expected: lease);
+          final session = await audioFiles.openProven(
+            book,
+            chapter,
+            audio.directory,
+            audio.evidence,
+          );
+          try {
             await downloadGuard.validate(audio.evidence, expected: lease);
-            final session = await audioFiles.openProven(
-              book,
-              chapter,
-              audio.directory,
-              audio.evidence,
-            );
-            try {
-              await downloadGuard.validate(audio.evidence, expected: lease);
-              token.check();
-            } finally {
-              session.close();
-            }
-          } else {
-            final text = await store.provenText(book, chapter);
-            if (text == null) continue;
-            await downloadGuard.validate(text.evidence);
-            chapterPolicy.prepare(book, chapter, text.body);
+            token.check();
+          } finally {
+            session.close();
           }
           token.check();
           result.add(chapter.id);
@@ -1144,7 +1055,13 @@ final class BooksRepository {
     }
 
     await Future.wait(
-      List.generate(math.max(1, math.min(8, pending.length)), (_) => scan()),
+      List.generate(
+        math.max(
+          1,
+          math.min(parallelism[BookPool.audioVerify], pending.length),
+        ),
+        (_) => scan(),
+      ),
     );
     return result;
   }
@@ -1207,20 +1124,28 @@ final class BooksRepository {
   Future<String> readText(
     Book book,
     BookChapter chapter,
-    CancellationToken token,
-  ) async {
+    CancellationToken token, {
+    bool offlineOnly = false,
+    void Function(RebuiltPositions)? onPositions,
+  }) async {
     token.check();
     if (book.sourceId != 'local') await ensureSourceRiskLoaded();
     requireBook(book, chapter);
     if (await _blocked(book.sourceId)) throw const ContentBlocked();
     if (isRebuiltBookChapter(chapter)) {
-      return BookCatalogRebuild(this).read(book, chapter, token);
+      return BookCatalogRebuild(
+        this,
+      ).read(book, chapter, token, onPositions: onPositions);
     }
     if (BookLatestAggregation.isAggregated(chapter)) {
-      return _readAggregatedText(book, chapter, token);
+      if (!offlineOnly) return _readAggregatedText(book, chapter, token);
+      await BookLatestAggregation(store, downloadGuard).origin(book, chapter);
     }
     final saved = await offlineText(book, chapter, token);
     final offline = saved.body;
+    if (offlineOnly && (offline == null || offline.trim().isEmpty)) {
+      throw const FormatException('本章没有离线正文。请从目录选择已下载章节，或返回详情页下载本章。');
+    }
     var body = offline;
     List<BookChapterSegment>? mixed;
     body ??= await store.readingCache(book, chapter);
@@ -1347,10 +1272,18 @@ final class BooksRepository {
     BookChapter chapter,
     CancellationToken token, {
     bool automatic = true,
+    bool offlineOnly = false,
+    void Function(RebuiltPositions)? onPositions,
   }) async {
     try {
       return (
-        text: await readText(book, chapter, token),
+        text: await readText(
+          book,
+          chapter,
+          token,
+          offlineOnly: offlineOnly,
+          onPositions: onPositions,
+        ),
         sourceBook: book,
         sourceChapter: chapter,
       );
@@ -1359,12 +1292,16 @@ final class BooksRepository {
     } on Exception {
       token.check();
       requireBook(book, chapter);
-      if (!automatic ||
+      if (offlineOnly ||
+          !automatic ||
           book.sourceId == 'local' ||
           isRebuiltBookChapter(chapter)) {
         rethrow;
       }
-      for (final edition in await alternatives(book, token)) {
+      await for (final candidate in _readingEditions(book, token)) {
+        token.check();
+        if (!candidate.isCurrent()) continue;
+        final edition = candidate.edition;
         final match = matchingChapter(edition.chapters, chapter);
         if (match == null) continue;
         final String text;
@@ -1377,57 +1314,20 @@ final class BooksRepository {
         if (await _blocked(book.sourceId)) throw const ContentBlocked();
         token.check();
         requireBook(book, chapter);
+        if (!candidate.isCurrent()) continue;
         return (text: text, sourceBook: edition.book, sourceChapter: match);
       }
+      token.check();
       rethrow;
     }
   }
 
-  Future<List<int>> coverBytes(Book book, CancellationToken token) async {
-    await ensureSourceRiskLoaded();
-    final qidianBook = book.sourceId == qidianRecommendationId;
-    final source = qidianBook ? null : await _active(book);
-    final uri = qidianBook
-        ? qidian.coverUri(book)
-        : source!.resolve(book.uri, book.cover, media: true);
-    Future<void> validate(CancellationToken cancellation) async {
-      cancellation.check();
-      if (!bookAllowed(book) ||
-          (qidianBook ? !qidian.allows(book) : !sourceAllowed(source!)) ||
-          await _blocked(book.sourceId)) {
-        throw const ContentBlocked();
-      }
-      cancellation.check();
-    }
-
-    await validate(token);
-    final key = coverCache.key(book.title, book.author, uri);
-    final bytes = await coverCache.obtain(
-      key,
-      scope: (book.id, _sourceConfigurationRevision),
-      token: token,
-      fetch: (cancellation) async {
-        await validate(cancellation);
-        final bytes = await withRequestPriority(
-          RequestPriority.background,
-          () async {
-            if (qidianBook) return qidian.cover(book, cancellation);
-            return (await client.fetch(
-              source!,
-              uri,
-              cancellation,
-              media: true,
-              maxBytes: 2 * 1024 * 1024,
-            )).bytes;
-          },
-        );
-        await validate(cancellation);
-        return bytes;
-      },
-    );
-    await validate(token);
-    return bytes;
-  }
+  Future<List<int>> coverBytes(Book book, CancellationToken token) =>
+      _withModuleRequest(
+        book.kind,
+        token,
+        (active) => _coverBytes(book, active),
+      );
 
   Future<Map<Uri, List<int>>> offlineComicForExport(
     Book book,
@@ -1439,11 +1339,13 @@ final class BooksRepository {
     Book book,
     BookChapter chapter,
     CancellationToken token, {
+    bool offlineOnly = false,
     void Function(Uri, Document)? onImageResponse,
   }) => _guardedChapterImages(
     book,
     chapter,
     token,
+    offlineOnly: offlineOnly,
     onImageResponse: onImageResponse,
   );
 
@@ -1478,6 +1380,7 @@ final class BooksRepository {
     Book book,
     Uri image,
     CancellationToken token, {
+    bool offlineOnly = false,
     BookChapter? chapter,
     int maxBytes = BookResourceLimits.imageBytes,
     Document? imageResponse,
@@ -1485,6 +1388,7 @@ final class BooksRepository {
     book,
     image,
     token,
+    offlineOnly: offlineOnly,
     chapter: chapter,
     maxBytes: maxBytes,
     imageResponse: imageResponse,
@@ -1508,8 +1412,29 @@ final class BooksRepository {
     sourceHealth: sourceHealth,
   );
 
-  Future<Book> importLocal(File file) => localBooks.importLocal(file);
+  Future<Book> importLocal(File file, {CancellationToken? cancellation}) {
+    if (!_activeKinds.contains(BookKind.text)) {
+      throw const FormatException('该阅读模块已停用');
+    }
+    return localBooks.importLocal(file, cancellation: cancellation);
+  }
+
   Future<void> removeLocalBook(Book book) => localBooks.removeLocalBook(book);
+
+  Future<T> runChapterModelWork<T>(
+    CancellationToken token,
+    Future<T> Function(CancellationToken) run,
+  ) async {
+    if (closing) throw const RequestCancelled();
+    final done = Completer<void>();
+    _chapterModelWork.add(done);
+    try {
+      return await _withModuleRequest(BookKind.text, token, run);
+    } finally {
+      _chapterModelWork.remove(done);
+      done.complete();
+    }
+  }
 
   Future<void> close() {
     final running = _closing;

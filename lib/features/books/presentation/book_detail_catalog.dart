@@ -3,14 +3,45 @@ part of 'book_detail_page.dart';
 const _catalogPageSize = 120;
 
 extension _BookDetailCatalog on _BookDetailPageState {
+  Widget _chapter(BookChapter chapter) {
+    final saved = _saved.contains(chapter.id);
+    return ListTile(
+      title: Text(chapter.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      selected: chapter.id == _last,
+      onTap: _busy ? null : () => _open(chapter),
+      trailing: _local || isRebuiltBookChapter(chapter)
+          ? null
+          : IconButton(
+              tooltip: !saved
+                  ? '下载章节'
+                  : _canRefreshChapter
+                  ? '管理离线章节'
+                  : '删除离线章节',
+              icon: Icon(saved ? Icons.download_done : Icons.download_outlined),
+              onPressed: _busy || _downloadTask != null
+                  ? null
+                  : saved
+                  ? () => _manageOfflineChapter(chapter)
+                  : () => _download(
+                      BookDownloadPlan(1, 1, false, chapterIds: [chapter.id]),
+                      keepPlan: false,
+                      selectedChapter: chapter,
+                    ),
+            ),
+    );
+  }
+
+  bool _canList(BookChapter chapter) =>
+      _books.policy.textAllowed(chapter.title) &&
+      (!_offline ||
+          _saved.contains(chapter.id) ||
+          isRebuiltBookChapter(chapter));
+
   List<BookChapter> get _visibleChapters {
     final chapters = _reverse ? _readerCatalog.reversed : _readerCatalog;
     return chapters
         .where(
-          (c) =>
-              _books.policy.textAllowed(c.title) &&
-              (!_offline || _saved.contains(c.id) || isRebuiltBookChapter(c)) &&
-              c.title.toLowerCase().contains(_chapterQuery),
+          (c) => _canList(c) && c.title.toLowerCase().contains(_chapterQuery),
         )
         .toList();
   }
@@ -27,13 +58,15 @@ extension _BookDetailCatalog on _BookDetailPageState {
 
   void _locateChapter(bool Function(BookChapter) matches) {
     _updateCatalog(() {
-      _offline = false;
       _reverse = false;
       _chapterQuery = '';
       _filter.clear();
     });
     final index = _visibleChapters.indexWhere(matches);
-    if (index < 0) return;
+    if (index < 0) {
+      if (_offline) _toast('仅离线模式下找不到这一章，请选择已下载章节。');
+      return;
+    }
     _showCatalogPage(index ~/ _catalogPageSize, row: index % _catalogPageSize);
   }
 
@@ -82,7 +115,7 @@ extension _BookDetailCatalog on _BookDetailPageState {
     _locateChapter((chapter) => chapter.id == ordered[index].id);
   }
 
-  Widget _catalogNavigation(bool hasLast, int page, int visibleCount) {
+  Widget _catalogNavigation(int page, int visibleCount) {
     final pages = _catalogPageCount(visibleCount);
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
@@ -96,11 +129,6 @@ extension _BookDetailCatalog on _BookDetailPageState {
               ? _jumpToChapter
               : null,
           icon: const Icon(Icons.format_list_numbered),
-        ),
-        IconButton(
-          tooltip: '定位当前章节',
-          onPressed: hasLast ? _jumpToCurrent : null,
-          icon: const Icon(Icons.my_location),
         ),
         if (pages > 1) ...[
           IconButton(

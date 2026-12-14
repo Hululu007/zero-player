@@ -1,3 +1,4 @@
+import '../../settings/domain/task_pool.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../../app/list_keyboard_navigation.dart';
@@ -29,7 +30,10 @@ final class DiscoveryPage extends StatefulWidget {
 }
 
 final class _DiscoveryPageState extends State<DiscoveryPage> {
-  final _feed = DiscoveryController();
+  late final _feed = DiscoveryController(
+    concurrency: () =>
+        widget.services.settings.value.limit(TaskPool.cinemaDiscovery),
+  );
   final _scroll = ScrollController();
   late Future<List<WatchEntry>> _history;
   List<WatchEntry> _historyEntries = [];
@@ -441,7 +445,7 @@ final class _DiscoveryPageState extends State<DiscoveryPage> {
         SliverToBoxAdapter(
           child: ContinueWatching(
             history: _history,
-            allowed: widget.services.history.allows,
+            allowed: widget.services.visibleWatchEntry,
             allowStale: _allowStaleHistory,
           ),
         ),

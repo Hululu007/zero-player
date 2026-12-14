@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../features/books/domain/book.dart';
+
 const readingIcon = Icons.menu_book_outlined;
 const publicationReadingPath = '/publications';
 
@@ -12,3 +14,12 @@ const readingDestinations = [
 
 bool isReadingDestination(String location) =>
     readingDestinations.any((destination) => destination.$1 == location);
+
+String bookReadingPath(BookKind kind) => switch (kind) {
+  BookKind.text => '/reading',
+  BookKind.comic => '/comics',
+  BookKind.audio => '/audiobooks',
+};
+
+BookKind? bookReadingKind(String path) =>
+    BookKind.values.where((kind) => bookReadingPath(kind) == path).firstOrNull;

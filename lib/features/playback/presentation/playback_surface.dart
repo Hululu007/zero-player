@@ -41,6 +41,8 @@ final class _PlaybackSurfaceState extends State<PlaybackSurface> {
   bool interacting = false;
   bool _keyboardInput = false;
   final _surfaceFocus = FocusNode();
+  final _backFocus = FocusNode(debugLabel: '播放返回');
+  final _optionsFocus = FocusNode(debugLabel: '选集与播放设置');
   Timer? timer;
   Timer? _hintTimer;
   Duration? seekPreview;
@@ -87,6 +89,8 @@ final class _PlaybackSurfaceState extends State<PlaybackSurface> {
     timer?.cancel();
     _hintTimer?.cancel();
     _surfaceFocus.dispose();
+    _backFocus.dispose();
+    _optionsFocus.dispose();
     widget.controller.removeListener(_sync);
     super.dispose();
   }
@@ -156,6 +160,9 @@ final class _PlaybackSurfaceState extends State<PlaybackSurface> {
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is KeyDownEvent && _moveHeaderFocus(event.logicalKey)) {
+      return KeyEventResult.handled;
+    }
     if (event is KeyDownEvent &&
         _televisionControls &&
         _surfaceFocus.hasPrimaryFocus &&
@@ -243,9 +250,35 @@ final class _PlaybackSurfaceState extends State<PlaybackSurface> {
   void _focusControls() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && visible && _surfaceFocus.hasPrimaryFocus) {
-        FocusScope.of(context).nextFocus();
+        if (_televisionControls && !widget.locked) {
+          _backFocus.requestFocus();
+        } else {
+          FocusScope.of(context).nextFocus();
+        }
       }
     });
+  }
+
+  bool _moveHeaderFocus(LogicalKeyboardKey key) {
+    if (!_televisionControls || !visible || widget.locked) return false;
+    final ltr = Directionality.of(context) == TextDirection.ltr;
+    final towardOptions = ltr
+        ? LogicalKeyboardKey.arrowRight
+        : LogicalKeyboardKey.arrowLeft;
+    final towardBack = ltr
+        ? LogicalKeyboardKey.arrowLeft
+        : LogicalKeyboardKey.arrowRight;
+    final target = switch (key) {
+      _ when key == towardOptions && _backFocus.hasPrimaryFocus =>
+        _optionsFocus,
+      _ when key == towardBack && _optionsFocus.hasPrimaryFocus => _backFocus,
+      _ => null,
+    };
+    if (target == null) return false;
+    _keyboardInput = true;
+    target.requestFocus();
+    _show();
+    return true;
   }
 
   void _controlsFocusChanged(bool _) {
@@ -463,6 +496,7 @@ final class _PlaybackSurfaceState extends State<PlaybackSurface> {
         child: Row(
           children: [
             IconButton(
+              focusNode: _backFocus,
               tooltip: '返回',
               onPressed: widget.onBack,
               icon: const Icon(Icons.arrow_back, color: Colors.white),
@@ -476,6 +510,7 @@ final class _PlaybackSurfaceState extends State<PlaybackSurface> {
               ),
             ),
             IconButton(
+              focusNode: _optionsFocus,
               tooltip: '选集与播放设置',
               onPressed: widget.onOptions,
               icon: const Icon(Icons.tune, color: Colors.white),

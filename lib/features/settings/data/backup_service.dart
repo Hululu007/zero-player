@@ -1,6 +1,8 @@
 import 'dart:convert';
 import '../../../core/persistence/app_database.dart';
+import '../../../core/persistence/installation_metadata.dart';
 import 'backup_validation.dart';
+import 'model_service_store.dart';
 import '../../music/data/music_library.dart';
 import '../../sources/domain/source_identity.dart';
 
@@ -9,6 +11,20 @@ final class BackupPreview {
   final Map<String, List<Map<String, Object?>>> tables;
   int get sourceCount => tables['sources']!.length;
   int get historyCount => tables['watch_history']!.length;
+  Iterable<Map<String, Object?>> get _modelRows => tables['app_meta']!.where(
+    (row) => row['key'] == ModelServiceStore.registryKey,
+  );
+  bool get includesModels => _modelRows.isNotEmpty;
+  BackupPreview withoutModels() => BackupPreview(
+    Map.unmodifiable({
+      ...tables,
+      'app_meta': List<Map<String, Object?>>.unmodifiable(
+        tables['app_meta']!.where(
+          (row) => row['key'] != ModelServiceStore.registryKey,
+        ),
+      ),
+    }),
+  );
   bool get disablesAdultFilter => tables['settings']!.any(
     (row) =>
         row['key'] == 'filterAdult' &&
@@ -51,13 +67,14 @@ final class BackupService {
       " OR key GLOB 'content_label:*'";
   static const _musicMetadata =
       " OR key GLOB 'music_playlist:*' OR key GLOB 'music_history:*' OR key='music_mode'";
+  static const _modelMetadata = " OR key='${ModelServiceStore.registryKey}'";
 
   Future<String> export() async => db.transaction(() async {
     authorizeExport?.call();
     final data = <String, Object>{};
     for (final name in tables) {
       data[name] = await db.rows(
-        'SELECT * FROM $name${name == 'app_meta' ? '$_backupMetadata$_musicMetadata' : ''} '
+        'SELECT * FROM $name${name == 'app_meta' ? '$_backupMetadata$_musicMetadata$_modelMetadata' : ''} '
         'LIMIT ${maxRowsPerTable + 1}',
       );
       if ((data[name] as List).length > maxRowsPerTable) {
@@ -148,17 +165,36 @@ final class BackupService {
       Uri.parse(row['endpoint'] as String),
     );
     final adultEndpoints = adult.map(identity).toSet();
+    final restoresHome = preview.tables['settings']!.any(
+      (row) => row['key'] == 'appHome',
+    );
+    final localHome = restoresHome
+        ? const <Map<String, Object?>>[]
+        : await db.rows('SELECT value FROM settings WHERE key=?', ['appHome']);
+    final untouchedHome = restoresHome
+        ? const <Map<String, Object?>>[]
+        : await db.rows('SELECT key FROM app_meta WHERE key=?', [
+            appHomeDefaultKey,
+          ]);
+    final models = preview.includesModels
+        ? await ModelServiceStore.prepareRegistryRestore(
+            db,
+            preview._modelRows.single['value'] as String,
+          )
+        : null;
     for (final table in tables.reversed) {
       await db.customStatement(
-        'DELETE FROM $table${table == 'app_meta' ? '$_backupMetadata$_musicMetadata' : ''}',
+        'DELETE FROM $table${table == 'app_meta' ? '$_backupMetadata$_musicMetadata${models != null ? _modelMetadata : ''}' : ''}',
       );
     }
     for (final table in tables) {
       for (final row in preview.tables[table]!) {
         final restored =
-            table == 'sources' &&
-                (adultIds.contains(row['id']) ||
-                    adultEndpoints.contains(identity(row)))
+            table == 'app_meta' && row['key'] == ModelServiceStore.registryKey
+            ? {...row, 'value': models}
+            : table == 'sources' &&
+                  (adultIds.contains(row['id']) ||
+                      adultEndpoints.contains(identity(row)))
             ? {...row, 'classification': 'adult'}
             : row;
         final fields = restored.keys.toList();
@@ -168,6 +204,20 @@ final class BackupService {
           fields.map((key) => restored[key]).toList(),
         );
       }
+    }
+    if (restoresHome) {
+      await db.customStatement('DELETE FROM app_meta WHERE key=?', [
+        appHomeDefaultKey,
+      ]);
+    } else {
+      // Old backups do not reset a local choice. A reader restoring an old
+      // installation into a fresh, untouched library keeps the cinema default.
+      await db.customStatement('INSERT INTO settings(key,value) VALUES(?,?)', [
+        'appHome',
+        untouchedHome.isNotEmpty || localHome.isEmpty
+            ? jsonEncode('/')
+            : localHome.single['value'],
+      ]);
     }
     // FK, CHECK and uniqueness failures roll the entire operation back.
     final violations = await db.rows('PRAGMA foreign_key_check');

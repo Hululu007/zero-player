@@ -1,0 +1,661 @@
+{
+  "version": 1,
+  "providers": [
+    {
+      "id": "open-textbooks",
+      "name": "Open Textbook Library",
+      "kind": "catalogue",
+      "endpoint": "https://open.umn.edu/opentextbooks/textbooks.json",
+      "enabled": true,
+      "license": "目录 CC0，图书按条目标注"
+    },
+    {
+      "id": "internet-archive-gutenberg",
+      "name": "Internet Archive · 图书",
+      "kind": "catalogue",
+      "endpoint": "https://archive.org/advancedsearch.php",
+      "enabled": true,
+      "website": "https://archive.org",
+      "license": "公开图书书目 · 经核实的古登堡公版 EPUB 可下载"
+    },
+    {
+      "id": "project-gutenberg-mirror",
+      "name": "古登堡计划 · 官方镜像",
+      "kind": "catalogue",
+      "endpoint": "https://gutenberg.pglaf.org/cache/epub/feeds/today.rss",
+      "enabled": true,
+      "website": "https://www.gutenberg.org/ebooks/",
+      "license": "官方目录和文件镜像 · 逐件验证美国公版 EPUB"
+    },
+    {
+      "id": "shuge-open",
+      "name": "书格 · 开放古籍",
+      "kind": "catalogue",
+      "endpoint": "https://api.shuge.org/query/",
+      "enabled": true,
+      "website": "https://www.shuge.org/collections/",
+      "license": "官方公开目录 · 按资源许可提供下载"
+    },
+    {
+      "id": "openstax-textbooks",
+      "name": "OpenStax · 开放教材",
+      "kind": "catalogue",
+      "endpoint": "https://openstax.org/apps/cms/api/v2/pages/",
+      "enabled": true,
+      "website": "https://openstax.org/subjects",
+      "license": "OpenStax 官方目录 · 按教材许可提供 PDF"
+    },
+    {
+      "id": "tadoku-free",
+      "name": "Tadoku · 日语分级读物",
+      "kind": "catalogue",
+      "endpoint": "https://tadoku.org/japanese/free-books/",
+      "enabled": true,
+      "license": "官方免费目录 · CC BY-NC-ND 4.0 原版 PDF"
+    },
+    {
+      "id": "alltool-public-catalogue",
+      "name": "金屋电子书 · 公开目录",
+      "kind": "catalogue",
+      "endpoint": "https://alltool.top/book/rank/latest",
+      "enabled": true,
+      "website": "https://alltool.top",
+      "license": "可筛选最新上架条目 · 在原站获取下载地址"
+    },
+    {
+      "id": "kgbook-public-catalogue",
+      "name": "苦瓜书盘 · 公开目录",
+      "kind": "catalogue",
+      "endpoint": "https://kgbook.com/list/",
+      "enabled": true,
+      "website": "https://kgbook.com",
+      "license": "公开分类书目 · 按站方格式下载"
+    },
+    {
+      "id": "jiumo-book-search",
+      "name": "鸠摩搜书",
+      "kind": "website",
+      "endpoint": "https://jiumosearch.github.io/zhaoshu/",
+      "enabled": true,
+      "website": "https://jiumosearch.github.io/zhaoshu/",
+      "license": "原站全文索引 · 在浏览器中搜索"
+    },
+    {
+      "id": "zlibrary-by",
+      "name": "Z-Library · .by",
+      "kind": "catalogue",
+      "endpoint": "https://zh.z-lib.by/",
+      "enabled": true,
+      "website": "https://zh.z-lib.by/",
+      "license": "书目检索 · 下载需要站点账号"
+    },
+    {
+      "id": "zlibrary-sk",
+      "name": "Z-Library · .sk",
+      "kind": "catalogue",
+      "endpoint": "https://zh.z-library.sk/",
+      "enabled": true,
+      "website": "https://zh.z-library.sk/",
+      "license": "书目检索 · 下载需要站点账号"
+    },
+    {
+      "id": "enjing-public-catalogue",
+      "name": "恩京的书房",
+      "kind": "catalogue",
+      "endpoint": "https://www.enjing.net/",
+      "enabled": true,
+      "website": "https://www.enjing.net/",
+      "license": "公开书目 · 下载在原站完成"
+    },
+    {
+      "id": "lunarora-public-catalogue",
+      "name": "鹿鸣川 · 公开书目",
+      "kind": "catalogue",
+      "endpoint": "https://lunarora.com/books",
+      "enabled": true,
+      "license": "官方检索与公开分享"
+    },
+    {
+      "id": "tstrs-catalogue",
+      "name": "tstrs.me · 公开榜单",
+      "kind": "catalogue",
+      "endpoint": "https://tstrs.me/charts?board=classics",
+      "enabled": true,
+      "website": "https://tstrs.me",
+      "license": "仅书目信息 · 检索全部公开榜单"
+    },
+    {
+      "id": "dushupai-public-catalogue",
+      "name": "读书派 · 公开书目",
+      "kind": "catalogue",
+      "endpoint": "https://www.dushupai.com/book-category-xiaoshuo.html",
+      "enabled": true,
+      "license": "小说文学目录与站内检索 · 读取站方公布的网盘入口"
+    },
+    {
+      "id": "tokyo-hong-catalogue",
+      "name": "东京大学 · 双红堂文库",
+      "kind": "catalogue",
+      "endpoint": "https://hong.ioc.u-tokyo.ac.jp/list.php",
+      "enabled": true,
+      "website": "https://hong.ioc.u-tokyo.ac.jp/aboutdb_chinese.html",
+      "license": "仅书目信息 · 官方古籍目录与检索"
+    },
+    {
+      "id": "ebook-treasure-chest",
+      "name": "书目宝库 · 公开书目",
+      "kind": "catalogue",
+      "endpoint": "https://jbiaojerry.github.io/ebook-treasure-chest/all-books.json",
+      "enabled": true,
+      "website": "https://jbiaojerry.github.io/ebook-treasure-chest/",
+      "license": "书名、作者和分类筛选 · 打开公开网盘分享"
+    },
+    {
+      "id": "haodoo-public-catalogue",
+      "name": "好讀二代 · 公開書目",
+      "kind": "catalogue",
+      "endpoint": "https://haodoo.org/?rest_route=%2Fwc%2Fstore%2Fv1%2Fproducts",
+      "enabled": true,
+      "website": "https://haodoo.org/",
+      "license": "仅书目与原站出处 · EPUB 获取按站方流程办理"
+    },
+    {
+      "id": "wikisource-en-opds",
+      "name": "维基文库 · 英文书目",
+      "kind": "catalogue",
+      "endpoint": "https://ws-export.wmcloud.org/opds/en/Ready_for_export.xml",
+      "enabled": true,
+      "website": "https://en.wikisource.org/wiki/Category:Ready_for_export",
+      "license": "官方 OPDS 目录 · 导出 EPUB 标注 CC BY-SA 3.0"
+    },
+    {
+      "id": "standard-ebooks-public",
+      "name": "Standard Ebooks · 公版 EPUB",
+      "kind": "catalogue",
+      "endpoint": "https://standardebooks.org/feeds/atom/new-releases",
+      "enabled": true,
+      "website": "https://standardebooks.org/ebooks",
+      "license": "官方新书订阅和公开检索 · 美国公版 EPUB"
+    },
+    {
+      "id": "open-book-publishers-kbart",
+      "name": "Open Book Publishers · 出版书目",
+      "kind": "catalogue",
+      "endpoint": "https://export.thoth.pub/specifications/kbart::oclc/publisher/85fd969a-a16c-480b-b641-cb9adf979c3b",
+      "enabled": true,
+      "website": "https://www.openbookpublishers.com",
+      "license": "Thoth 官方 CC0 目录 · 出版方原页 · Unglue.it 授权 PDF/EPUB"
+    },
+    {
+      "id": "sobooks-public-catalogue",
+      "name": "SoBooks · 公开书目",
+      "kind": "catalogue",
+      "endpoint": "https://sobooks.cc/",
+      "enabled": true,
+      "website": "https://sobooks.cc/",
+      "license": "可筛选公开目录的最新条目 · 读取站方公布的网盘入口"
+    },
+    {
+      "id": "bnf-gallica-public-catalogue",
+      "name": "法国国家图书馆 · Gallica 公开书目",
+      "kind": "catalogue",
+      "endpoint": "https://catalogue.bnf.fr/api/SRU",
+      "enabled": true,
+      "website": "https://gallica.bnf.fr/",
+      "license": "馆方开放书目 · 标记为可公开阅览的数字版本"
+    },
+    {
+      "id": "aozora-bunko",
+      "name": "青空文库",
+      "kind": "catalogue",
+      "endpoint": "https://www.aozora.gr.jp/index_pages/list_person_all_extended_utf8.zip",
+      "enabled": true,
+      "website": "https://www.aozora.gr.jp/index_pages/person_all.html",
+      "license": "官方离线书目 · 在原站阅读"
+    },
+    {
+      "id": "upenn-online-books",
+      "name": "宾大 · The Online Books Page",
+      "kind": "catalogue",
+      "endpoint": "https://onlinebooks.library.upenn.edu/webbin/book/search",
+      "enabled": true,
+      "website": "https://onlinebooks.library.upenn.edu/search.html",
+      "license": "宾大公开书目 · 各版本的阅读链接见原站"
+    },
+    {
+      "id": "planet-ebook-classics",
+      "name": "Planet eBook · 经典文学",
+      "kind": "catalogue",
+      "endpoint": "https://www.planetebook.com/wp-json/wp/v2/pages/12072?_fields=id%2Clink%2Ccontent",
+      "enabled": true,
+      "website": "https://www.planetebook.com/authors/",
+      "license": "原站标注澳大利亚公版 · EPUB、PDF、MOBI"
+    },
+    {
+      "id": "panda-bookstack",
+      "name": "书栈网 · 开源技术书目",
+      "kind": "catalogue",
+      "endpoint": "https://www.bookstack.cn/search/result",
+      "enabled": true,
+      "website": "https://www.bookstack.cn/",
+      "license": "公开技术书籍目录 · 在原站阅读"
+    },
+    {
+      "id": "panda-taiwan-ebook",
+      "name": "台湾华文电子书库",
+      "kind": "catalogue",
+      "endpoint": "https://taiwanebook.ncl.edu.tw/zh-tw",
+      "enabled": true,
+      "website": "https://taiwanebook.ncl.edu.tw/zh-tw",
+      "license": "公开馆藏检索 · 原站阅读权限按书目"
+    },
+    {
+      "id": "panda-salttiger",
+      "name": "SaltTiger · 技术书目",
+      "kind": "catalogue",
+      "endpoint": "https://salttiger.com/",
+      "enabled": true,
+      "website": "https://salttiger.com/",
+      "license": "公开技术书目 · 阅读站方公布的百度网盘入口"
+    },
+    {
+      "id": "panda-ibooks",
+      "name": "读书小站 · 作者书目",
+      "kind": "catalogue",
+      "endpoint": "https://ibooks.org.cn/",
+      "enabled": true,
+      "website": "https://ibooks.org.cn/",
+      "license": "公开书目和作者标签 · 在原站查看"
+    },
+    {
+      "id": "panda-zulu-ebooks",
+      "name": "Zulu eBooks · 德语书目",
+      "kind": "catalogue",
+      "endpoint": "https://zulu-ebooks.com/suche",
+      "enabled": true,
+      "website": "https://zulu-ebooks.com/",
+      "license": "站方公开书目 · 逐书复核 PDF、EPUB 和 MOBI 入口"
+    },
+    {
+      "id": "panda-shukui",
+      "name": "书葵 · 书目检索",
+      "kind": "catalogue",
+      "endpoint": "https://www.shukui.net/so/search.php",
+      "enabled": true,
+      "website": "https://www.shukui.net/",
+      "license": "公开书目、作者和 ISBN · 在原站查看"
+    },
+    {
+      "id": "panda-moreread",
+      "name": "多阅读 · 公开书目",
+      "kind": "catalogue",
+      "endpoint": "https://moreread.me/search",
+      "enabled": true,
+      "website": "https://moreread.me/",
+      "license": "公开书目检索 · 原站详情需要登录"
+    },
+    {
+      "id": "panda-cbeta",
+      "name": "中华电子佛典协会 · CBETA",
+      "kind": "catalogue",
+      "endpoint": "https://cbetaonline.dila.edu.tw/zh/",
+      "enabled": true,
+      "website": "https://cbetaonline.dila.edu.tw/zh/",
+      "license": "公开书目 · 官方线上阅读"
+    },
+    {
+      "id": "panda-ctext",
+      "name": "诸子百家 · 中国哲学书电子化计划",
+      "kind": "catalogue",
+      "endpoint": "https://ctext.org/",
+      "enabled": true,
+      "website": "https://ctext.org/",
+      "license": "公开书目 · 按原站页面阅读"
+    },
+    {
+      "id": "panda-commercial-press",
+      "name": "商务印书馆 · 出版书目",
+      "kind": "catalogue",
+      "endpoint": "https://www.cp.com.cn/book/search.dhtml",
+      "enabled": true,
+      "website": "https://www.cp.com.cn/book/",
+      "license": "官方出版书目 · 在原站查看"
+    },
+    {
+      "id": "panda-imaginist",
+      "name": "理想国 · 出版书目",
+      "kind": "catalogue",
+      "endpoint": "https://www.ilixiangguo.com/portal/search/index",
+      "enabled": true,
+      "website": "https://www.ilixiangguo.com/book/book/index",
+      "license": "官方出版书目 · 在原站查看"
+    },
+    {
+      "id": "panda-kanhaoshu",
+      "name": "看好书 · 公开书单",
+      "kind": "catalogue",
+      "endpoint": "https://public-api.wordpress.com/wp/v2/sites/http561856124.wordpress.com/posts",
+      "enabled": true,
+      "website": "https://http561856124.wordpress.com/",
+      "license": "公开书单 · 显示逐书公布的城通网盘入口"
+    },
+    {
+      "id": "panda-taoshudang",
+      "name": "淘书党 · 公开书目",
+      "kind": "catalogue",
+      "endpoint": "https://www.taoshudang.com/",
+      "enabled": true,
+      "website": "https://www.taoshudang.com/",
+      "license": "公开检索与书目详情 · 站方处理资源领取"
+    },
+    {
+      "id": "panda-huiyankan",
+      "name": "慧眼看 · 推荐书目",
+      "kind": "catalogue",
+      "endpoint": "https://www.huiyankan.com/wp-json/wp/v2/posts",
+      "enabled": true,
+      "website": "https://www.huiyankan.com/",
+      "license": "原站公开推荐书目 · 在原站查看"
+    },
+    {
+      "id": "panda-klib-ranking",
+      "name": "Klib · 微信读书热门标注榜",
+      "kind": "catalogue",
+      "endpoint": "https://klib.me/weread/hot/all.html",
+      "enabled": true,
+      "website": "https://klib.me/weread/hot/all.html",
+      "license": "第三方榜单快照 · 离线搜索快照内书目"
+    },
+    {
+      "id": "panda-daizhige",
+      "name": "殆知阁 · 古典文献",
+      "kind": "catalogue",
+      "endpoint": "https://daizhige.org/directory",
+      "enabled": true,
+      "website": "https://daizhige.org/directory",
+      "license": "公开古籍书目 · 离线检索 · 在原站阅读"
+    },
+    {
+      "id": "panda-thinkingdom",
+      "name": "新经典文化 · 精选书目",
+      "kind": "catalogue",
+      "endpoint": "https://www.readinglife.com/books.html?currentPage=books&langType=ZH",
+      "enabled": true,
+      "website": "https://www.readinglife.com/books.html?currentPage=books&langType=ZH",
+      "license": "官方公开精选书目与作家代表作 · 在原站查看"
+    },
+    {
+      "id": "panda-dookbook",
+      "name": "读客文化 · 精选书目",
+      "kind": "catalogue",
+      "endpoint": "https://www.dookbook.com/books/",
+      "enabled": true,
+      "website": "https://www.dookbook.com/books/",
+      "license": "官方公开精选书目与作家代表作 · 显示站方公布的书目详情链接"
+    },
+    {
+      "id": "panda-science-reading",
+      "name": "科学文库 · 出版书目",
+      "kind": "catalogue",
+      "endpoint": "https://book.sciencereading.cn/shop/book/Booksimple/list.do",
+      "enabled": true,
+      "website": "https://book.sciencereading.cn/shop/main/Login/shopFrame.do",
+      "license": "官方公开书目 · 阅读与获取权限由原站提供"
+    },
+    {
+      "id": "panda-ebooklist",
+      "name": "书单 · EbookList",
+      "kind": "catalogue",
+      "endpoint": "https://ebooklist.mobi/books",
+      "enabled": true,
+      "website": "https://ebooklist.mobi/books",
+      "license": "公开电子书目录 · 显示站方公布的公开网盘入口"
+    },
+    {
+      "id": "panda-booklink",
+      "name": "BookLink.Me · 小说索引",
+      "kind": "catalogue",
+      "endpoint": "https://booklink.me/after_search.php",
+      "enabled": true,
+      "website": "https://booklink.me/",
+      "license": "公开小说索引 · 书目与章节入口在原站查看"
+    },
+    {
+      "id": "panda-dpdf",
+      "name": "D-PDF · 公开书目",
+      "kind": "catalogue",
+      "endpoint": "https://d-pdf.com/search",
+      "enabled": true,
+      "website": "https://d-pdf.com/",
+      "license": "公开书目 · 下载由原站处理"
+    },
+    {
+      "id": "panda-shiren",
+      "name": "中国诗人资料馆 · 中华诗库",
+      "kind": "catalogue",
+      "endpoint": "https://www.shiren.org/shiku/index.htm",
+      "enabled": true,
+      "website": "https://www.shiren.org/shiku/index.htm",
+      "license": "公开诗库目录 · 离线检索 · 原站阅读和 PDF"
+    },
+    {
+      "id": "panda-cdstm",
+      "name": "中国数字科技馆 · 科普阅读荟",
+      "kind": "catalogue",
+      "endpoint": "https://www.cdstm.cn/subjects/jzrm/kpydh/",
+      "enabled": true,
+      "website": "https://www.cdstm.cn/subjects/jzrm/kpydh/",
+      "license": "官方公开书目 · 离线检索 · 站方公布的 PDF"
+    },
+    {
+      "id": "panda-vorleser",
+      "name": "Vorleser · 德语有声书与文本",
+      "kind": "catalogue",
+      "endpoint": "https://www.vorleser.net/suche",
+      "enabled": true,
+      "website": "https://www.vorleser.net/",
+      "license": "公开有声书目录 · 原站音频与公开 PDF 文本"
+    },
+    {
+      "id": "panda-hanji",
+      "name": "漢籍全文資料庫 · 年度書目",
+      "kind": "catalogue",
+      "endpoint": "https://hanchi.ihp.sinica.edu.tw/ihp/newtitle.htm",
+      "enabled": true,
+      "website": "https://hanchi.ihp.sinica.edu.tw/ihp/newtitle.htm",
+      "license": "中央研究院史語所公开年度书目 · 原站阅读"
+    },
+    {
+      "id": "panda-pingshu365",
+      "name": "天天评书网",
+      "kind": "catalogue",
+      "endpoint": "https://www.pingshu365.com/search/1.asp",
+      "enabled": true,
+      "website": "https://www.pingshu365.com/",
+      "license": "公开评书与有声小说书目 · 原站收听"
+    },
+    {
+      "id": "panda-361-library",
+      "name": "361 图书馆",
+      "kind": "catalogue",
+      "endpoint": "https://361tsg.top/",
+      "enabled": true,
+      "website": "https://361tsg.top/",
+      "license": "公开图书书目 · 资源由原站提供"
+    },
+    {
+      "id": "panda-shidian",
+      "name": "识典古籍",
+      "kind": "catalogue",
+      "endpoint": "https://www.shidianguji.com/zh/search",
+      "enabled": true,
+      "website": "https://www.shidianguji.com/zh/",
+      "license": "原站公开搜索书目 · 原站阅读"
+    },
+    {
+      "id": "panda-hinabook",
+      "name": "后浪 · 官方商店书目",
+      "kind": "catalogue",
+      "endpoint": "https://www.hinabook.com/shop",
+      "enabled": true,
+      "website": "https://www.hinabook.com/shop",
+      "license": "出版社官方商品书目 · 原站购书"
+    },
+    {
+      "id": "panda-qianqiu",
+      "name": "千秋书在",
+      "kind": "catalogue",
+      "endpoint": "https://www.35ppt.com/wp-json/wp/v2/posts",
+      "enabled": true,
+      "website": "https://www.35ppt.com/",
+      "license": "公开书目 · 站方公布的游客分享"
+    },
+    {
+      "id": "panda-shuzhou",
+      "name": "书舟搜索",
+      "kind": "catalogue",
+      "endpoint": "https://api.shuzhou.cc/api/bookSearch",
+      "enabled": true,
+      "website": "https://www.shuzhou.cc/",
+      "license": "公开分享索引 · 资源由网盘提供"
+    },
+    {
+      "id": "panda-bookln",
+      "name": "书链 · 配套资源书目",
+      "kind": "catalogue",
+      "endpoint": "https://xue.bookln.cn/books/searchBooks",
+      "enabled": true,
+      "website": "https://xue.bookln.cn/",
+      "license": "公开书籍元数据 · 配套资源由原站提供"
+    },
+    {
+      "id": "panda-oalib",
+      "name": "OA 图书馆 · 自有开放期刊",
+      "kind": "catalogue",
+      "endpoint": "https://www.oalib.com/journal/",
+      "enabled": true,
+      "website": "https://www.oalib.com/",
+      "license": "开放期刊书目 · 出版方公开 PDF"
+    },
+    {
+      "id": "panda-mit-ocw",
+      "name": "MIT OpenCourseWare · 课程资料",
+      "kind": "catalogue",
+      "endpoint": "https://api.learn.mit.edu/api/v1/learning_resources_search/",
+      "enabled": true,
+      "website": "https://ocw.mit.edu/",
+      "license": "MIT 公开课程及讲义 · 依原站逐项授权"
+    },
+    {
+      "id": "panda-modernhistory",
+      "name": "抗战文献平台",
+      "kind": "catalogue",
+      "endpoint": "https://www.modernhistory.org.cn/backend-prod/esBook/findByPage",
+      "enabled": true,
+      "website": "https://www.modernhistory.org.cn/",
+      "license": "公开文献索引 · 由原站管理阅览和获取权限"
+    },
+    {
+      "id": "panda-tinynews",
+      "name": "静思书屋",
+      "kind": "catalogue",
+      "endpoint": "https://book.tinynews.org/",
+      "enabled": true,
+      "license": "公开图书详情 · 原站获取"
+    },
+    {
+      "id": "panda-jb51",
+      "name": "脚本之家 · 电子书籍",
+      "kind": "catalogue",
+      "endpoint": "https://www.jb51.net/books/",
+      "enabled": true,
+      "license": "公开电子书索引 · 原站公布的网盘入口"
+    },
+    {
+      "id": "panda-cnpereading",
+      "name": "中图易阅通",
+      "kind": "catalogue",
+      "endpoint": "https://www.cnpereading.com/api/search/title",
+      "enabled": true,
+      "website": "https://www.cnpereading.com/",
+      "license": "公开书目 · 阅览权限由平台管理"
+    },
+    {
+      "id": "panda-cadal",
+      "name": "CADAL · 大学数字图书馆",
+      "kind": "catalogue",
+      "endpoint": "https://cadal.edu.cn/cadalinfo/search",
+      "enabled": true,
+      "website": "https://cadal.edu.cn/index/home",
+      "license": "公开馆藏书目 · 原站控制阅览与借阅"
+    },
+    {
+      "id": "panda-huxiangwenku",
+      "name": "湖湘文库",
+      "kind": "catalogue",
+      "endpoint": "https://www.huxiangwenku.cn/prod-api/web/search/book",
+      "enabled": true,
+      "website": "https://www.huxiangwenku.cn/books",
+      "license": "公开书目 · 原站控制阅览"
+    },
+    {
+      "id": "panda-freemagazines",
+      "name": "Free Magazines · 杂志索引",
+      "kind": "catalogue",
+      "endpoint": "https://freemagazines.top/",
+      "enabled": true,
+      "license": "公开期刊索引 · 原站提供获取方式"
+    },
+    {
+      "id": "panda-aisixiang",
+      "name": "爱思想 · 学术文章",
+      "kind": "catalogue",
+      "endpoint": "https://www.aisixiang.com/data/search",
+      "enabled": true,
+      "website": "https://www.aisixiang.com/",
+      "license": "公开文章索引 · 原站阅览"
+    },
+    {
+      "id": "panda-hep",
+      "name": "高教书苑",
+      "kind": "catalogue",
+      "endpoint": "https://ebook.hep.com.cn/dev-api/webApi/book/searchBookList",
+      "enabled": true,
+      "website": "https://ebook.hep.com.cn/index.html",
+      "license": "高等教育出版社公开书目 · 原站控制阅览"
+    },
+    {
+      "id": "panda-gujiguan",
+      "name": "古籍馆 · 古籍资源知识平台",
+      "kind": "catalogue",
+      "endpoint": "https://www.gujiguan.com/prod-api/jiansuo/normalsearch",
+      "enabled": true,
+      "website": "https://www.gujiguan.com/",
+      "license": "公开古籍书目 · 原站控制阅览"
+    },
+    {
+      "id": "panda-smartedu",
+      "name": "国家中小学智慧教育平台 · 电子教材",
+      "kind": "catalogue",
+      "endpoint": "https://basic.smartedu.cn/",
+      "enabled": true,
+      "license": "官方公开教材索引 · 原站控制阅览"
+    },
+    {
+      "id": "panda-zglibrary",
+      "name": "藏书馆 · 博览群书",
+      "kind": "catalogue",
+      "endpoint": "https://www.zglibrary.com/book/0",
+      "enabled": true,
+      "license": "公开书目 · 原站控制借阅与试读"
+    },
+    {
+      "id": "panda-kindle-comics",
+      "name": "知道漫画补档",
+      "kind": "catalogue",
+      "endpoint": "https://kindle.smgzd.com/",
+      "enabled": true,
+      "license": "公开漫画条目 · 原站控制详情与获取"
+    }
+  ]
+}

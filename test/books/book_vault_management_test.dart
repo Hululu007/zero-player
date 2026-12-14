@@ -2,12 +2,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/app/app_services.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
+import 'package:zero_player/features/books/data/book_vault.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 import 'package:zero_player/features/books/presentation/book_download_management_page.dart';
 
 import '../../test_support/verified_temp_directory.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'private full delete removes encrypted publication original names',
+    _checkPrivateFullDelete,
+  );
+
   testWidgets(
     'retained offline catalogs stay reachable only in their own space',
     (tester) async {
@@ -68,6 +76,48 @@ void main() {
       await tester.pump();
       expect(find.text(private.title), findsNothing);
     },
+  );
+}
+
+Future<void> _checkPrivateFullDelete() async {
+  final temp = await VerifiedTempDirectory.create('vault-original-name-');
+  final services = AppServices.scoped(temp.directory, AppDatabase.memory());
+  addTearDown(() async {
+    await services.close();
+    await temp.delete();
+  });
+  final store = services.books.store;
+  final book = Book(
+    'local',
+    BookKind.text,
+    '私密原件',
+    '',
+    Uri.parse('book:origin'),
+  );
+  final key = 'publication_original:${book.id}:holding';
+  final encrypted = '${BookVault.dataPrefix}$key';
+  const name = '私密原文件名.epub';
+  await store.saveBook(book);
+  await store.writeBookValue(book, key, name);
+  await store.vault.create('secret-123');
+  await store.moveToVault(book);
+
+  expect(await store.read(key), isNull);
+  expect(await store.vault.readStrict(key), name);
+  final row = (await services.db.rows(
+    'SELECT value FROM app_meta WHERE key=?',
+    [encrypted],
+  )).single;
+  expect(row['value'], isNot(contains(name)));
+
+  await store.deleteBook(book, clearOffline: true);
+  expect(store.vault.isPrivate(book.id), isFalse);
+  expect(
+    await services.db.rows('SELECT key FROM app_meta WHERE key IN (?,?)', [
+      key,
+      encrypted,
+    ]),
+    isEmpty,
   );
 }
 

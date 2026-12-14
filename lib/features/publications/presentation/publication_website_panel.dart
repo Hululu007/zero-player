@@ -11,26 +11,32 @@ import '../data/publication_website_markup.dart';
 import '../data/publication_website_target.dart';
 import '../domain/publication.dart';
 import 'publication_dialogs.dart';
+import 'publication_prelogin_dialog.dart';
 
 Future<bool> showPublicationWebsite(
   BuildContext context,
   PublicationWebsiteAccess access,
   PublicationWebsiteTarget target,
-  Future<String> Function(PublicationWebsiteSession) download,
-) async =>
+  Future<String> Function(PublicationWebsiteSession) download, {
+  Widget Function(Widget)? wrap,
+}) async =>
     await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => _WebsitePanel(access, target, download),
+      builder: (_) {
+        final panel = _WebsitePanel(access, target, download, wrap);
+        return wrap?.call(panel) ?? panel;
+      },
     ) ??
     false;
 
 class _WebsitePanel extends StatefulWidget {
-  const _WebsitePanel(this.access, this.target, this.download);
+  const _WebsitePanel(this.access, this.target, this.download, this.wrap);
 
   final PublicationWebsiteAccess access;
   final PublicationWebsiteTarget target;
   final Future<String> Function(PublicationWebsiteSession) download;
+  final Widget Function(Widget)? wrap;
 
   @override
   State<_WebsitePanel> createState() => _WebsitePanelState();
@@ -115,7 +121,10 @@ class _WebsitePanelState extends State<_WebsitePanel> {
     if (session == null) return;
     final values = await showDialog<Map<String, String>>(
       context: context,
-      builder: (_) => _WebsiteFormFields(session, form),
+      builder: (_) {
+        final fields = _WebsiteFormFields(session, form);
+        return widget.wrap?.call(fields) ?? fields;
+      },
     );
     if (!mounted || values == null) return;
     await _run(() async {
@@ -129,6 +138,7 @@ class _WebsitePanelState extends State<_WebsitePanel> {
       context,
       widget.access,
       target: widget.target,
+      wrap: widget.wrap,
     );
     if (!mounted) return;
     await _run(() async {
@@ -508,15 +518,20 @@ Future<void> showPublicationWebsiteAccounts(
   BuildContext context,
   PublicationWebsiteAccess access, {
   PublicationWebsiteTarget? target,
+  Widget Function(Widget)? wrap,
 }) => showDialog<void>(
   context: context,
-  builder: (_) => _WebsiteAccounts(access, target),
+  builder: (_) {
+    final accounts = _WebsiteAccounts(access, target, wrap);
+    return wrap?.call(accounts) ?? accounts;
+  },
 );
 
 class _WebsiteAccounts extends StatefulWidget {
-  const _WebsiteAccounts(this.access, this.target);
+  const _WebsiteAccounts(this.access, this.target, this.wrap);
   final PublicationWebsiteAccess access;
   final PublicationWebsiteTarget? target;
+  final Widget Function(Widget)? wrap;
 
   @override
   State<_WebsiteAccounts> createState() => _WebsiteAccountsState();
@@ -554,6 +569,7 @@ class _WebsiteAccountsState extends State<_WebsiteAccounts> {
       '账号备注',
       initial: account?.name ?? '',
       limit: 64,
+      wrap: widget.wrap,
     );
     if (value == null || !mounted) return;
     final target = widget.target;
@@ -569,6 +585,7 @@ class _WebsiteAccountsState extends State<_WebsiteAccounts> {
       context,
       '移除此账号记录？',
       '本机的账号备注和会话将被清除。',
+      wrap: widget.wrap,
     );
     if (confirmed && mounted) {
       await _change(() => widget.access.removeAccount(account));
@@ -612,6 +629,17 @@ class _WebsiteAccountsState extends State<_WebsiteAccounts> {
       ),
     ),
     actions: [
+      if (widget.access.discovery.prelogin case final prelogin?)
+        TextButton(
+          onPressed: _busy
+              ? null
+              : () => showPublicationPrelogin(
+                  context,
+                  prelogin,
+                  wrap: widget.wrap,
+                ),
+          child: const Text('预登录配置'),
+        ),
       if (widget.target != null)
         FilledButton(
           onPressed: _busy ? null : () => _edit(),

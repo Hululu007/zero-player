@@ -18,6 +18,8 @@ final class DesktopLifecycle with WindowListener {
   Future<void> Function()? shutdown;
   bool Function()? keepInTray;
   Future<void> Function()? hideToTray;
+  Size? _normalSize;
+  Future<void>? _resize;
   bool _closing = false;
   bool _listening = false;
 
@@ -30,22 +32,41 @@ final class DesktopLifecycle with WindowListener {
         final state = jsonDecode(await file.readAsString()) as Map;
         final width = (state['width'] as num).toDouble().clamp(720.0, 3840.0);
         final height = (state['height'] as num).toDouble().clamp(480.0, 2160.0);
-        await windowManager.setSize(Size(width, height));
+        _normalSize = Size(width, height);
+        await windowManager.setSize(_normalSize!);
         if (state['maximized'] == true) await windowManager.maximize();
+      } else {
+        await _rememberSize();
       }
     } catch (_) {
       // A damaged optional window preference must not prevent app startup.
     }
   }
 
+  @override
+  void onWindowResized() {
+    _resize = _rememberSize().catchError(_report);
+  }
+
+  Future<void> _rememberSize() async {
+    final size = await windowManager.getSize();
+    if (!await windowManager.isMaximized() &&
+        !await windowManager.isFullScreen() &&
+        !await windowManager.isMinimized()) {
+      _normalSize = size;
+    }
+  }
+
   Future<void> saveWindow() async {
     if (await windowManager.isFullScreen()) return;
+    await _resize;
     final maximized = await windowManager.isMaximized();
-    final size = await windowManager.getSize();
+    if (!maximized) await _rememberSize();
+    final size = _normalSize ?? const Size(1100, 760);
     await file.writeAsString(
       jsonEncode({
-        'width': maximized ? 1100 : size.width,
-        'height': maximized ? 760 : size.height,
+        'width': size.width,
+        'height': size.height,
         'maximized': maximized,
       }),
       flush: true,

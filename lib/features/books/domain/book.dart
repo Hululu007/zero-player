@@ -71,9 +71,12 @@ Uri legacyBookUri(Uri uri, {bool legacyQueryEncoding = false}) => publicBookUri(
   legacyQueryEncoding: legacyQueryEncoding,
 );
 
+// The ordinary rolling shelf window and the complete transfer catalogue have
+// different jobs. Never truncate a download plan to the shelf window.
 const bookChapterCatalogLimit = 24000;
+const bookTransferCatalogLimit = 100000;
 const bookChapterCatalogPageBytes = 8 * 1024 * 1024;
-const bookChapterPageLimit = 320;
+const bookChapterPageLimit = 1200;
 
 final class BookSource {
   BookSource.fromJson(Map data, {this.builtin = false})
@@ -554,21 +557,29 @@ final class Book {
 }
 
 final class BookChapter {
-  const BookChapter(this.title, this.uri, {this.body = '', this.request = ''});
+  const BookChapter(
+    this.title,
+    this.uri, {
+    this.body = '',
+    this.request = '',
+    this.volume = '',
+  });
   final String title;
   final Uri uri;
-  final String body, request;
+  final String body, request, volume;
   String get id => stableId(request.isEmpty ? uri.toString() : request);
 
   Map<String, Object?> toJson() => {
     'title': title,
     'url': uri.toString(),
     if (request.isNotEmpty) 'request': request,
+    if (volume.isNotEmpty) 'volume': volume,
   };
   factory BookChapter.fromJson(Map data) => BookChapter(
     bookLabel(data['title']),
     Uri.parse(data['url'] as String),
     request: data['request'] as String? ?? '',
+    volume: bookLabel(data['volume']),
   );
 }
 

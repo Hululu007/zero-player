@@ -1,8 +1,8 @@
 {
-  "checkedAt": "2026-11-19T05:19:56.735267Z",
+  "checkedAt": "2026-12-13T21:08:35.769207Z",
   "scope": "Curated live snapshots. Every packaged route passed two 20-second video decode samples through the media gateway.",
-  "channels": 133,
-  "routes": 134,
+  "channels": 141,
+  "routes": 142,
   "results": [
     {
       "url": "https://raw.githubusercontent.com/iptv-org/iptv/master/streams/cn.m3u",
@@ -84,8 +84,8 @@
       "origin": "https://github.com/iptv-org/iptv",
       "defaultEnabled": true,
       "status": "available",
-      "channels": 12,
-      "routes": 12
+      "channels": 9,
+      "routes": 9
     },
     {
       "url": "https://urlzf.zone.id/iptv-api/output/user_result.m3u",
@@ -169,7 +169,16 @@
       "status": "available",
       "channels": 13,
       "routes": 13
+    },
+    {
+      "url": "https://gist.githubusercontent.com/morcodou/647ac79ca1b63271b4d954e3cf9b4c68/raw/iptv.m3u8",
+      "name": "morcodou · 国际电视精选",
+      "origin": "https://gist.github.com/morcodou/647ac79ca1b63271b4d954e3cf9b4c68",
+      "defaultEnabled": true,
+      "status": "available",
+      "channels": 11,
+      "routes": 11
     }
   ],
-  "integrityReviewedAt": "2026-11-11T06:31:11.948148Z"
+  "integrityReviewedAt": "2026-12-14T10:01:07.998275Z"
 }

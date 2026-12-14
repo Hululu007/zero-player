@@ -5,6 +5,7 @@ final class RadioToolbar extends StatelessWidget {
   const RadioToolbar({
     super.key,
     required this.query,
+    this.searchFocus,
     required this.groups,
     required this.group,
     required this.favoritesOnly,
@@ -20,10 +21,13 @@ final class RadioToolbar extends StatelessWidget {
     this.category,
     this.updatedAt,
     this.onProbe,
+    this.onReset,
+    this.count,
     this.health = '全部状态',
     this.onHealth,
   });
   final TextEditingController query;
+  final FocusNode? searchFocus;
   final Iterable<String> groups;
   final String group;
   final bool favoritesOnly, loading;
@@ -34,7 +38,8 @@ final class RadioToolbar extends StatelessWidget {
   final ValueChanged<RadioCategory?> onCategory;
   final VoidCallback onCollapse;
   final VoidCallback onSearch, onSubscriptions, onInfo, onRefresh;
-  final VoidCallback? onProbe;
+  final VoidCallback? onProbe, onReset;
+  final int? count;
   final String health;
   final ValueChanged<String>? onHealth;
 
@@ -49,6 +54,16 @@ final class RadioToolbar extends StatelessWidget {
         _filters(),
         const SizedBox(height: 8),
         _search(),
+        if (count != null)
+          Wrap(
+            spacing: 12,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text('共 $count 个电台'),
+              if (onReset != null)
+                TextButton(onPressed: onReset, child: const Text('重置筛选')),
+            ],
+          ),
       ],
     ),
   );
@@ -95,7 +110,7 @@ final class RadioToolbar extends StatelessWidget {
 
   List<Widget> _actions() => [
     IconButton(
-      tooltip: '检测当前广播分组',
+      tooltip: health == '已停用' ? '检测并启用有响应的电台' : '检测当前广播分组',
       onPressed: loading ? null : onProbe,
       icon: const Icon(Icons.network_check),
     ),
@@ -140,7 +155,7 @@ final class RadioToolbar extends StatelessWidget {
         DropdownButton<String>(
           value: health,
           items: [
-            for (final value in ['全部状态', '有媒体响应', '未检测', '待处理', '已停用'])
+            for (final value in ['全部状态', '有媒体响应', '未检测', '待处理', '已停用', '已移除'])
               DropdownMenuItem(value: value, child: Text(value)),
           ],
           onChanged: (value) => onHealth!(value!),
@@ -155,9 +170,11 @@ final class RadioToolbar extends StatelessWidget {
       Expanded(
         child: TextField(
           controller: query,
+          focusNode: searchFocus,
           onChanged: (_) => onSearch(),
           decoration: InputDecoration(
             labelText: '搜索电台',
+            hintText: '台名、频率、分组或来源，空格分词',
             prefixIcon: const Icon(Icons.search),
             suffixIcon: IconButton(
               tooltip: '清空电台搜索',

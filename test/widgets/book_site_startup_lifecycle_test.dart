@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:zero_player/core/channel_profile.dart';
 import 'package:zero_player/app/app_services.dart';
 import 'package:zero_player/app/product_app.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
@@ -16,7 +17,7 @@ import 'package:zero_player/features/books/domain/book.dart';
 import '../../test_support/fake_player_engine.dart';
 import '../../test_support/verified_temp_directory.dart';
 
-const _verifiedAsset = 'assets/catalogs/books/verified.json';
+const _verifiedAsset = '$channelAsset.books.json';
 
 void main() {
   for (final hasSavedSample in [false, true]) {

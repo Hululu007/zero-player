@@ -3,6 +3,8 @@ import 'dart:io';
 
 import '../../books/data/reading_marks_store.dart';
 import '../../books/domain/book.dart';
+import '../../books/domain/book_original.dart';
+import '../../books/domain/pdf_reading_anchor.dart';
 import '../../books/domain/reading_mark.dart';
 import '../../books/domain/rich_document_access.dart';
 import '../data/publication_documents.dart';
@@ -10,6 +12,7 @@ import '../data/publication_http.dart';
 import '../data/publication_reading.dart';
 import '../data/publication_store.dart';
 import '../domain/publication.dart';
+import '../domain/publication_library.dart';
 import 'publication_library.dart';
 
 typedef _BackupHolding = ({
@@ -23,6 +26,19 @@ typedef _BackupHolding = ({
 });
 
 typedef PublicationRestoreSummary = ({int added, int existing, int missing});
+typedef _BackupContents = ({
+  List<_BackupHolding> entries,
+  Map<String, RichDocumentPosition> positions,
+  Map<String, List<List<Object?>>> notes,
+  Map<String, List<ReadingMark>> marks,
+});
+
+final class PublicationWorkMetadata {
+  const PublicationWorkMetadata._(this._contents);
+  final _BackupContents _contents;
+  PublicationEdition get edition => _contents.entries.single.edition;
+  String get holdingId => _contents.entries.single.id;
+}
 
 final class PublicationBackup {
   PublicationBackup(this.library, this.reading);
@@ -32,12 +48,26 @@ final class PublicationBackup {
   static const maxBytes = 8 << 20;
 
   Future<String> encode() async {
+    final data = const JsonEncoder.withIndent('  ').convert(await _encode());
+    if (utf8.encode(data).length > maxBytes) {
+      throw const FormatException('图书元数据备份超过 8 MiB');
+    }
+    return data;
+  }
+
+  Future<Map<String, Object?>> encodeWork(PublicationHolding holding) =>
+      _encode(only: holding);
+
+  Future<Map<String, Object?>> _encode({PublicationHolding? only}) async {
     library.requireImport('');
     final entries = <Map<String, Object?>>[];
     final positions = <String, Map<String, Object?>>{};
     final notes = <String, List<Map<String, Object?>>>{};
     final marks = <String, List<Map<String, Object?>>>{};
     for (final item in await library.holdings()) {
+      if (only != null && (only.id != item.id || only.digest != item.digest)) {
+        continue;
+      }
       final book = publicationReaderBook(
         item.digest,
         item.format,
@@ -63,6 +93,8 @@ final class PublicationBackup {
                 : note.id,
             'section': note.index,
             'fraction': note.fraction,
+            'sourceOffset': ?note.sourceOffset,
+            'pdfAnchor': ?note.pdfAnchor?.toJson(),
             'excerpt': note.excerpt,
             'text': note.text,
           },
@@ -78,9 +110,14 @@ final class PublicationBackup {
       if (!allowed()) {
         throw const PublicationFailure(PublicationProblem.blocked);
       }
+      final edition = item.edition.toJson()..remove('candidates');
+      if (only != null) {
+        edition.remove('page');
+        edition.remove('cover');
+      }
       entries.add({
         'id': item.id,
-        'edition': item.edition.toJson()..remove('candidates'),
+        'edition': edition,
         'bytes': item.bytes,
         'digest': item.digest,
         'format': item.format.name,
@@ -88,17 +125,16 @@ final class PublicationBackup {
         'added': item.added,
       });
     }
-    final data = const JsonEncoder.withIndent('  ').convert({
+    if (only != null && entries.isEmpty) {
+      throw const PublicationFailure(PublicationProblem.missing);
+    }
+    return {
       'version': 1,
       'holdings': entries,
       'positions': positions,
       'notes': notes,
       if (marks.isNotEmpty) 'marks': marks,
-    });
-    if (utf8.encode(data).length > maxBytes) {
-      throw const FormatException('图书元数据备份超过 8 MiB');
-    }
-    return data;
+    };
   }
 
   Future<int> restore(File file) async {
@@ -113,6 +149,61 @@ final class PublicationBackup {
     final data = jsonDecode(
       await utf8.decoder.bind(file.openRead(0, size)).join(),
     );
+    return _restoreContents(_decode(data));
+  }
+
+  PublicationWorkMetadata decodeWork(
+    Object? data,
+    BookOriginal original, {
+    int? sections,
+  }) {
+    final contents = _decode(data);
+    if (contents.entries case [final holding]
+        when holding.digest == original.digest &&
+            holding.bytes == original.bytes &&
+            holding.format.name == original.format &&
+            holding.edition.page == null &&
+            holding.edition.cover == null) {
+      _checkWorkContents(contents, sections: sections);
+      return PublicationWorkMetadata._(contents);
+    }
+    throw const FormatException('作品包书目与原件不匹配');
+  }
+
+  Future<void> restoreWork(
+    PublicationWorkMetadata metadata,
+    int sections,
+  ) async {
+    final contents = metadata._contents;
+    _checkWorkContents(contents, sections: sections);
+    final restored = await _restoreContents(contents);
+    if (restored.added + restored.existing != 1 || restored.missing != 0) {
+      throw const FormatException('作品包的书目或原件未恢复');
+    }
+  }
+
+  void _checkWorkContents(_BackupContents contents, {int? sections}) {
+    final item = contents.entries.single;
+    library.requireImport('${item.edition.title} ${item.edition.author}');
+    final position = contents.positions[item.digest];
+    if (sections != null && position != null && position.index >= sections) {
+      throw const FormatException('作品包阅读位置超出目录');
+    }
+    for (final note in contents.notes[item.digest] ?? const []) {
+      if (sections != null && (note[2] as int) >= sections) {
+        throw const FormatException('作品包笔记超出目录');
+      }
+      library.requireImport('${note[4]} ${note[5]}');
+    }
+    for (final mark in contents.marks[item.digest] ?? const []) {
+      if (sections != null && mark.section >= sections) {
+        throw const FormatException('作品包标注超出目录');
+      }
+      library.requireImport(mark.quote);
+    }
+  }
+
+  _BackupContents _decode(Object? data) {
     if (data is! Map ||
         data['version'] != 1 ||
         data['holdings'] is! List ||
@@ -154,6 +245,13 @@ final class PublicationBackup {
       }
       marks[key] = ReadingMark.decode(value, digest: key);
     }
+    return (entries: entries, positions: positions, notes: notes, marks: marks);
+  }
+
+  Future<PublicationRestoreSummary> _restoreContents(
+    _BackupContents contents,
+  ) async {
+    final (:entries, :positions, :notes, :marks) = contents;
     await store.initialize();
     return store.db.atomic(
       () async {
@@ -265,15 +363,24 @@ final class PublicationBackup {
         current['section'] == note[2] &&
         current['fraction'] == note[3] &&
         current['excerpt'] == note[4] &&
-        current['text'] == note[5]) {
+        current['text'] == note[5] &&
+        (note[7] == null || current['source_offset'] == note[7]) &&
+        (note[8] == null || current['pdf_anchor'] == note[8])) {
       return;
     }
     await store.db.write(
-      'INSERT OR IGNORE INTO publication_notes VALUES(?,?,?,?,?,?,?)',
+      'INSERT OR IGNORE INTO publication_notes '
+      '(id,digest,section,fraction,excerpt,text,created,source_offset,pdf_anchor) '
+      'VALUES(?,?,?,?,?,?,?,?,?)',
       [
         current == null
             ? note[0]
-            : publicationId(jsonEncode(note.take(6).toList())),
+            : publicationId(
+                jsonEncode([
+                  ...note.take(6),
+                  if (note[7] != null || note[8] != null) ...note.skip(7),
+                ]),
+              ),
         ...note.skip(1),
       ],
     );
@@ -299,7 +406,7 @@ final class PublicationBackup {
     final bytes = row['bytes'] as int;
     if (!isPublicationDigest(digest) ||
         !isPublicationDigest(edition.id) ||
-        id != publicationId('${edition.id}:$digest') ||
+        id != publicationHoldingId(edition.id, digest) ||
         bytes <= 0 ||
         bytes > format.maxBytes ||
         format == PublicationFormat.zip ||
@@ -349,6 +456,11 @@ final class PublicationBackup {
       note['excerpt'],
       note['text'],
       publicationNow(),
+      decodeRichSourceOffset(note['sourceOffset']),
+      if (PdfReadingAnchor.decode(note['pdfAnchor']) case final anchor?)
+        jsonEncode(anchor.toJson())
+      else
+        null,
     ];
   }
 }

@@ -72,9 +72,22 @@ final class BookChapterPolicy {
   Set<String> _exceptions = {};
   BookDetectedReplacement? _detected;
   Future<void>? _loading;
+  String? _displayRevision;
   static const _key = 'books_chapter_policy:v1';
   bool get hasRules => _rules.isNotEmpty || _detected != null;
   bool get hasOverrides => hasRules || _exceptions.isNotEmpty;
+
+  String get displayRevision => _displayRevision ??= sha256
+      .convert(
+        utf8.encode(
+          jsonEncode([
+            for (final rule in _rules) rule.toJson(),
+            _detected?.toJson(),
+            _exceptions.toList()..sort(),
+          ]),
+        ),
+      )
+      .toString();
 
   Future<void> load() => _loading ??= _load().catchError((Object error) {
     _loading = null;
@@ -107,6 +120,7 @@ final class BookChapterPolicy {
         : null;
     _rules = rules;
     _exceptions = (raw['exceptions'] as List).cast<String>().toSet();
+    _displayRevision = null;
   }
 
   void requireReview() {
@@ -198,6 +212,7 @@ final class BookChapterPolicy {
       // Never skip a broken filtering rule during ordinary reads.
       _exceptions = {};
       _detected = null;
+      _displayRevision = null;
     }
     if (rules.length > 100) throw const FormatException('最多 100 条替换规则');
     final checked = [
@@ -258,6 +273,7 @@ final class BookChapterPolicy {
     _rules = List.of(rules);
     _exceptions = Set.of(exceptions);
     _detected = detected;
+    _displayRevision = null;
     _loading = Future<void>.value();
     policy.refresh();
   }

@@ -6,6 +6,31 @@ void main() {
   final a = Uri.parse('https://a.test');
   final b = Uri.parse('https://b.test');
 
+  test(
+    'a lower pool limit lets existing transfers finish before admitting new work',
+    () async {
+      var limit = 2;
+      final scheduler = RequestScheduler(
+        globalLimit: 3,
+        globalLimitProvider: () => limit,
+      );
+      final first = await scheduler.acquire(a);
+      final second = await scheduler.acquire(b);
+      limit = 1;
+      var started = false;
+      final next = scheduler.acquire(a).then((permit) {
+        started = true;
+        return permit;
+      });
+      first.release();
+      await Future<void>.delayed(Duration.zero);
+      expect(started, isFalse);
+      second.release();
+      (await next).release();
+      scheduler.close();
+    },
+  );
+
   test('global and origin limits do not multiply concurrency', () async {
     final scheduler = RequestScheduler(globalLimit: 2, originLimit: 1);
     final first = await scheduler.acquire(a);

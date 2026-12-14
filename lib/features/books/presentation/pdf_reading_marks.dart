@@ -14,6 +14,7 @@ final class PdfReadingMarks {
   final _text = <int, PdfPageText?>{};
   final _pending = <int>{};
   List<ReadingMark> marks = const [];
+  ({PdfDocument document, PdfPageText text, ReadingMark mark})? _citation;
 
   Future<PdfPageText?> _load(PdfPage page) async {
     final number = page.pageNumber;
@@ -49,9 +50,15 @@ final class PdfReadingMarks {
   }
 
   void paint(Canvas canvas, Rect pageRect, PdfPage page) {
-    if (!allowed()) return;
+    if (!allowed() || !page.isLoaded) return;
+    if (_citation case final citation?
+        when citation.text.pageNumber == page.pageNumber &&
+            controller.isReady &&
+            identical(controller.document, citation.document)) {
+      _paintMark(canvas, pageRect, page, citation.text, citation.mark);
+    }
     final items = marks.where((mark) => mark.section + 1 == page.pageNumber);
-    if (items.isEmpty || !page.isLoaded) return;
+    if (items.isEmpty) return;
     if (!_text.containsKey(page.pageNumber)) {
       if (_pending.add(page.pageNumber)) {
         unawaited(
@@ -66,16 +73,55 @@ final class PdfReadingMarks {
     final text = _text[page.pageNumber];
     if (text == null) return;
     for (final mark in items) {
-      for (final range in _ranges(text, mark)) {
-        paintReadingMark(
-          canvas,
-          range.bounds
-              .toRect(page: page, scaledPageSize: pageRect.size)
-              .shift(pageRect.topLeft),
-          mark,
-        );
-      }
+      _paintMark(canvas, pageRect, page, text, mark);
     }
+  }
+
+  void _paintMark(
+    Canvas canvas,
+    Rect pageRect,
+    PdfPage page,
+    PdfPageText text,
+    ReadingMark mark,
+  ) {
+    for (final range in _ranges(text, mark)) {
+      paintReadingMark(
+        canvas,
+        range.bounds
+            .toRect(page: page, scaledPageSize: pageRect.size)
+            .shift(pageRect.topLeft),
+        mark,
+      );
+    }
+  }
+
+  Future<bool> showCitation(
+    PdfDocument document,
+    PdfPageText text,
+    ReadingMark mark,
+  ) async {
+    bool current() =>
+        allowed() &&
+        controller.isReady &&
+        identical(controller.document, document);
+    if (!current() ||
+        text.pageNumber != mark.section + 1 ||
+        mark.section < 0 ||
+        mark.section >= controller.pageCount) {
+      return false;
+    }
+    final first = _ranges(text, mark).firstOrNull;
+    if (first == null) return false;
+    _citation = (document: document, text: text, mark: mark);
+    controller.invalidate();
+    await controller.ensureVisible(
+      controller.calcRectForRectInsidePage(
+        pageNumber: text.pageNumber,
+        rect: first.bounds,
+      ),
+      margin: 50,
+    );
+    return current();
   }
 
   Future<void> jump(ReadingMark mark) async {

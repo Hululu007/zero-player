@@ -31,7 +31,7 @@ final class PlatformServices {
   bool _appFullscreenAllowed = true;
   String? _playerOrientation;
   bool _playerOrientationLocked = false;
-  Future<void> _orientationQueue = Future.value();
+  late Future<void> _orientationQueue = Future.value();
   late final Future<void> Function(String) _orientationApply;
   bool get appFullscreenAllowed => _appFullscreenAllowed;
 
@@ -95,6 +95,18 @@ final class PlatformServices {
   Future<void> requestStatusNotifications() => const MethodChannel(
     'zero_player/status_notifications',
   ).invokeMethod('request');
+
+  Future<bool> takeInterruptedBookExport() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('takeInterruptedBookExport') ??
+          false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
 
   Future<bool> isMetered() async {
     if (!Platform.isAndroid) return false;
@@ -233,7 +245,7 @@ final class PlatformServices {
   Rect? _previousBounds;
   bool _previousOnTop = false;
   bool _previousMaximized = false;
-  Future<void> _windowQueue = Future.value();
+  late Future<void> _windowQueue = Future.value();
 
   Future<T> _windowOperation<T>(Future<T> Function() action) {
     final operation = _windowQueue.then((_) => action());

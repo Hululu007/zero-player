@@ -83,7 +83,15 @@ void _installationTests() {
       ]);
       final access = InstallationAccess(db);
       await expectLater(access.load(), throwsFormatException);
+      await expectLater(access.finishIntroduction(), throwsFormatException);
+      expect(access.introductionSeen, isFalse);
       expect(access.requireAdultAccess, throwsFormatException);
+      expect(
+        (await db.rows('SELECT value FROM app_meta WHERE key=?', [
+          installationAccessKey,
+        ])).single['value'],
+        '{}',
+      );
       await access.close();
       await db.close();
     },

@@ -78,6 +78,7 @@ final class HlsDownload {
       try {
         final saved = jsonDecode(await checkpoint.readAsString());
         if (saved is Map &&
+            saved['completeRanges'] == true &&
             saved['root'] is String &&
             saved['revision'] is String &&
             RegExp(
@@ -121,6 +122,7 @@ final class HlsDownload {
   Future<void> _saveCheckpoint() => _save(
     'checkpoints.json',
     jsonEncode({
+      'completeRanges': true,
       'root': _root,
       'revision': _revision,
       'manifests': _fingerprints,

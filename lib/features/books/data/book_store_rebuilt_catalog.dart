@@ -6,7 +6,11 @@ extension BookStoreRebuiltCatalog on BookStore {
     List<BookChapter> catalog,
     List<String> rules,
     Map<String, List<Map<String, Object?>>> records, {
+    required Map<String, List<int>> indexBySource,
+    Future<void> Function(BookShelfEntry)? recover,
     required Iterable<String> originalIds,
+    required Set<String> savedAtStart,
+    required int skipped,
     required void Function() validate,
   }) async {
     await vault.ensureLoaded();
@@ -18,14 +22,15 @@ extension BookStoreRebuiltCatalog on BookStore {
         final original = originalIds.toList();
         final saved = await savedText(book);
         if (current == null ||
-            current.catalogOmitted != 0 ||
+            saved.length != savedAtStart.length ||
+            !saved.containsAll(savedAtStart) ||
             current.chapters.length != original.length ||
             current.chapters.indexed.any(
-              (row) =>
-                  row.$2.id != original[row.$1] || !saved.contains(row.$2.id),
+              (row) => row.$2.id != original[row.$1],
             )) {
           throw const FormatException('原目录或离线章节已变化，请重新重建');
         }
+        await recover?.call(current);
         await _clearRebuiltCatalog(book);
         final private = vault.isPrivate(book.id);
         for (final record in records.entries) {
@@ -43,6 +48,8 @@ extension BookStoreRebuiltCatalog on BookStore {
         await writeBookValue(book, 'books_rebuilt_catalog:${book.id}', {
           'catalog': [for (final chapter in catalog) chapter.toJson()],
           'rules': rules,
+          'indexBySource': indexBySource,
+          'skipped': skipped,
         });
         if (private) await _requirePrivateCapacity();
       },

@@ -55,7 +55,7 @@ void main() {
     await root.delete(recursive: true);
   });
   testWidgets(
-    'startup fullscreen, onboarding, metadata and window recovery',
+    'startup fullscreen, manual navigation help, metadata and window recovery',
     (tester) async {
       await _mount(tester);
       await _waitWindow(tester, true);
@@ -89,6 +89,7 @@ Future<void> _setUp() async {
   await services.supervision.load();
   await services.settings.load();
   await services.settings.update({
+    'appHome': '/',
     'recommendation': 'off',
     'backgroundProbe': false,
   });
@@ -145,11 +146,25 @@ Future<void> _mount(WidgetTester tester) async {
 }
 
 Future<void> _guide(WidgetTester tester) async {
+  expect(find.text('从这里开始探索'), findsNothing);
+  expect(services.settings.value.navigationGuideSeen, isFalse);
+  final router = GoRouter.of(tester.element(find.byType(AppShell)));
+  router.go('/settings');
+  await tester.pumpAndSettle();
+  await _openSettingsHelp(tester);
+  await tester.tap(find.text('查看导航引导'));
+  await tester.pumpAndSettle();
   expect(find.text('从这里开始探索'), findsOneWidget);
   await _screenshot('shell-navigation-guide.png');
   await tester.tap(find.text('阅读免责声明与版权说明'));
   await tester.pumpAndSettle();
-  expect(find.text('免责声明与版权说明'), findsOneWidget);
+  expect(
+    find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.text('免责声明与版权说明'),
+    ),
+    findsOneWidget,
+  );
   expect(find.textContaining('公开可访问不代表已获授权'), findsOneWidget);
   await _screenshot('shell-disclaimer.png');
   await tester.tap(find.text('关闭说明'));
@@ -159,6 +174,12 @@ Future<void> _guide(WidgetTester tester) async {
   await tester.pumpAndSettle();
   expect(services.settings.value.navigationGuideSeen, isTrue);
   expect(find.text('从这里开始探索'), findsNothing);
+  for (var level = 0; level < 2; level++) {
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+  }
+  router.go('/');
+  await tester.pumpAndSettle();
 }
 
 Future<void> _home(WidgetTester tester) async {
@@ -244,17 +265,20 @@ Future<void> _menuAndDisclaimer(WidgetTester tester) async {
   await tester.pumpAndSettle();
   GoRouter.of(tester.element(find.byType(AppShell))).go('/settings');
   await tester.pumpAndSettle();
-  await tester.scrollUntilVisible(
-    find.text('免责声明与版权说明'),
-    500,
-    scrollable: find.byType(Scrollable).first,
-  );
+  await _openSettingsHelp(tester);
   await tester.tap(find.text('免责声明与版权说明'));
   await tester.pumpAndSettle();
   expect(find.text('第三方渠道与版权反馈'), findsOneWidget);
   await tester.tap(find.text('关闭说明'));
   await tester.pumpAndSettle();
   expect(tester.takeException(), isNull);
+}
+
+Future<void> _openSettingsHelp(WidgetTester tester) async {
+  await tester.tap(find.widgetWithText(ListTile, '通用'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.widgetWithText(ListTile, '帮助'));
+  await tester.pumpAndSettle();
 }
 
 Future<void> _waitWindow(WidgetTester tester, bool full) async {

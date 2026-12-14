@@ -1,3 +1,4 @@
+import '../../settings/domain/task_pool.dart';
 import 'package:flutter/material.dart' hide SearchController;
 import '../../../app/app_services.dart';
 import '../../../app/widgets.dart';
@@ -31,7 +32,7 @@ Future<void> switchPlaybackSource(
     request.item.title,
     preferredSourceId: request.item.sourceId,
     filterAdult: services.settings.value.filterAdult,
-    concurrency: services.settings.value.searchConcurrency,
+    concurrency: services.settings.value.limit(TaskPool.cinemaSwitch),
   );
   CatalogItem? selected;
   try {

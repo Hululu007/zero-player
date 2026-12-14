@@ -5,6 +5,7 @@ import 'package:json_path/json_path.dart';
 import 'package:xpath_selector_html_parser/xpath_selector_html_parser.dart';
 
 import '../../domain/book.dart';
+import '../book_chapter_pages.dart';
 import '../book_html.dart';
 import 'legado_css.dart';
 import 'legado_rule_tokens.dart';
@@ -22,6 +23,7 @@ final class LegadoRules {
     this.chapter,
     this.documents = const {},
     this.listLimit = 5000,
+    this.chapterContent = false,
   });
 
   final BookSource source;
@@ -32,6 +34,14 @@ final class LegadoRules {
   final BookChapter? chapter;
   final Map<String, String> documents;
   final int listLimit;
+  final bool chapterContent;
+  int get _fieldLimit => chapterContent ? BookChapterPages.maxNodes + 1 : 5000;
+
+  List<String> chapterLinks(String rule, Object? value) {
+    final selected = _evaluate(rule, value, list: false);
+    return BookChapterPages.checkedLinks(selected.map(_asText));
+  }
+
   late final Object? root = _parse(input);
 
   List<Object?> elements(String rule, Object? value) {
@@ -54,16 +64,22 @@ final class LegadoRules {
     bool long = false,
     bool single = false,
   }) {
-    final items = _evaluate(
-      rule,
-      value,
-      list: false,
-    ).map((item) => _asText(item, long: long)).where((item) => item.isNotEmpty);
+    final selected = _evaluate(rule, value, list: false);
+    final items = (long ? BookChapterPages.checkedNodes(selected) : selected)
+        .map((item) => _asText(item, long: long))
+        .where((item) => item.isNotEmpty);
     if (single) return items.firstOrNull ?? '';
+    if (long) {
+      final pages = BookChapterPages();
+      for (final item in items) {
+        pages.append(item);
+      }
+      return pages.text;
+    }
     final buffer = StringBuffer();
     for (final item in items.take(4000)) {
-      if (buffer.isNotEmpty) buffer.write(long ? '\n\n' : '\n');
-      final space = (long ? 250000 : 4096) - buffer.length;
+      if (buffer.isNotEmpty) buffer.write('\n');
+      final space = 4096 - buffer.length;
       if (space <= 0) break;
       buffer.write(item.length > space ? item.substring(0, space) : item);
     }
@@ -146,7 +162,7 @@ final class LegadoRules {
     final selected = _select(expression, value, list: list, depth: depth);
     if (parts.length == 1 || parts[1].isEmpty) return selected;
     return selected
-        .take(list ? listLimit : 5000)
+        .take(list ? listLimit : _fieldLimit)
         .map(
           (item) => _replace(
             _asText(item),
@@ -231,7 +247,7 @@ final class LegadoRules {
         value is List ||
         rule.startsWith(r'$.') ||
         rule.startsWith(r'$[')) {
-      return _json(rule, value, list ? listLimit : 5000);
+      return _json(rule, value, list ? listLimit : _fieldLimit);
     }
     if (lower.startsWith('@xpath:') ||
         rule.startsWith('/') ||
@@ -252,7 +268,7 @@ final class LegadoRules {
     if (rule.startsWith(':')) {
       return _regex(rule.substring(1))
           .allMatches(_asText(value))
-          .take(list ? listLimit : 5000)
+          .take(list ? listLimit : _fieldLimit)
           .map((match) => match[0]);
     }
     final node = value is dom.Node ? value : parseBookHtml(_asText(value));
@@ -264,7 +280,7 @@ final class LegadoRules {
       node,
       selector,
       list: list,
-      limit: list ? listLimit : 5000,
+      limit: list ? listLimit : _fieldLimit,
     );
   }
 
@@ -282,7 +298,7 @@ final class LegadoRules {
             (item) =>
                 item != null && (item is! String || item.trim().isNotEmpty),
           )
-          .take(list ? listLimit : 5000)
+          .take(list ? listLimit : _fieldLimit)
           .toList();
       if (results.isEmpty) continue;
       if (operator == '||') {
@@ -427,12 +443,14 @@ String _replace(
   for (final match in pattern.allMatches(text)) {
     output.write(text.substring(start, match.start));
     output.write(replacement(match));
-    if (output.length > 500000) {
+    if (output.length > BookChapterPages.maxLength) {
       throw const FormatException('Legado 替换结果超过大小限制');
     }
     start = match.end;
   }
   output.write(text.substring(start));
-  if (output.length > 500000) throw const FormatException('Legado 替换结果超过大小限制');
+  if (output.length > BookChapterPages.maxLength) {
+    throw const FormatException('Legado 替换结果超过大小限制');
+  }
   return output.toString();
 }

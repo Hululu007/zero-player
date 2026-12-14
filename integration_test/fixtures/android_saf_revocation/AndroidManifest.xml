@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.zeroplayer.saf_fixture">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
+    <application android:debuggable="true" android:label="Zero Player SAF Fixture">
+        <provider
+            android:name=".SlowDocuments"
+            android:authorities="dev.zeroplayer.saf_fixture.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+    </application>
+</manifest>

@@ -8,9 +8,11 @@ import '../../../core/network/cancellation_token.dart';
 abstract interface class PdfReaderSearch implements Listenable {
   bool get isSearching;
   int get matchCount;
+  int? get currentIndex;
   void startTextSearch(String query);
   void resetTextSearch();
   Future<int> goToNextMatch();
+  Future<int> goToPrevMatch();
   void pageTextMatchPaintCallback(Canvas canvas, Rect pageRect, PdfPage page);
   void dispose();
 }
@@ -48,6 +50,9 @@ final class PublicationPdfSearch extends ChangeNotifier
   bool get isPaused => _paused;
   @override
   int get matchCount => _count;
+
+  @override
+  int? get currentIndex => _selected < 0 ? null : _selected;
 
   @override
   void startTextSearch(String query) {
@@ -153,10 +158,17 @@ final class PublicationPdfSearch extends ChangeNotifier
   }
 
   @override
-  Future<int> goToNextMatch() async {
+  Future<int> goToNextMatch() => _move(1);
+
+  @override
+  Future<int> goToPrevMatch() => _move(-1);
+
+  Future<int> _move(int direction) async {
     final generation = _generation;
-    final index = _selected + 1;
-    if (_moving || index >= _count || !_canRead(generation)) return -1;
+    final index = _selected + direction;
+    if (_moving || index < 0 || index >= _count || !_canRead(generation)) {
+      return -1;
+    }
     var matchOnPage = index;
     var pageIndex = 0;
     while (matchOnPage >= _pageCounts[pageIndex]) {

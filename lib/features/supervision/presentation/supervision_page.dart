@@ -4,6 +4,7 @@ import '../../../app/widgets.dart';
 import '../domain/supervision_rules.dart';
 import 'blocked_channel_picker.dart';
 import 'credential_dialogs.dart';
+import 'external_sharing_permissions_page.dart';
 import 'sensitive_action.dart';
 
 final class SupervisionPage extends StatefulWidget {
@@ -109,6 +110,19 @@ final class _SupervisionPageState extends State<SupervisionPage> {
                 title: Text('监管配置损坏，已保持锁定'),
                 subtitle: Text('不会通过普通备份或恢复默认来源绕过锁定。'),
               ),
+            ListTile(
+              leading: const Icon(Icons.policy_outlined),
+              title: const Text('AI 与外发权限'),
+              subtitle: const Text('查看本机的读者同意和监管批准'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _busy
+                  ? null
+                  : () => showExternalSharingPermissions(
+                      context,
+                      widget.services.externalSharingPolicy,
+                      modelServices: widget.services.modelServices,
+                    ),
+            ),
             if (!guard.configured)
               ListTile(
                 title: const Text('首次设置密码和恢复码'),

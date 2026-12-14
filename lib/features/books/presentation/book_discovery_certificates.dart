@@ -1,6 +1,6 @@
 part of 'book_discovery_view.dart';
 
-extension _BookDiscoveryCertificates on _BookDiscoveryViewState {
+extension _BookDiscoveryCertificates on BookDiscoveryViewState {
   String _listingFailure(Exception error) {
     _siteAccessDenied = false;
     if (error is SourceCertificateFailure) {

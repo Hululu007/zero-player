@@ -23,7 +23,17 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 internal object PublicationAndroidBridge {
+    // The foreground-service request is accepted before the worker is ready.
+    // Keep only the reply here, and finish it when Dart accepts the command.
+    private val starts = mutableMapOf<Long, MethodChannel.Result>()
+    private var sequence = 0L
+    private val main = Handler(Looper.getMainLooper())
+
+    internal fun takeStart(key: Long) = starts.remove(key)
+
     private val taskId = Regex("[a-f0-9]{64}")
+    internal var modulePauseEpoch = 0L
+        private set
 
     fun installStorage(context: Context, messenger: BinaryMessenger) {
         MethodChannel(messenger, "zero_player/publications_storage").setMethodCallHandler { call, result ->
@@ -49,14 +59,21 @@ internal object PublicationAndroidBridge {
                         val id = requireNotNull(call.argument<String>("id"))
                         require(taskId.matches(id))
                         val root = appPath(context, requireNotNull(call.argument<String>("root")))
+                        val key = ++sequence
                         val command = Intent(context, PublicationDownloadService::class.java)
                             .setAction(PublicationDownloadService.START)
+                            .putExtra("reply", key)
                             .putExtra("root", root.path).putExtra("id", id)
+                            .putExtra("generation", call.argument<Int>("generation") ?: -1)
+                            .putExtra("modulePauseEpoch", modulePauseEpoch)
                             .putExtra("code", call.argument<String>("code")?.take(256))
                             .putExtra("codeFor", call.argument<String>("codeFor")?.takeIf(taskId::matches))
                             .putExtra("baiduAccessToken", call.argument<String>("baiduAccessToken")?.take(512))
                         ContextCompat.startForegroundService(context, command)
-                        result.success(null)
+                        starts[key] = result
+                        main.postDelayed({
+                            takeStart(key)?.error("system_wait", "图书下载服务启动超时，请重试", null)
+                        }, 22_000)
                     } catch (_: IllegalStateException) {
                         result.error("system_wait", "系统暂未允许启动图书下载", null)
                     } catch (_: Exception) {
@@ -69,6 +86,12 @@ internal object PublicationAndroidBridge {
                         result.error("worker_unavailable", "后台下载服务已停止", null)
                     } else if (service == null) result.success(null)
                     else service.command(call.method, call.arguments, result)
+                }
+                "pauseModule" -> {
+                    modulePauseEpoch++
+                    val service = PublicationDownloadService.current
+                    if (service == null) result.success(null)
+                    else service.pauseModule(result)
                 }
                 else -> result.notImplemented()
             }
@@ -94,7 +117,13 @@ class PublicationDownloadService : Service() {
     }
 
     private val main = Handler(Looper.getMainLooper())
-    private val queued = ArrayDeque<Map<String, String?>>()
+    private data class QueuedCommand(val method: String, val args: Map<String, Any?>? = null, val reply: Long? = null) {
+        fun paused(): QueuedCommand = if (method == "start") {
+            QueuedCommand("pause", mapOf("id" to args?.get("id"), "generation" to args?.get("generation")), reply)
+        } else this
+    }
+
+    private val queued = ArrayDeque<QueuedCommand>()
     private var root: String? = null
     private var engine: FlutterEngine? = null
     private var bridge: MethodChannel? = null
@@ -131,12 +160,21 @@ class PublicationDownloadService : Service() {
             }
             current = this
             requests++
-            queued.add(mapOf(
-                "id" to intent.getStringExtra("id"),
-                "code" to intent.getStringExtra("code"),
-                "codeFor" to intent.getStringExtra("codeFor"),
-                "baiduAccessToken" to intent.getStringExtra("baiduAccessToken")
-            ))
+            val task = mapOf(
+                "id" to requireNotNull(intent.getStringExtra("id")),
+                "generation" to intent.getIntExtra("generation", -1).takeIf { it >= 0 }
+            )
+            val reply = intent.getLongExtra("reply", -1L)
+            val epoch = intent.getLongExtra("modulePauseEpoch", -1L)
+            queued.add(if (epoch == PublicationAndroidBridge.modulePauseEpoch) {
+                QueuedCommand("start", task + mapOf(
+                    "code" to intent.getStringExtra("code"),
+                    "codeFor" to intent.getStringExtra("codeFor"),
+                    "baiduAccessToken" to intent.getStringExtra("baiduAccessToken")
+                ), reply)
+            } else {
+                QueuedCommand("pause", task, reply)
+            })
             if (engine == null) startEngine()
             flush()
         } catch (_: Exception) {
@@ -150,6 +188,7 @@ class PublicationDownloadService : Service() {
         engine = worker
         val messenger = worker.dartExecutor.binaryMessenger
         PublicationAndroidBridge.installStorage(this, messenger)
+        PublicationPreloginCipher.install(messenger)
         bridge = MethodChannel(messenger, "zero_player/publications_engine").also { channel ->
             channel.setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -181,7 +220,28 @@ class PublicationDownloadService : Service() {
 
     private fun flush() {
         if (!ready || stopping) return
-        while (queued.isNotEmpty()) command("start", queued.removeFirst())
+        while (queued.isNotEmpty()) {
+            val next = queued.removeFirst()
+            val result = next.reply?.let { PublicationAndroidBridge.takeStart(it) }
+            if (next.reply != null && result == null) continue
+            command(next.method, next.args, result)
+        }
+    }
+
+    internal fun pauseModule(result: MethodChannel.Result) {
+        requests++
+        // Convert only already-queued requests. Fresh requests after enabling
+        // the module can be queued behind the worker's pause checkpoint.
+        repeat(queued.size) { queued.addLast(queued.removeFirst().paused()) }
+        if (!ready || stopping) {
+            if (queued.isNotEmpty() && queued.first().method != "pauseModule") {
+                queued.addFirst(QueuedCommand("pauseModule"))
+            }
+            result.success(null)
+            return
+        }
+        command("pauseModule", null, result)
+        flush()
     }
 
     private fun confirmIdle() {
@@ -286,6 +346,10 @@ class PublicationDownloadService : Service() {
         if (current === this) current = null
         main.removeCallbacksAndMessages(null)
         disposeEngine()
+        for (request in queued) {
+            request.reply?.let { PublicationAndroidBridge.takeStart(it) }
+                ?.error("system_wait", "图书下载服务未就绪，请重试", null)
+        }
         queued.clear()
         super.onDestroy()
     }

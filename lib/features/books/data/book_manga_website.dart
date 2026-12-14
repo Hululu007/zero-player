@@ -75,7 +75,8 @@ Map<String, String> mangaWebsiteHeaders(
     : const {};
 
 final class MangaWebsite {
-  const MangaWebsite(this.network);
+  const MangaWebsite(this.network, {this.concurrency = 4});
+  final int concurrency;
   final DocumentClient network;
 
   Future<List<Uri>> chapterImages(
@@ -168,10 +169,11 @@ final class MangaWebsite {
     }
 
     final images = <Uri>[];
-    for (var index = 1; index <= count; index += 4) {
+    final width = concurrency.clamp(1, 4);
+    for (var index = 1; index <= count; index += width) {
       images.addAll(
         await Future.wait([
-          for (var page = index; page < index + 4 && page <= count; page++)
+          for (var page = index; page < index + width && page <= count; page++)
             loadPage(page),
         ]),
       );

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../../domain/book.dart';
+import 'legado_css.dart';
 import 'legado_discovery.dart';
 import 'legado_request.dart';
 
@@ -130,6 +131,7 @@ Map<String, String> _modernBookRules(Map raw) {
   final search = _map(raw['ruleSearch']);
   final explore = _map(raw['ruleExplore']);
   final info = _map(raw['ruleBookInfo']);
+  final download = _text(info['downloadUrls']);
   final toc = _map(raw['ruleToc']);
   final content = _map(raw['ruleContent']);
   return {
@@ -137,6 +139,7 @@ Map<String, String> _modernBookRules(Map raw) {
     ..._listRules('explore', explore),
     'nextExplore': _text(explore['nextExploreUrl'] ?? explore['nextPageUrl']),
     'infoInit': _text(info['init']),
+    if (isStaticBookDownloadRule(download)) 'downloadUrls': download,
     'infoTitle': _text(info['name']),
     'infoAuthor': _text(info['author']),
     'infoDescription': _text(info['intro']),

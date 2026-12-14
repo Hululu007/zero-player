@@ -1,3 +1,4 @@
+import '../../settings/domain/task_pool.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../../app/app_services.dart';
@@ -31,6 +32,9 @@ final class _SourceChoicesState extends State<SourceChoices> {
   final _blocked = <String>{};
   bool _loading = false;
   bool _selected = false;
+  bool _manual = false;
+  bool get _enabled =>
+      _manual || widget.services.settings.value.cinemaPickerAutoCheck;
   @override
   void initState() {
     super.initState();
@@ -45,7 +49,7 @@ final class _SourceChoicesState extends State<SourceChoices> {
   }
 
   Future<void> _probeNew() async {
-    if (_loading || _selected || !mounted) return;
+    if (_loading || _selected || !mounted || !_enabled) return;
     final ids = widget.items.map((i) => i.sourceId).toSet().difference(_tested);
     if (ids.isEmpty) return;
     _loading = true;
@@ -62,7 +66,9 @@ final class _SourceChoicesState extends State<SourceChoices> {
             )
             .toList(),
         preserveStatuses: true,
-        concurrency: widget.services.settings.value.probeConcurrency,
+        concurrency: widget.services.settings.value.limit(
+          TaskPool.cinemaPickerProbe,
+        ),
       );
     } catch (_) {
       if (mounted) {
@@ -100,10 +106,20 @@ final class _SourceChoicesState extends State<SourceChoices> {
         return Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Padding(
-              padding: EdgeInsets.all(12),
-              child: Text('正在检测渠道接口延迟；API 可用不代表视频可播。播放线路会单独检测媒体响应。'),
-            ),
+            if (_enabled)
+              const Padding(
+                padding: EdgeInsets.all(12),
+                child: Text('正在检测渠道接口延迟；API 可用不代表视频可播。播放线路会单独检测媒体响应。'),
+              )
+            else
+              TextButton.icon(
+                onPressed: () {
+                  setState(() => _manual = true);
+                  unawaited(_probeNew());
+                },
+                icon: const Icon(Icons.network_check),
+                label: const Text('检测渠道延迟'),
+              ),
             for (final item in widget.items)
               if (!_blocked.contains(item.sourceId) &&
                   widget.services.contentPolicy.itemAllowed(item))
@@ -116,7 +132,7 @@ final class _SourceChoicesState extends State<SourceChoices> {
                     overflow: TextOverflow.ellipsis,
                   ),
                   subtitle: Text(
-                    '${widget.sourceLabels[item.sourceId] ?? ''} ${widget.sourceNames[item.sourceId] ?? ''} · ${item.year} ${item.remarks} · ${_probe.statuses[item.sourceId] ?? '等待接口检测'}',
+                    '${widget.sourceLabels[item.sourceId] ?? ''} ${widget.sourceNames[item.sourceId] ?? ''} · ${item.year} ${item.remarks} · ${_probe.statuses[item.sourceId] ?? (_enabled ? '等待接口检测' : '未测速')}',
                     maxLines: compact ? 2 : 3,
                     overflow: TextOverflow.ellipsis,
                   ),

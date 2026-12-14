@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 import '../data/epub_styles.dart';
-import 'epub_source.dart';
+import '../data/epub_source.dart';
 
 /// A glyph, paragraph boundary, or an intact illustration/technical block.
 class VerticalItem {
@@ -22,7 +22,11 @@ class VerticalItem {
   double get extent => (style.fontSize ?? 21) * 1.25;
 }
 
-List<VerticalItem> verticalEpubItems(String source, TextStyle base) {
+List<VerticalItem> verticalEpubItems(
+  String source,
+  TextStyle base, {
+  double scale = 1,
+}) {
   final items = <VerticalItem>[];
   void boundary() {
     if (items.isNotEmpty && items.last.text != '\n') {
@@ -77,7 +81,18 @@ List<VerticalItem> verticalEpubItems(String source, TextStyle base) {
   for (final node in html.parseFragment(source).nodes) {
     visit(node, base, null);
   }
-  return items;
+  if (scale == 1) return items;
+  return [
+    for (final item in items)
+      VerticalItem(
+        item.text,
+        item.style.copyWith(fontSize: (item.style.fontSize ?? 21) * scale),
+        ruby: item.ruby,
+        html: item.html,
+        offset: item.offset,
+        url: item.url,
+      ),
+  ];
 }
 
 void _rubyItems(

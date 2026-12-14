@@ -198,6 +198,10 @@ void _choiceFailureTest() {
           home: Scaffold(body: SettingsPage(services: fixture.services)),
         ),
       );
+      await tester.tap(find.widgetWithText(ListTile, '通用'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ListTile, '网络与存储'));
+      await tester.pumpAndSettle();
       final choice = find.byKey(const ValueKey('searchConcurrency/8'));
       await tester.scrollUntilVisible(choice, 500);
       await tester.pumpAndSettle();
@@ -251,11 +255,15 @@ void _repeatKeyTest() {
         LogicalKeyboardKey.arrowRight,
         LogicalKeyboardKey.pageDown,
       ]) {
+        final before = tester
+            .widget<Text>(find.textContaining(RegExp(r'\d+ / \d+')))
+            .data;
         await tester.sendKeyDownEvent(key);
         await tester.pumpAndSettle();
         final label = tester
             .widget<Text>(find.textContaining(RegExp(r'\d+ / \d+')))
             .data;
+        expect(label, isNot(before));
         for (var i = 0; i < 3; i++) {
           await tester.sendKeyRepeatEvent(key);
           await tester.pumpAndSettle();

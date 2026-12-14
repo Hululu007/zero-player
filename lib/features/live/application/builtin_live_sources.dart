@@ -1,3 +1,4 @@
+import '../../settings/domain/task_pool.dart';
 import 'dart:convert';
 import 'package:flutter/services.dart';
 import '../../../core/network/cancellation_token.dart';
@@ -179,28 +180,54 @@ final class BuiltinLiveSources {
     return {};
   }
 
-  Future<void> refresh({bool onlyMissing = false}) {
+  Future<void> refresh({
+    bool onlyMissing = false,
+    CancellationToken? cancellation,
+  }) {
+    final access = repository.moduleAccess?.call();
+    if (access?.isCancelled == true) return Future.value();
     if (_refreshAll case final running?) return running;
     if (onlyMissing) {
-      return _refreshMissing ??= _run(
-        true,
-      ).whenComplete(() => _refreshMissing = null);
+      return _refreshMissing ??=
+          withLinkedCancellation(
+                _token,
+                access,
+                (token) => withLinkedCancellation(
+                  token,
+                  cancellation,
+                  (request) => _run(true, request),
+                ),
+              )
+              .onError<RequestCancelled>((_, _) {})
+              .whenComplete(() => _refreshMissing = null);
     }
     return _refreshAll = _runAllAfter(
       _refreshMissing,
+      access,
     ).whenComplete(() => _refreshAll = null);
   }
 
-  Future<void> _runAllAfter(Future<void>? missing) async {
+  Future<void> _runAllAfter(
+    Future<void>? missing,
+    CancellationToken? access,
+  ) async {
     try {
       await missing;
     } catch (_) {
       // The full refresh gets its own attempt and reports its own result.
     }
-    if (!_token.isCancelled) await _run(false);
+    try {
+      await withLinkedCancellation(
+        _token,
+        access,
+        (token) => _run(false, token),
+      );
+    } on RequestCancelled {
+      return;
+    }
   }
 
-  Future<void> _run(bool onlyMissing) async {
+  Future<void> _run(bool onlyMissing, CancellationToken token) async {
     final entries = await _entries();
     final rows = {for (final r in await repository.lists()) r['url']: r};
     final selected = entries
@@ -217,14 +244,14 @@ final class BuiltinLiveSources {
         .toList();
     var cursor = 0;
     Future<void> worker() async {
-      while (cursor < selected.length && !_token.isCancelled) {
+      while (cursor < selected.length && !token.isCancelled) {
         final entry = selected[cursor++];
         try {
           await repository.import(
             entry['name'] as String,
             Uri.parse(entry['url'] as String),
             headers: Map<String, String>.from(entry['headers'] as Map? ?? {}),
-            cancellation: _token,
+            cancellation: token,
             existingOnly: true,
           );
         } catch (_) {
@@ -234,7 +261,13 @@ final class BuiltinLiveSources {
     }
 
     await Future.wait(
-      List.generate(selected.length.clamp(0, 2), (_) => worker()),
+      List.generate(
+        selected.length.clamp(
+          0,
+          repository.policy?.settings.value.limit(TaskPool.liveLists) ?? 2,
+        ),
+        (_) => worker(),
+      ),
     );
   }
 }

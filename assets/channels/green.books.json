@@ -1,0 +1,681 @@
+[
+  {
+    "name": "新人漫画",
+    "group": "正版漫画 书源",
+    "kind": "comic",
+    "format": "html",
+    "url": "https://xapi.xinmanhua.net",
+    "search": "",
+    "discover": "",
+    "sample": "漫画",
+    "rules": {},
+    "legado": {
+      "search": "https://xapi.xinmanhua.net/search/selfdefine,{\n  \"method\": \"POST\",\n  \"body\": \"keyword={{key}}&page={{page}}\"\n}",
+      "explore": [
+        {
+          "title": "全部",
+          "url": "https://xapi.xinmanhua.net/search/catalog?keyword=all&ischarge=2&isfinish=2&order=0&page={{page}}"
+        },
+        {
+          "title": "治愈",
+          "url": "https://xapi.xinmanhua.net/search/catalog?keyword=治愈&page={{page}}"
+        },
+        {
+          "title": "日常",
+          "url": "https://xapi.xinmanhua.net/search/catalog?keyword=日常&page={{page}}"
+        },
+        {
+          "title": "都市",
+          "url": "https://xapi.xinmanhua.net/search/catalog?keyword=都市&page={{page}}"
+        },
+        {
+          "title": "悬疑",
+          "url": "https://xapi.xinmanhua.net/search/catalog?keyword=悬疑&page={{page}}"
+        },
+        {
+          "title": "科幻",
+          "url": "https://xapi.xinmanhua.net/search/catalog?keyword=科幻&page={{page}}"
+        },
+        {
+          "title": "奇幻",
+          "url": "https://xapi.xinmanhua.net/search/catalog?keyword=奇幻&page={{page}}"
+        },
+        {
+          "title": "热血",
+          "url": "https://xapi.xinmanhua.net/search/catalog?keyword=热血&page={{page}}"
+        },
+        {
+          "title": "武侠",
+          "url": "https://xapi.xinmanhua.net/search/catalog?keyword=武侠&page={{page}}"
+        },
+        {
+          "title": "古风",
+          "url": "https://xapi.xinmanhua.net/search/catalog?keyword=古风&page={{page}}"
+        },
+        {
+          "title": "恋爱",
+          "url": "https://xapi.xinmanhua.net/search/catalog?keyword=恋爱&page={{page}}"
+        },
+        {
+          "title": "少年",
+          "url": "https://xapi.xinmanhua.net/search/catalog?keyword=少年&page={{page}}"
+        },
+        {
+          "title": "日漫",
+          "url": "https://xapi.xinmanhua.net/search/catalog?keyword=日漫&page={{page}}"
+        },
+        {
+          "title": "原创",
+          "url": "https://xapi.xinmanhua.net/search/catalog?keyword=原创&page={{page}}"
+        }
+      ],
+      "rules": {
+        "searchList": "@JSon:$.data.*",
+        "searchAuthor": "@JSon:$.attributes.author",
+        "chapters": "$.included.*",
+        "chapterUrl": "https://xapi.xinmanhua.net/chapters/{$.id}/qualitywebs",
+        "content": "$.data[*].attributes.url",
+        "searchTitle": "@JSon:$.attributes.title",
+        "searchLink": "https://xapi.xinmanhua.net/worksinfos/{$.attributes.wid}?include=chapters.digests",
+        "searchCover": "@JSon:$.attributes.logo_detail",
+        "searchCategory": "@JSon:$.attributes.workscate",
+        "searchLatest": "@JSon:$.attributes.lastctitle",
+        "infoDescription": "@JSon:$.data.attributes.intro&&$.data.attributes.description",
+        "chapterTitle": "$.attributes.title&&$.attributes.intro"
+      },
+      "headers": {
+        "User-Agent": "okhttp/3.10.0"
+      }
+    },
+    "mediaHosts": [
+      "works.xinmanhua.net"
+    ],
+    "originNote": "",
+    "defaultEnabled": true
+  },
+  {
+    "name": "UU看书",
+    "group": "网络小说",
+    "kind": "text",
+    "format": "html",
+    "url": "https://www.uukan.org/",
+    "search": "/search/{key}.html",
+    "discover": "/",
+    "discoveryCategories": [
+      {
+        "title": "推荐",
+        "url": "/"
+      },
+      {
+        "title": "玄幻",
+        "url": "/library/4UIdwqRRY7YW2MNwYUJqYe.html",
+        "group": "分类"
+      },
+      {
+        "title": "仙侠",
+        "url": "/library/1VFsPoIVRJXnEcEGknQVQ2.html",
+        "group": "分类"
+      },
+      {
+        "title": "都市",
+        "url": "/library/2bD14zoJ5n5YWC79VN8jh8.html",
+        "group": "分类"
+      },
+      {
+        "title": "历史",
+        "url": "/library/7eiUerXvqeoCdxVif52um.html",
+        "group": "分类"
+      },
+      {
+        "title": "科幻",
+        "url": "/library/7Xby7wh876h3OAhmgyKZ5l.html",
+        "group": "分类"
+      },
+      {
+        "title": "军事",
+        "url": "/library/5jQFwniy0ePOv6DBahKY6P.html",
+        "group": "分类"
+      },
+      {
+        "title": "言情",
+        "url": "/library/P8uKOtwN1c01SfLxrs6Ll.html",
+        "group": "分类"
+      },
+      {
+        "title": "轻小说",
+        "url": "/library/1hYULp6SulAZsZTocTgoTS.html",
+        "group": "分类"
+      },
+      {
+        "title": "悬疑",
+        "url": "/library/4ZIqhbFqr32QQNJNDSpO5x.html",
+        "group": "分类"
+      },
+      {
+        "title": "奇幻",
+        "url": "/library/1H7unJWOM0QO1o42hTlCyh.html",
+        "group": "分类"
+      },
+      {
+        "title": "游戏",
+        "url": "/library/4tOTEk1VrhzatBAv1uNyyi.html",
+        "group": "分类"
+      },
+      {
+        "title": "诸天无限",
+        "url": "/library/3L3Pimr4tThRWMyxdRoQlP.html",
+        "group": "分类"
+      },
+      {
+        "title": "武侠",
+        "url": "/library/61Zip3gWvdKW6DruzfMmgM.html",
+        "group": "分类"
+      },
+      {
+        "title": "重生",
+        "url": "/library/1AkF9vmX7E5lpf2FUyxDzJ.html",
+        "group": "分类"
+      },
+      {
+        "title": "体育",
+        "url": "/library/1PmWSRSMnPZv63sO8Lp3xR.html",
+        "group": "分类"
+      },
+      {
+        "title": "现实",
+        "url": "/library/2F4irggUl2IuJ75CIdnyEa.html",
+        "group": "分类"
+      },
+      {
+        "title": "穿越",
+        "url": "/library/1ymCyAWjczVtChji5DJwhv.html",
+        "group": "分类"
+      },
+      {
+        "title": "未删减",
+        "url": "/library/3RJ1QnczDOsEL8sfB3M6GQ.html",
+        "group": "分类"
+      },
+      {
+        "title": "读者倾心榜",
+        "url": "/ranking/hits.html",
+        "group": "排行"
+      },
+      {
+        "title": "字耕里程榜",
+        "url": "/ranking/words.html",
+        "group": "排行"
+      },
+      {
+        "title": "笔耕不辍堂",
+        "url": "/ranking/guru.html",
+        "group": "排行"
+      },
+      {
+        "title": "新玉初藏阁",
+        "url": "/ranking/create.html",
+        "group": "排行"
+      },
+      {
+        "title": "墨迹未干栏",
+        "url": "/ranking/update.html",
+        "group": "排行"
+      }
+    ],
+    "sample": "三体",
+    "rules": {
+      "list": ".bookbox",
+      "title": ".bookname a@text",
+      "author": ".author@text",
+      "book": ".bookname a@href",
+      "description": ".update@text",
+      "wordCount": ".author:eq(1)@text",
+      "latest": ".cat a@text",
+      "discoverList": ".bookbox || #fengtui .item",
+      "discoverTitle": ".bookname a@text || dt a[href^='/book/']@text",
+      "discoverAuthor": ".author@text || dt a[href^='/search/']@text",
+      "discoverBook": ".bookname a@href || dt a[href^='/book/']@href",
+      "discoverDescription": ".update@text || dd@text",
+      "discoverCover": ".image img@src",
+      "discoverWordCount": ".author:eq(1)@text",
+      "discoverLatest": ".cat a@text",
+      "discoverRank": ".num@text",
+      "nextDiscover": ".pagelink a.next@href",
+      "toc": "#allchapter dd:not([data-num]) a[href^='/chapter/']@href",
+      "chapters": "#allchapter a[href]",
+      "chapterTitle": "@text",
+      "chapterUrl": "@href",
+      "nextToc": "#linkNext@href",
+      "content": "#content@text",
+      "nextContent": "@next"
+    },
+    "mediaHosts": [],
+    "originNote": "源仓库书源 8081",
+    "defaultEnabled": true
+  },
+  {
+    "name": "速读谷",
+    "group": "网络小说",
+    "kind": "text",
+    "format": "html",
+    "url": "https://www.suduguu.com/",
+    "search": "/i/sor.aspx?key={key}",
+    "discover": "/",
+    "discoveryCategories": [
+      {
+        "title": "最新更新",
+        "url": "/zuixin/",
+        "group": "栏目"
+      },
+      {
+        "title": "排行榜",
+        "url": "/paihang/",
+        "group": "栏目"
+      },
+      {
+        "title": "完结小说",
+        "url": "/wanjie/",
+        "group": "栏目"
+      },
+      {
+        "title": "玄幻",
+        "url": "/xuanhuan/",
+        "group": "分类"
+      },
+      {
+        "title": "仙侠",
+        "url": "/xianxia/",
+        "group": "分类"
+      },
+      {
+        "title": "都市",
+        "url": "/dushi/",
+        "group": "分类"
+      },
+      {
+        "title": "历史",
+        "url": "/lishi/",
+        "group": "分类"
+      },
+      {
+        "title": "军事",
+        "url": "/junshi/",
+        "group": "分类"
+      },
+      {
+        "title": "科幻",
+        "url": "/kehuan/",
+        "group": "分类"
+      },
+      {
+        "title": "言情",
+        "url": "/yanqing/",
+        "group": "分类"
+      },
+      {
+        "title": "轻",
+        "url": "/qing/",
+        "group": "分类"
+      },
+      {
+        "title": "诸天无限",
+        "url": "/zhutianwuxian/",
+        "group": "分类"
+      },
+      {
+        "title": "奇幻",
+        "url": "/qihuan/",
+        "group": "分类"
+      },
+      {
+        "title": "游戏",
+        "url": "/youxi/",
+        "group": "分类"
+      },
+      {
+        "title": "悬疑",
+        "url": "/xuanyi/",
+        "group": "分类"
+      },
+      {
+        "title": "体育",
+        "url": "/tiyu/",
+        "group": "分类"
+      },
+      {
+        "title": "武侠",
+        "url": "/wuxia/",
+        "group": "分类"
+      },
+      {
+        "title": "官场",
+        "url": "/guanchang/",
+        "group": "分类"
+      },
+      {
+        "title": "乡村",
+        "url": "/xiangcun/",
+        "group": "分类"
+      },
+      {
+        "title": "现实",
+        "url": "/xianshi/",
+        "group": "分类"
+      }
+    ],
+    "sample": "三体",
+    "rules": {
+      "list": ".item",
+      "title": ".itemtxt h3 a, .itemtxt h1 a@text",
+      "author": ".itemtxt p a@text",
+      "book": ".itemtxt h3 a, .itemtxt h1 a@href",
+      "description": ".des bb@text",
+      "chapters": "#list li a",
+      "chapterTitle": "@text",
+      "chapterUrl": "@href",
+      "content": ".con@text",
+      "nextContent": "@next",
+      "discoverCategory": ".itemtxt p span:nth-child(2)@text",
+      "discoverRank": ".itemtxt h3 b@text",
+      "discoverLatest": ".itemtxt li:first-child a@text",
+      "discoverUpdated": ".itemtxt li:first-child i@text",
+      "nextDiscover": "@next",
+      "infoDescription": ".des@text",
+      "infoCategory": ".itemtxt p span:nth-child(2)@text",
+      "infoWordCount": ".itemtxt h1 i@text",
+      "infoLatest": ".itemtxt li:first-child a@text",
+      "infoUpdated": "#dir span@text"
+    },
+    "mediaHosts": [],
+    "originNote": "源仓库书源合集 1320",
+    "defaultEnabled": true
+  },
+  {
+    "name": "Project Gutenberg 公版有声书",
+    "group": "公版经典",
+    "kind": "audio",
+    "format": "featured",
+    "url": "https://www.gutenberg.org/",
+    "search": "",
+    "discover": "/browse/categories/1.html",
+    "discoveryCategories": [
+      {
+        "title": "人工朗读",
+        "url": "/browse/categories/1.html"
+      },
+      {
+        "title": "合成朗读",
+        "url": "/browse/categories/2.html"
+      }
+    ],
+    "sample": "孙子兵法",
+    "rules": {
+      "catalogSearch": "true",
+      "discoverList": "li a[href^='/ebooks/']",
+      "discoverTitle": "@text",
+      "discoverBook": "@href",
+      "discoverAuthorHeading": "h2",
+      "chapters": "a[href$='.m4b']||a[href$='.mp3']||a[href$='.ogg']",
+      "chapterTitle": "@filename",
+      "chapterUrl": "@href"
+    },
+    "mediaHosts": [],
+    "originNote": "Project Gutenberg 官方有声分类和公开音频文件",
+    "directAudio": true,
+    "featured": [
+      {
+        "source": "d559f18271f3c43c5f182aeaea46c946c34fe0359140a8f42a733ffb831ee13f",
+        "kind": "audio",
+        "title": "孙子兵法 · The Art of War",
+        "author": "孙武 / Sun Tzu",
+        "url": "https://www.gutenberg.org/ebooks/20594",
+        "description": "英语朗读",
+        "cover": "",
+        "category": ""
+      },
+      {
+        "source": "d559f18271f3c43c5f182aeaea46c946c34fe0359140a8f42a733ffb831ee13f",
+        "kind": "audio",
+        "title": "爱丽丝梦游仙境 · Alice’s Adventures in Wonderland",
+        "author": "Lewis Carroll",
+        "url": "https://www.gutenberg.org/ebooks/23716",
+        "description": "英语朗读",
+        "cover": "",
+        "category": ""
+      }
+    ]
+  },
+  {
+    "name": "影书网",
+    "group": "网络小说",
+    "kind": "text",
+    "format": "html",
+    "url": "https://wap.yingsx.com",
+    "search": "/s.php",
+    "searchForm": {
+      "type": "articlename",
+      "s": "{key}",
+      "submit": ""
+    },
+    "discover": "/top/monthvisit_1/",
+    "sample": "夜无疆",
+    "rules": {
+      "list": "ul.fk li",
+      "title": "a:eq(1)@text",
+      "author": "a:eq(2)@text",
+      "book": "a:eq(1)@href",
+      "toc": ".gengduo a@href",
+      "chapters": ".lb li",
+      "chapterTitle": "@text",
+      "chapterUrl": "a@href",
+      "tocPageLinks": "#zjlb .showpage a[href]",
+      "nextToc": "#zjlb .bt-next + .bt-next a@href",
+      "content": "#nr@text",
+      "nextContent": "@next",
+      "discoverList": ".xbk",
+      "discoverTitle": "a:eq(1)@text",
+      "discoverAuthor": "a:eq(2)@text",
+      "discoverBook": "a:eq(1)@href",
+      "discoverDescription": "span:eq(2)@text"
+    },
+    "mediaHosts": [],
+    "originNote": "https://www.yckceo.com/yuedu/shuyuans/content/id/1333.html",
+    "defaultEnabled": true
+  },
+  {
+    "name": "笔趣阁",
+    "group": "网络小说",
+    "kind": "text",
+    "format": "html",
+    "url": "https://www.biquge.xin",
+    "search": "",
+    "discover": "",
+    "sample": "霸天龙帝",
+    "rules": {},
+    "legado": {
+      "search": "https://www.biquge.xin/search/result.html?searchkey={{key}}",
+      "explore": [
+        "/category/xuanhuan/{{page}}.html"
+      ],
+      "rules": {
+        "searchList": "li",
+        "searchTitle": ".novelname@text",
+        "searchLink": ".novelname@href",
+        "searchAuthor": "span:nth-child(2) > a@text",
+        "searchDescription": ".intro@text",
+        "exploreList": "li",
+        "exploreTitle": ".novelname@text",
+        "exploreLink": ".novelname@href",
+        "exploreAuthor": "span:nth-child(2) > a@text",
+        "exploreDescription": ".intro@text",
+        "infoTitle": "h1@text",
+        "infoAuthor": ".novelinfo-l li:nth-child(1) > a@text",
+        "infoDescription": "p@text",
+        "toc": ".dirlist@href",
+        "chapters": ".dirlist > li",
+        "chapterTitle": "a@text",
+        "chapterUrl": "a@href",
+        "content": "p@text"
+      },
+      "headers": {
+        "User-Agent": "Mozilla/5.0 (Linux; Android 9) Mobile Safari/537.36"
+      }
+    },
+    "mediaHosts": [],
+    "originNote": "https://www.yckceo.com/yuedu/shuyuan/content/id/6660.html",
+    "defaultEnabled": true
+  },
+  {
+    "name": "书音FM",
+    "group": "中文有声",
+    "kind": "audio",
+    "format": "shuyin",
+    "url": "https://m.mekui.com/ecmsapi/index.php",
+    "search": "",
+    "discover": "",
+    "sample": "西游记",
+    "rules": {},
+    "mediaHosts": [
+      "api.aikeu.com",
+      "car-lv.kuwo.cn",
+      "img2.kuwo.cn"
+    ],
+    "originNote": "m1ngzer/tingshu-sources 接口协议参考；本项目独立实现；2026-11-14 Windows 原生核验搜索、目录、离线音频解码"
+  },
+  {
+    "name": "博看有声",
+    "group": "中文有声",
+    "kind": "audio",
+    "format": "bookan",
+    "url": "https://api.bookan.com.cn/voice/book/list",
+    "search": "",
+    "discover": "",
+    "sample": "三国演义",
+    "rules": {},
+    "jsonCatalog": {
+      "discover": {
+        "list": "list",
+        "id": "id",
+        "title": "name",
+        "author": "extra.author",
+        "description": "intro",
+        "cover": "cover"
+      },
+      "search": {
+        "list": "list",
+        "id": "id",
+        "title": "name",
+        "author": "extra.author",
+        "description": "intro",
+        "cover": "cover"
+      }
+    },
+    "mediaHosts": [
+      "audio.bookan.com.cn"
+    ],
+    "originNote": "freefly22/tingshu-free-jar 的 BoKanYouSheng DEX 协议参考；本项目静态 HTTPS 适配"
+  },
+  {
+    "name": "喜马拉雅 · 免费有声",
+    "group": "中文有声",
+    "kind": "audio",
+    "format": "ximalaya",
+    "url": "https://mobile.ximalaya.com/mobile/v1/album/track",
+    "search": "",
+    "discover": "",
+    "discoveryCategories": [
+      {
+        "title": "网络小说",
+        "url": "3"
+      },
+      {
+        "title": "有声图书",
+        "url": "1001"
+      },
+      {
+        "title": "人文国学",
+        "url": "1002"
+      },
+      {
+        "title": "儿童",
+        "url": "6"
+      },
+      {
+        "title": "历史",
+        "url": "9"
+      },
+      {
+        "title": "相声评书",
+        "url": "12"
+      }
+    ],
+    "sample": "三国演义",
+    "rules": {},
+    "jsonCatalog": {
+      "discover": {
+        "list": "data.albums",
+        "id": "albumId",
+        "title": "albumTitle",
+        "author": "albumUserNickName",
+        "description": "intro",
+        "cover": "albumCoverPath"
+      },
+      "search": {
+        "list": "response.docs",
+        "id": "id",
+        "title": "title",
+        "author": "nickname",
+        "description": "intro",
+        "cover": "cover_path"
+      }
+    },
+    "mediaHosts": [
+      "aod.cos.tx.xmcdn.com",
+      "imagev2.xmcdn.com"
+    ],
+    "originNote": "freefly22/tingshu-free-jar 的 XiMaLaYa DEX 协议参考；仅接入免费专辑与免费音轨，音频限同域 HTTPS"
+  },
+  {
+    "name": "Lit2Go 公版有声书",
+    "group": "公版经典",
+    "kind": "audio",
+    "format": "lit2go",
+    "url": "https://etc.usf.edu/lit2go/books/",
+    "search": "",
+    "discover": "",
+    "sample": "Alice",
+    "rules": {},
+    "mediaHosts": [],
+    "originNote": "zihao-wangx/tingshu-backup 的 english.jar 中 Lit2Go 静态页面协议参考；本项目独立适配同域 HTTPS 书目、目录和 MP3"
+  },
+  {
+    "name": "古龙全集",
+    "group": "武侠经典",
+    "kind": "text",
+    "format": "html",
+    "url": "https://www.gulongwang.com",
+    "search": "",
+    "discover": "",
+    "sample": "苍穹神剑",
+    "rules": {},
+    "legado": {
+      "explore": [
+        "/"
+      ],
+      "rules": {
+        "exploreList": ".shuming@li",
+        "exploreTitle": "a.1@text",
+        "exploreLink": "a.1@href",
+        "exploreAuthor": "@js:'古龙'",
+        "chapters": "id.right@li@a",
+        "chapterTitle": "text##(?:^zed|正文\\s)",
+        "chapterUrl": "href",
+        "content": ".nr_con@html",
+        "replaceContent": "##（古龙网.*）"
+      }
+    },
+    "mediaHosts": [],
+    "originNote": "https://www.yckceo.com/yuedu/shuyuan/content/id/5830.html",
+    "defaultEnabled": true
+  }
+]

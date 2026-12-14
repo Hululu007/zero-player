@@ -15,6 +15,7 @@ final class RadioController extends ChangeNotifier
     this.operationTimeout = const Duration(seconds: 20),
     this.policy,
     this.beforePlay,
+    this.moduleEnabled,
     AudioPlaybackCoordinator? playbackCoordinator,
   }) : _playbackCoordinator =
            playbackCoordinator ?? AudioPlaybackCoordinator() {
@@ -22,6 +23,7 @@ final class RadioController extends ChangeNotifier
   }
   final ContentPolicy? policy;
   final Future<void> Function()? beforePlay;
+  final bool Function()? moduleEnabled;
   final AudioPlaybackCoordinator _playbackCoordinator;
 
   void _policyChanged() {
@@ -118,7 +120,11 @@ final class RadioController extends ChangeNotifier
       });
 
   Future<void> select(LiveChannel station, {int lineIndex = 0}) {
-    if (_closed || station.playbackUrls.isEmpty) return Future<void>.value();
+    if (_closed ||
+        moduleEnabled?.call() == false ||
+        station.playbackUrls.isEmpty) {
+      return Future<void>.value();
+    }
     if (!(policy?.channelAllowed(station, radio: true) ?? true)) {
       error = '当前电台已被内容策略拦截';
       notifyListeners();
@@ -185,6 +191,7 @@ final class RadioController extends ChangeNotifier
 
   @override
   Future<void> toggle() {
+    if (moduleEnabled?.call() == false) return Future.value();
     if (_closed || selected == null) return Future<void>.value();
     if (selected != null &&
         !(policy?.channelAllowed(selected!, radio: true) ?? true)) {
@@ -215,9 +222,11 @@ final class RadioController extends ChangeNotifier
   @override
   Future<void> stop() => _suspend(clear: true);
 
-  Future<void> _suspend({required bool clear}) {
+  Future<void> suspendModule() => _suspend(clear: true, release: true);
+
+  Future<void> _suspend({required bool clear, bool release = false}) {
     if (_closed) return Future<void>.value();
-    final retire = loading;
+    final retire = loading || release;
     _userPaused = true;
     ++_generation;
     _interruptSelection();

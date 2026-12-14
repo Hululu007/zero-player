@@ -3,6 +3,8 @@ import 'dart:convert';
 import '../domain/settings_validation.dart';
 import '../../radio/data/radio_backup_validation.dart';
 import '../../music/data/music_library.dart';
+import '../../sources/domain/video_source.dart';
+import 'model_service_store.dart';
 
 /// Validate payload semantics before the database transaction begins. A valid
 /// SQL string alone must not turn malformed JSON into a persistent startup fault.
@@ -45,7 +47,7 @@ void validateBackupRecord(String table, Map row) {
     if (row[key] != null) _url(row[key]);
   }
   if (table == 'sources' &&
-      (!{'cms', 'kanju', 'macCmsHtml'}.contains(row['kind']) ||
+      (!VideoSource.supportedKinds.contains(row['kind']) ||
           !{'unknown', 'general', 'adult'}.contains(row['classification']))) {
     throw const FormatException('来源类型或分类无效');
   }
@@ -168,6 +170,12 @@ void _url(Object? value) {
 }
 
 void _appMetadata(Map row) {
+  if (row['key'] == ModelServiceStore.registryKey) {
+    final value = row['value'] as String;
+    if (value.length > 65536) throw const FormatException('模型配置超过大小限制');
+    ModelServiceStore.decodeRegistry(jsonDecode(value));
+    return;
+  }
   if (validateMusicMetadata(row['key'] as String, row['value'] as String)) {
     return;
   }

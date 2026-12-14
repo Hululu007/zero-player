@@ -28,6 +28,7 @@ Future<DocumentAdmission> admitPublication(
   String? password,
   bool scan = true,
   bool prepareReader = false,
+  String? expectedKindleDigest,
 }) async {
   final size = await file.length();
   if (size <= 0 || size > format.maxBytes) {
@@ -58,6 +59,7 @@ Future<DocumentAdmission> admitPublication(
     try {
       final book = await readKindleBookOffThread(
         await readLocalBookBytes(file),
+        expectedDigest: expectedKindleDigest,
       );
       token.check();
       final title = book.title.isEmpty

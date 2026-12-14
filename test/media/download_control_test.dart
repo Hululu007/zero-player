@@ -12,6 +12,47 @@ import '../../test_support/http_test_server.dart';
 void main() {
   _committedRemovalRecovery();
   test(
+    'a second kick fills a spare slot before the first resolve completes',
+    () async {
+      final f = await _Fixture.create();
+      await f.services.settings.update({
+        'multiSourceDownload': true,
+        'downloadConcurrency': 2,
+      });
+      final first = await f.createTask();
+      final started = Completer<void>(),
+          release = Completer<void>(),
+          second = Completer<void>();
+      final scheduler = DownloadScheduler(
+        f.services.downloads,
+        f.services.fetcher,
+        f.services.http,
+        f.services.offline,
+        f.services.settings,
+        validateMp4: (_, _) async {},
+        resolve: (task, token) async {
+          if (task.id == first) {
+            started.complete();
+            await release.future;
+          } else {
+            second.complete();
+          }
+          return task;
+        },
+      );
+      addTearDown(scheduler.close);
+      try {
+        scheduler.kick();
+        await started.future.timeout(const Duration(seconds: 2));
+        await f.createTask('2');
+        scheduler.kick();
+        await second.future.timeout(const Duration(seconds: 2));
+      } finally {
+        release.complete();
+      }
+    },
+  );
+  test(
     'failed task transaction preserves its complete output and pins',
     () async {
       final f = await _Fixture.create();
@@ -50,6 +91,10 @@ void main() {
       expect(await f.services.store.pinnedResources(id), {key: 1});
     },
   );
+  _resumeAndRecoveryTests();
+}
+
+void _resumeAndRecoveryTests() {
   test(
     'resume repairs a complete record whose local output disappeared',
     () async {
@@ -313,8 +358,8 @@ final class _Fixture {
     return _Fixture(root, services, server);
   }
 
-  Future<String> createTask() {
-    final episode = Episode('1', server.baseUri.resolve('video.mp4'));
+  Future<String> createTask([String label = '1']) {
+    final episode = Episode(label, server.baseUri.resolve('video.mp4'));
     final line = PlayLine('main', [episode]);
     final item = CatalogItem(
       sourceId: 'test',

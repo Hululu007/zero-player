@@ -3,20 +3,27 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 import 'package:path/path.dart' as p;
-import 'package:pdfrx/pdfrx.dart';
 import 'package:xml/xml.dart';
 
+import '../../../core/network/network_target_policy.dart';
 import '../domain/book.dart';
+import '../domain/book_text_version.dart';
+import '../domain/rich_document_access.dart';
+import '../domain/rich_work_history.dart';
+import 'epub_source.dart';
 import 'epub_styles.dart';
 import 'kindle_book.dart';
 import 'local_book.dart';
+import 'local_pdf_document.dart';
+
+part 'epub_text_revision.dart';
 
 Future<LocalBook> parsePdfBook(String filename, Uint8List bytes) async {
-  await pdfrxFlutterInitialize();
-  final document = await PdfDocument.openData(bytes, sourceName: filename);
+  final document = await openLocalPdfBytes(bytes, sourceName: filename);
   try {
     if (document.pages.length > 4000) {
       throw const FormatException('PDF 页数超过 4000');
@@ -42,14 +49,32 @@ Future<LocalBook> parsePdfBook(String filename, Uint8List bytes) async {
 typedef RichSection = ({String title, String html, String text, bool vertical});
 typedef RichBook = ({String title, String author, List<RichSection> sections});
 
-Future<RichBook> readKindleBookOffThread(Uint8List bytes) =>
-    Isolate.run(() => _readEpub(kindleReadingEpub(bytes), internalLinks: true));
+Future<RichBook> readKindleBookOffThread(
+  Uint8List bytes, {
+  String? expectedDigest,
+}) => Isolate.run(() {
+  _checkOriginalDigest(bytes, expectedDigest);
+  return readKindleBook(bytes);
+});
+
+RichBook readKindleBook(Uint8List bytes, {bool legacy = false}) =>
+    _readEpub(kindleReadingEpub(bytes, legacy: legacy), internalLinks: true);
 
 Future<List<RichSection>> readRichEpubOffThread(
   List<int> bytes, {
   bool internalLinks = false,
-}) =>
-    Isolate.run(() => _readEpub(bytes, internalLinks: internalLinks).sections);
+  String? expectedDigest,
+}) => Isolate.run(() {
+  _checkOriginalDigest(bytes, expectedDigest);
+  return _readEpub(bytes, internalLinks: internalLinks).sections;
+});
+
+void _checkOriginalDigest(List<int> bytes, String? expectedDigest) {
+  if (expectedDigest != null &&
+      sha256.convert(bytes).toString() != expectedDigest) {
+    throw const FormatException('出版原件的摘要已变化，请重新打开');
+  }
+}
 
 Future<LocalBook> parseEpubBookOffThread(String filename, List<int> bytes) =>
     Isolate.run(() {
@@ -87,6 +112,7 @@ bool _unsafeEpubPath(String path) =>
 ({String title, String author, List<RichSection> sections}) _readEpub(
   List<int> bytes, {
   bool internalLinks = false,
+  void Function(List<String>)? recordSpine,
 }) {
   final directory = ZipDirectory()..read(InputMemoryStream(bytes));
   if (directory.fileHeaders.length > 4000) {
@@ -119,13 +145,7 @@ bool _unsafeEpubPath(String path) =>
       throw const FormatException('EPUB 解包内容过大');
     }
     remaining -= f.uncompressedSize;
-    final out = OutputMemoryStream(size: f.uncompressedSize);
-    f.decompress(out);
-    final data = out.getBytes();
-    if (data.length != f.uncompressedSize || getCrc32(data) != f.crc32) {
-      throw const FormatException('EPUB 校验失败');
-    }
-    return data;
+    return _verifiedEpubEntry(f);
   }
 
   String resolve(String folder, String href) {
@@ -176,7 +196,24 @@ bool _unsafeEpubPath(String path) =>
       files.remove(font);
     }
   }
-  return _readEpubSpine(package, folder, read, resolve, internalLinks);
+  return _readEpubSpine(
+    package,
+    folder,
+    read,
+    resolve,
+    internalLinks,
+    recordSpine,
+  );
+}
+
+List<int> _verifiedEpubEntry(ZipFile file) {
+  final out = OutputMemoryStream(size: file.uncompressedSize);
+  file.decompress(out);
+  final data = out.getBytes();
+  if (data.length != file.uncompressedSize || getCrc32(data) != file.crc32) {
+    throw const FormatException('EPUB 校验失败');
+  }
+  return data;
 }
 
 Set<String> _obfuscatedFonts(
@@ -249,6 +286,7 @@ Set<String> _obfuscatedFonts(
   List<int> Function(String) read,
   String Function(String, String) resolve,
   bool internalLinks,
+  void Function(List<String>)? recordSpine,
 ) {
   XmlElement? child(String name) =>
       package.childElements.where((e) => e.name.local == name).firstOrNull;
@@ -275,6 +313,7 @@ Set<String> _obfuscatedFonts(
       if (manifest[item.getAttribute('idref')] case final String href)
         resolve(folder, href),
   ];
+  recordSpine?.call(paths);
   final index = <String, int>{};
   if (internalLinks) {
     for (final (section, path) in paths.indexed) {
@@ -445,6 +484,10 @@ String? _safeEpubLink(
   if (link.length > 2048) return null;
   try {
     final uri = Uri.parse(link);
+    if (uri.scheme == 'https' || uri.scheme == 'http') {
+      const NetworkTargetPolicy().validateAccess(uri, originalOrigin: false);
+      return uri.toString();
+    }
     if (uri.hasScheme || uri.hasAuthority || uri.hasQuery) return null;
     final target = uri.path.isEmpty
         ? path

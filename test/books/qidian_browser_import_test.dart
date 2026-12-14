@@ -203,6 +203,7 @@ void _discovery() {
     (tester) async {
       final (services, root) = (await tester.runAsync(_openServices))!;
       addTearDown(() => tester.runAsync(() => _closeServices(services, root)));
+      await services.books.store.write('books_discovery_aggregate:text', false);
       final previous = FileSelectorPlatform.instance;
       final picker = _SavedPagePicker(
         _html(_home, _rows('恢复的作品', next: _next)),

@@ -1,3 +1,5 @@
+import '../../sources/domain/video_source.dart';
+
 final class CatalogItem {
   const CatalogItem({
     required this.sourceId,
@@ -53,6 +55,39 @@ final class PlayLine {
   const PlayLine(this.name, this.episodes);
   final String name;
   final List<Episode> episodes;
+
+  int? matchEpisode(String label, String? key) {
+    // History and downloads store the original label. Normalizing first
+    // would make distinct entries such as EP1 and EP-1 ambiguous.
+    if (key == null) {
+      final exact = episodes.indexed.where((pair) => pair.$2.label == label);
+      if (exact.isNotEmpty) return exact.singleOrNull?.$1;
+    }
+    final matches = matchingEpisodes(label, episodes);
+    if (key == null) return matches.singleOrNull;
+    return matches.where((i) => historyKey(episodes[i]) == key).singleOrNull;
+  }
+
+  /// Only duplicate labels need an extra key. Never use list position or
+  /// persist a signed media URL in watch history.
+  String? historyKey(Episode episode) {
+    if (episode.savedKey != null) return episode.savedKey;
+    final peers = episodes.where((e) => e.label == episode.label);
+    if (peers.length <= 1) return null;
+    if (episode.sourceKey case final key? when key.isNotEmpty) {
+      if (peers.where((e) => e.sourceKey == key).length == 1) {
+        return stableId('id:$key');
+      }
+    }
+    final path = episode.uri.replace(query: '', fragment: '');
+    if (peers
+            .where((e) => e.uri.replace(query: '', fragment: '') == path)
+            .length ==
+        1) {
+      return stableId('path:$path');
+    }
+    return stableId('url:${episode.uri}');
+  }
 }
 
 final class Episode {
@@ -60,11 +95,14 @@ final class Episode {
     this.label,
     this.uri, {
     this.requiresResolution = false,
+    this.sourceKey,
+    this.savedKey,
     this.headers,
   });
   final String label;
   final Uri uri;
   final bool requiresResolution;
+  final String? sourceKey, savedKey;
 
   /// Scoped to this entry, since different channels may share a URI.
   final Map<String, String>? headers;

@@ -1,6 +1,8 @@
+import '../../settings/domain/task_pool.dart';
 import 'dart:async';
 
 import '../../../core/network/cancellation_token.dart';
+import '../../../core/network/request_scheduler.dart';
 import '../data/music_audio_probe.dart';
 import '../data/music_repository.dart';
 import '../domain/music_match.dart';
@@ -19,6 +21,11 @@ final class MusicPreflight {
 
   final MusicRepository repository;
   final MusicProbe _probe;
+  late final _samplesQueue = RequestScheduler(
+    globalLimit: TaskPool.musicSample.maximum,
+    originLimit: TaskPool.musicSample.maximum,
+    globalLimitProvider: () => repository.limit(TaskPool.musicSample),
+  );
   final _candidates = <Object, Map<String, MusicTrack>>{};
   final _matches = <Object, Future<void>>{};
   final _searchedAt = <Object, DateTime>{};
@@ -82,27 +89,31 @@ final class MusicPreflight {
     final session = _session;
     final probing = <Future<void>>[];
     final query = '${track.title} ${track.artist}';
-    final pending = MusicMultiSearch(repository.search)
-        .run(
-          query,
-          page: 1,
-          cancellation: session,
-          onResult: (_, result, _) {
-            if (session.isCancelled || !repository.allowed(track)) return;
-            final match = result?.tracks
-                .where(
-                  (candidate) =>
-                      matchesMusic(track, candidate) &&
-                      repository.allowed(candidate),
-                )
-                .firstOrNull;
-            if (match == null) return;
-            known[match.key] = match;
-            probing.add(_measure(match));
-          },
-        )
-        .then((_) => Future.wait(probing))
-        .then<void>((_) {});
+    final pending =
+        MusicMultiSearch(
+              repository.search,
+              concurrency: repository.limit(TaskPool.musicMatch),
+            )
+            .run(
+              query,
+              page: 1,
+              cancellation: session,
+              onResult: (_, result, _) {
+                if (session.isCancelled || !repository.allowed(track)) return;
+                final match = result?.tracks
+                    .where(
+                      (candidate) =>
+                          matchesMusic(track, candidate) &&
+                          repository.allowed(candidate),
+                    )
+                    .firstOrNull;
+                if (match == null) return;
+                known[match.key] = match;
+                probing.add(_measure(match));
+              },
+            )
+            .then((_) => Future.wait(probing))
+            .then<void>((_) {});
     _matches[key] = pending;
     try {
       await pending;
@@ -123,15 +134,33 @@ final class MusicPreflight {
     final session = _session;
     final token = CancellationToken();
     final unlink = session.listen(token.cancel);
-    final deadline = Timer(const Duration(seconds: 7), token.cancel);
-    final pending = _sample(track, token, session);
+    final pending = _queuedSample(track, token, session);
     _pending[track.key] = pending;
     try {
       await pending;
     } finally {
-      deadline.cancel();
       unlink();
       if (_pending[track.key] == pending) _pending.remove(track.key);
+    }
+  }
+
+  Future<void> _queuedSample(
+    MusicTrack track,
+    CancellationToken token,
+    CancellationToken session,
+  ) async {
+    final RequestPermit permit;
+    try {
+      permit = await _samplesQueue.acquire(track.url, cancellation: token);
+    } on RequestCancelled {
+      return;
+    }
+    final deadline = Timer(const Duration(seconds: 7), token.cancel);
+    try {
+      if (!token.isCancelled) await _sample(track, token, session);
+    } finally {
+      deadline.cancel();
+      permit.release();
     }
   }
 
@@ -221,6 +250,7 @@ final class MusicPreflight {
 
   Future<void> close() {
     reset();
+    _samplesQueue.close();
     return _updates.close();
   }
 }

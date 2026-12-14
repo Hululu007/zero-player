@@ -92,7 +92,8 @@ final class PanHubBrowserRequired implements Exception {
 }
 
 final class CloudResourceSearch {
-  CloudResourceSearch(this._http, this._navHub);
+  CloudResourceSearch(this._http, this._navHub, {this.concurrency});
+  final int Function()? concurrency;
 
   final PublicationHttp _http;
   final CloudNavHubCatalog _navHub;

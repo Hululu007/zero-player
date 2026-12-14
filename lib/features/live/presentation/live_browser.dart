@@ -38,9 +38,7 @@ final class LiveBrowser extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final shown = channels
-        .where((c) => matchesChannel(c, group, query) && filter.matches(c))
-        .toList();
+    final shown = filter.apply(channels, group, query).toList();
     if (group == '最近') {
       shown.sort(
         (a, b) => (b.watchedAt?.millisecondsSinceEpoch ?? 0).compareTo(

@@ -93,6 +93,13 @@ void _contentSignalTests(Uri target) {
     }
   });
 
+  _articleAndNestedSignalsTests(target);
+  _incompleteContentTests(target);
+  _hiddenContentTests(target);
+  _categoryEvidenceTests(target);
+}
+
+void _articleAndNestedSignalsTests(Uri target) {
   test('article prose and local adult warnings remain weak clues', () {
     final story = inspectBookSiteHtml(
       target,
@@ -173,7 +180,9 @@ void _contentSignalTests(Uri target) {
     expect(novel.finding, BookSiteFinding.adultClue);
     expect(novel.adultRisk, isFalse);
   });
+}
 
+void _incompleteContentTests(Uri target) {
   test('incomplete text or response retains strong evidence and backs off', () {
     final source = BookSource.fromJson({
       'name': '预算样本',
@@ -261,7 +270,9 @@ void _contentSignalTests(Uri target) {
     );
     expect(named.adultRisk, isTrue);
   });
+}
 
+void _hiddenContentTests(Uri target) {
   test(
     'clearly hidden and inert gates do not hide an independent visible one',
     () {
@@ -320,7 +331,9 @@ void _contentSignalTests(Uri target) {
     expect(inert.gamblingRisk, isFalse);
     expect(inert.adultRisk, isFalse);
   });
+}
 
+void _categoryEvidenceTests(Uri target) {
   test('adult comics and traditional Chinese require whole-site evidence', () {
     for (final html in [
       '<title>成人漫画网站</title>'
@@ -389,6 +402,13 @@ void _contentSignalTests(Uri target) {
     },
   );
 
+  _neighboringWarningsTests(target);
+  _wholeSiteEvidenceTests(target);
+  _localCategoriesTests(target);
+  _nestedEntriesTests(target);
+}
+
+void _neighboringWarningsTests(Uri target) {
   test(
     'nearby warning does not suppress a separate gambling advertisement',
     () {
@@ -452,7 +472,9 @@ void _contentSignalTests(Uri target) {
     );
     expect(keywords.adultRisk, isFalse);
   });
+}
 
+void _wholeSiteEvidenceTests(Uri target) {
   test(
     'explicit adult site title and purpose can classify without an age gate',
     () {
@@ -544,7 +566,9 @@ void _contentSignalTests(Uri target) {
       }
     },
   );
+}
 
+void _localCategoriesTests(Uri target) {
   test('a clear whole-site age-gate form supports an adult-site finding', () {
     for (final html in [
       '<form><h1>成人小说</h1><p>本站仅限年满18岁访问</p>'
@@ -597,7 +621,9 @@ void _contentSignalTests(Uri target) {
     expect(result.adultRisk, isFalse);
     expect(result.truncated, isFalse);
   });
+}
 
+void _nestedEntriesTests(Uri target) {
   test('nested entry containers report and persist an exhausted budget', () {
     final input =
         '<p>成人小说 在线赌场 立即下注</p>'
@@ -773,6 +799,10 @@ void _httpResponseTests() {
     expect(result.gamblingRisk, isFalse);
   });
 
+  _deepResponseTests();
+}
+
+void _deepResponseTests() {
   test(
     'real HTTP deep DOM becomes incomplete without losing prior clues',
     () async {

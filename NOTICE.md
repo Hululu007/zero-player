@@ -48,7 +48,7 @@ Bundled variable fonts from google/fonts (ofl/notosanssc and ofl/notoserifsc). S
 
 ## MaccmsResources catalogs
 
-assets/catalogs/maccms/Site.json and R18.json are snapshots from ZhaoYunxiong/MaccmsResources, commit e8ba0081d0ef7b4c6cc0c9c2a0de83226f0eb6db, fetched 2026-10-28. Copyright (c) 2022 ZYX, MIT; full notice in assets/catalogs/maccms/LICENSE. Upstream availability labels are not local probe results. Both categories retain their classification; new adult entries are disabled by default.
+The Site.json snapshot and host exclusion hashes derived from R18.json come from ZhaoYunxiong/MaccmsResources, commit e8ba0081d0ef7b4c6cc0c9c2a0de83226f0eb6db, fetched 2026-10-28. Copyright (c) 2022 ZYX, MIT; full notice in assets/catalogs/maccms/LICENSE. Upstream availability labels are not local probe results. Only the general snapshot and exclusion hashes are used as offline inputs. Both application profiles and the optional channel exports exclude known adult sources.
 
 ## Awesome Zhuiju Free source directory
 
@@ -56,11 +56,11 @@ Selected source names and URLs were adapted from [awesome-zhuiju-free](https://g
 
 ## Legado book-source catalog
 
-`assets/catalogs/books/legado/` contains the seven published book-source packs from [aoaostar/legado](https://github.com/aoaostar/legado/tree/116806ea5342f6590a818aa8da0c8bb826177583). The catalog preserves pack membership and original rule records. The manifest records the upstream revision and the SHA-256 digest of each export. Book-source authors and comments are retained as published. Imports link to publisher endpoints and require the existing book-source checks.
+`assets/catalogs/books/legado/` contains the seven published book-source packs from [aoaostar/legado](https://github.com/aoaostar/legado/tree/116806ea5342f6590a818aa8da0c8bb826177583). The catalog preserves pack membership and original rule records. The manifest records the upstream revision and the SHA-256 digest of each export. Book-source authors and comments are retained as published. The app bundles only filtered subsets. Optional exports are separated by media type. Imports link to publisher endpoints and require the existing book-source checks.
 
 ## Radio catalog source
 
-popocoding/awesome-m3u provides radio/cn.m3u: https://github.com/popocoding/awesome-m3u . A successfully fetched and parsed catalog snapshot is bundled in assets/catalogs/radio/cn.snapshot.json, with its source and timestamp. Copyright (c) 2026 popocoding, MIT; full license in assets/catalogs/radio/LICENSE. tool/sync_radio_snapshot.dart refreshes this snapshot only after successful validation. No audio content is bundled. Catalog inclusion is not a certification of station availability or media rights. Radio is explicitly experimental.
+popocoding/awesome-m3u provides radio/cn.m3u: https://github.com/popocoding/awesome-m3u . A media-checked subset of the fetched and parsed catalog is bundled in assets/catalogs/radio/cn.snapshot.json, with its source and timestamp. Copyright (c) 2026 popocoding, MIT; full license in assets/catalogs/radio/LICENSE. tool/sync_radio_snapshot.dart refreshes this snapshot only after successful validation. No audio content is bundled. Catalog inclusion is not a certification of station availability or media rights. Radio is explicitly experimental.
 
 ## Branding
 

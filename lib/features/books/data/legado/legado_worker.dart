@@ -7,6 +7,7 @@ import 'package:html/dom.dart' as dom;
 import '../../../../core/network/cancellation_token.dart';
 import '../../domain/book.dart';
 import '../../domain/legado_source.dart';
+import '../book_chapter_pages.dart';
 import '../book_html.dart';
 import '../book_resource_limits.dart';
 import 'legado_discovery.dart';
@@ -37,6 +38,7 @@ final class LegadoJob {
     this.address = '',
     this.query = '',
     this.page = 1,
+    this.volume = '',
     this.discovery = false,
     this.book,
     this.chapter,
@@ -45,7 +47,7 @@ final class LegadoJob {
   final BookSource source;
   final Uri uri;
   final LegadoOperation operation;
-  final String input, address, query;
+  final String input, address, query, volume;
   final int page;
   final bool discovery;
   final Book? book;
@@ -60,6 +62,7 @@ final class LegadoJob {
     address: address,
     query: query,
     page: page,
+    volume: volume,
     discovery: discovery,
     book: book,
     chapter: chapter,
@@ -76,6 +79,7 @@ final class LegadoPage {
     this.content = '',
     this.categories = const [],
     this.matches = false,
+    this.lastVolume,
   });
   final List<Book> books;
   final List<BookChapter> chapters;
@@ -84,6 +88,7 @@ final class LegadoPage {
   final String content;
   final List<LegadoCategory> categories;
   final bool matches;
+  final String? lastVolume;
 }
 
 Future<LegadoPage> runLegadoJob(LegadoJob job, CancellationToken token) async {
@@ -128,6 +133,8 @@ void _work((SendPort, LegadoJob) message) {
     result = _LegadoEvaluation(job).run();
   } on LegadoNeedsDocument catch (error) {
     result = error;
+  } on BookChapterPageException catch (error) {
+    result = error;
   } on FormatException catch (error) {
     result = FormatException(error.message);
   } on Object {
@@ -144,13 +151,14 @@ final class _LegadoEvaluation {
         job.source,
         job.uri,
         job.input,
+        chapterContent: job.operation == LegadoOperation.content,
         key: job.query,
         page: job.page,
         book: job.book,
         chapter: job.chapter,
         documents: job.documents,
         listLimit: job.operation == LegadoOperation.toc
-            ? bookChapterCatalogLimit + 1
+            ? bookTransferCatalogLimit + 1
             : 5000,
       );
 
@@ -314,13 +322,27 @@ final class _LegadoEvaluation {
     final reverse = selector.startsWith('-');
     if (reverse || selector.startsWith('+')) selector = selector.substring(1);
     final rows = evaluator.elements(selector, root);
-    if (rows.length > bookChapterCatalogLimit) {
-      throw const FormatException('单页目录超过 $bookChapterCatalogLimit 项，未完整加载');
+    if (rows.length > bookTransferCatalogLimit) {
+      throw const FormatException('单页目录超过 $bookTransferCatalogLimit 项，未完整加载');
     }
     final result = <String, BookChapter>{};
-    for (final row in reverse ? rows.reversed : rows) {
-      final title = bookLabel(_field('chapterTitle', row));
-      if (title.isEmpty || _optional('chapterVolume', row) == 'true') continue;
+    var volume = job.volume;
+
+    Iterable<({Object? row, String title, String volume})> chapterRows() sync* {
+      for (final row in rows) {
+        final title = bookLabel(_field('chapterTitle', row));
+        if (title.isEmpty) continue;
+        if (_optional('chapterVolume', row) == 'true') {
+          volume = title;
+        } else {
+          yield (row: row, title: title, volume: volume);
+        }
+      }
+    }
+
+    final annotated = chapterRows();
+    for (final (:row, :title, volume: chapterVolume)
+        in reverse ? annotated.toList(growable: false).reversed : annotated) {
       final explicit = (rules['chapterUrl'] ?? '').isNotEmpty;
       final link = _link('chapterUrl', row);
       final request = _request(
@@ -341,12 +363,18 @@ final class _LegadoEvaluation {
       if (request == null) continue;
       result.putIfAbsent(
         request.targetKey,
-        () => BookChapter(title, request.uri, request: request.reference),
+        () => BookChapter(
+          title,
+          request.uri,
+          request: request.reference,
+          volume: chapterVolume,
+        ),
       );
     }
     return LegadoPage(
       chapters: result.values.toList(),
       links: _links('nextToc', root),
+      lastVolume: volume,
     );
   }
 
@@ -533,8 +561,25 @@ final class _LegadoEvaluation {
     final rule = rules[name] ?? '';
     if (rule.isEmpty) return const [];
     final document = value is dom.Document
-        ? parseBookHtml(job.input, keepNavigation: true)
+        ? name == 'nextContent' && job.operation == LegadoOperation.content
+              ? chapterNavigation(job.input)
+              : parseBookHtml(job.input, keepNavigation: true)
         : value;
+    if (name == 'nextContent' && job.operation == LegadoOperation.content) {
+      return evaluator.chapterLinks(rule, document);
+    }
+    if (name == 'nextToc') {
+      // Ordinary fields are limited to 4096 characters and twelve links.
+      // A directory page may instead list every page of a long novel.
+      return evaluator
+          .rawValues(rule, document)
+          .whereType<String>()
+          .expand((value) => value.split('\n'))
+          .map((value) => value.trim())
+          .where((value) => value.isNotEmpty)
+          .toSet()
+          .toList();
+    }
     return evaluator
         .field(rule, document)
         .split('\n')

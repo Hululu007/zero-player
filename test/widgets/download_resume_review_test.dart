@@ -26,6 +26,67 @@ final item = CatalogItem(
 );
 
 void main() {
+  _similarLabelTests();
+  test(
+    'same-label episodes keep separate online and offline histories',
+    () async {
+      final f = await _Fixture.create();
+      addTearDown(f.close);
+      final history = f.services.history;
+      Episode ep(int i, String token) =>
+          Episode('正片', Uri.https('media.test', '/$i.mp4', {'token': token}));
+      final original = PlayLine('duplicate', [ep(1, 'a'), ep(2, 'a')]);
+      final refreshed = PlayLine('duplicate', [ep(2, 'b'), ep(1, 'b')]);
+      await history.save(
+        item,
+        PlayLine('duplicate', [original.episodes.first]),
+        original.episodes.first,
+        const Duration(seconds: 3),
+        const Duration(minutes: 1),
+      );
+      final legacy = await history.latest(item.sourceId, item.id);
+      expect(legacy!.matchEpisode(refreshed), isNull);
+      for (final (i, episode) in original.episodes.indexed) {
+        await history.save(
+          item,
+          original,
+          episode,
+          Duration(seconds: 10 * (i + 1)),
+          const Duration(minutes: 1),
+        );
+        final id = await f.services.downloads.create(
+          item,
+          original,
+          episode,
+          {},
+        );
+        final task = (await f.services.downloads.find(id))!;
+        final saved = await history.episodeEntry(
+          item.sourceId,
+          item.id,
+          original.name,
+          episode.label,
+          episodeKey: task.episodeKey,
+        );
+        expect(refreshed.matchEpisode(episode.label, task.episodeKey), 1 - i);
+        expect(saved!.matchEpisode(refreshed), 1 - i);
+        expect(saved.position.inSeconds, 10 * (i + 1));
+      }
+      final entries = (await history.all()).where(
+        (e) => e.line == 'duplicate' && e.episodeKey != null,
+      );
+      expect(
+        entries.map((e) => e.position.inSeconds),
+        unorderedEquals([10, 20]),
+      );
+      expect(
+        entries.first.matchEpisode(
+          PlayLine('duplicate', [ep(3, 'b'), ep(4, 'b')]),
+        ),
+        isNull,
+      );
+    },
+  );
   testWidgets(
     'unverifiable legacy task remains deletable without exposing content',
     (tester) async {
@@ -63,6 +124,80 @@ void main() {
   );
   _resumeTest();
   _progressTest();
+}
+
+void _similarLabelTests() {
+  for (final (first, second) in [
+    ('EP1', 'EP-1'),
+    ('正片', '正 片'),
+    ('正 片', '正  片'),
+  ]) {
+    test(
+      'resume preserves original labels $first and $second after reorder',
+      () async {
+        final f = await _Fixture.create();
+        addTearDown(f.close);
+        final history = f.services.history;
+        final work = CatalogItem(
+          sourceId: item.sourceId,
+          id: 'similar',
+          title: item.title,
+        );
+        final original = PlayLine('similar', [
+          Episode(first, Uri.https('media.test', '/1.mp4'), sourceKey: 'one'),
+          Episode(second, Uri.https('media.test', '/2.mp4'), sourceKey: 'two'),
+        ]);
+        final reordered = PlayLine(
+          'similar',
+          original.episodes.reversed.toList(),
+        );
+        for (final (i, episode) in original.episodes.indexed) {
+          await history.save(
+            work,
+            original,
+            episode,
+            Duration(seconds: 10 * (i + 1)),
+            const Duration(minutes: 1),
+          );
+          if (i == 0) {
+            // Keep the two writes distinct even on a millisecond clock.
+            await f.services.db.write(
+              'UPDATE watch_history SET updated_at=0 WHERE remote_id=?',
+              [work.id],
+            );
+          }
+        }
+        for (final (i, episode) in original.episodes.indexed) {
+          final entry = await history.episodeEntry(
+            work.sourceId,
+            work.id,
+            original.name,
+            episode.label,
+          );
+          expect(entry!.episodeKey, isNull);
+          expect(entry.position.inSeconds, 10 * (i + 1));
+          expect(entry.matchEpisode(original), i);
+          expect(entry.matchEpisode(reordered), 1 - i);
+        }
+        final latest = (await history.latest(work.sourceId, work.id))!;
+        expect(latest.matchEpisode(original), 1);
+        expect(latest.matchEpisode(reordered), 0);
+        expect(latest.position.inSeconds, 20);
+      },
+    );
+  }
+
+  test('unkeyed legacy resume only falls back to a unique match', () {
+    final line = PlayLine('similar', [
+      Episode('EP1', Uri.https('media.test', '/1.mp4')),
+      Episode('EP-1', Uri.https('media.test', '/2.mp4')),
+      Episode('EP2', Uri.https('media.test', '/3.mp4')),
+    ]);
+    expect(line.matchEpisode('ep 1', null), isNull);
+    expect(line.matchEpisode('EP-2', null), 2);
+    expect(line.matchEpisode('第二集', null), 2);
+    expect(line.matchEpisode('EP1', 'unknown'), isNull);
+  });
 }
 
 void _resumeTest() {

@@ -28,7 +28,11 @@ final class PosterRepository {
     this.networkTimeout = const Duration(seconds: 25),
     this.headers = posterHeaders,
     int concurrency = 4,
-  }) : _scheduler = RequestScheduler(globalLimit: concurrency);
+    int Function()? concurrencyProvider,
+  }) : _scheduler = RequestScheduler(
+         globalLimit: concurrency,
+         globalLimitProvider: concurrencyProvider,
+       );
   final DocumentClient network;
   final int maxBytes;
   final int maxEntries;

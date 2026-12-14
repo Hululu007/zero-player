@@ -2,10 +2,20 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:enough_convert/gbk.dart';
+import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 import 'package:kindle_unpack/kindle_unpack.dart' as kindle;
 
+import 'kindle_kf8_index.dart';
+import 'kindle_kf8_positions.dart';
+import 'kindle_kf8_reading_links.dart';
 import 'kindle_text.dart';
+
+typedef _Kf8ReadingText = ({
+  List<kindle.XhtmlPart> parts,
+  List<kindle.SkeletonEntry> skeletons,
+  List<kindle.FragmentEntry> fragments,
+});
 
 final class KindleProtected implements Exception {
   const KindleProtected();
@@ -13,7 +23,7 @@ final class KindleProtected implements Exception {
 
 /// Convert reading content in memory so Kindle bytes can use the same EPUB
 /// resource handling, text admission, and reader as an ordinary publication.
-Uint8List kindleReadingEpub(Uint8List bytes) {
+Uint8List kindleReadingEpub(Uint8List bytes, {bool legacy = false}) {
   try {
     final file = kindle.PdbFile.parse(bytes);
     if (file.header.type != 'BOOK' || file.header.creator != 'MOBI') {
@@ -25,10 +35,12 @@ Uint8List kindleReadingEpub(Uint8List bytes) {
         throw const KindleProtected();
       }
     }
-    final selected = layout.kf8 ?? layout.mobi7!;
-    final relative = kindle.PdbFile(
-      header: file.header,
-      records: file.records.sublist(selected.recordOffset),
+    final selected = legacy ? layout.mobi7 : layout.kf8 ?? layout.mobi7;
+    if (selected == null) throw invalidKindle;
+    final relative = kindleSectionRecords(
+      file,
+      selected,
+      next: selected == layout.mobi7 ? layout.kf8 : null,
     );
     return _readingPackage(file, relative, selected, layout.mobi7);
   } on kindle.KindleUnpackException {
@@ -62,29 +74,16 @@ Uint8List _readingPackage(
       );
     }
   }
-  final List<String> content;
-  if (mobi.fileVersion >= 8) {
-    final primary = flows?.primaryHtml?.bytes ?? raw;
-    content = _kindleXhtml(
-      relative,
-      mobi,
-      primary,
-    ).map((part) => _text(part.bytes, encoding)).toList();
-  } else {
-    content = _splitMobi(_text(raw, encoding));
-  }
+  final kf8 = mobi.fileVersion >= 8
+      ? _kindleXhtml(relative, mobi, flows?.primaryHtml?.bytes ?? raw)
+      : null;
+  final legacyParts = kf8 == null
+      ? _legacyReadingParts(relative, section, _text(raw, encoding))
+      : null;
+  final content =
+      legacyParts?.content ??
+      kf8!.parts.map((part) => _text(part.bytes, encoding)).toList();
   final imagesByIndex = {for (final image in images) image.blockIndex: image};
-  final parts = <kindle.XhtmlPart>[];
-  var total = 0;
-  for (final chunk in content) {
-    final markup = _fixResources(chunk, imagesByIndex, sheets);
-    if (markup == null) continue;
-    final prepared = utf8.encode(markup);
-    total += prepared.length;
-    if (total > 24 << 20) throw invalidKindle;
-    parts.add(kindle.XhtmlPart(fileNumber: parts.length, bytes: prepared));
-  }
-  if (parts.isEmpty) throw invalidKindle;
   return kindle.EpubBuilder.build(
     metadata: kindle.EpubMetadata(
       identifier: 'urn:kindle:${mobi.uniqueId}',
@@ -92,10 +91,72 @@ Uint8List _readingPackage(
       language: section.exth?.language ?? 'und',
       creators: section.exth?.authors ?? const [],
     ),
-    parts: parts,
+    parts: _readingParts(
+      content,
+      imagesByIndex,
+      sheets,
+      kf8,
+      encoding,
+      legacyParts?.titles ?? const {},
+    ),
     css: sheets.values.toList(),
     images: images,
   );
+}
+
+List<kindle.XhtmlPart> _readingParts(
+  List<String> content,
+  Map<int, kindle.ExtractedImage> images,
+  Map<int, kindle.EpubAsset> sheets,
+  _Kf8ReadingText? kf8,
+  int encoding,
+  Map<int, String> legacyTitles,
+) {
+  if (kf8 == null ||
+      kf8.fragments.isEmpty ||
+      (encoding != 65001 && encoding != 1252) ||
+      !content.any(hasKf8PositionSyntax)) {
+    return _packReadingParts(
+      content.indexed.map((entry) {
+        final (part, text) = entry;
+        final document = _fixResources(text, images, sheets);
+        final title = legacyTitles[part];
+        if (document != null && title != null) {
+          final head = document.head!;
+          final element =
+              head.querySelector('title') ?? dom.Element.tag('title');
+          element.text = title;
+          if (element.parent == null) head.append(element);
+        }
+        return document;
+      }).nonNulls,
+    );
+  }
+  final documents = <int, dom.Document>{
+    for (final (number, text) in content.indexed)
+      number: ?_fixResources(text, images, sheets, spans: true),
+  };
+  resolveKf8ReadingLinks(
+    documents,
+    kf8.parts,
+    kf8.skeletons,
+    kf8.fragments,
+    encoding,
+  );
+  return _packReadingParts(documents.values);
+}
+
+List<kindle.XhtmlPart> _packReadingParts(Iterable<dom.Document> documents) {
+  var total = 0;
+  final parts = <kindle.XhtmlPart>[];
+  for (final document in documents) {
+    final prepared = utf8.encode(document.outerHtml);
+    total += prepared.length;
+    if (total > 24 << 20) throw invalidKindle;
+    parts.add(kindle.XhtmlPart(fileNumber: parts.length, bytes: prepared));
+  }
+  if (parts.isEmpty) throw invalidKindle;
+  return parts;
 }
 
 kindle.BookFlows? _readFlows(
@@ -117,23 +178,41 @@ kindle.BookFlows? _readFlows(
   return kindle.BookFlows.split(raw, fdst);
 }
 
-List<kindle.XhtmlPart> _kindleXhtml(
+_Kf8ReadingText _kindleXhtml(
   kindle.PdbFile file,
   kindle.MobiHeader mobi,
   Uint8List raw,
 ) {
   final skeletonIndex = mobi.skeletonIndex;
   final fragmentIndex = mobi.fragmentIndex;
+  final hasFragments =
+      fragmentIndex != null &&
+      fragmentIndex != 0 &&
+      fragmentIndex != kindle.MobiHeader.unset;
+  _Kf8ReadingText singlePart() => (
+    parts: [kindle.XhtmlPart(fileNumber: 0, bytes: raw)],
+    skeletons: const [],
+    fragments: const [],
+  );
   if (skeletonIndex == null ||
       skeletonIndex == 0 ||
-      skeletonIndex == kindle.MobiHeader.unset ||
-      fragmentIndex == null ||
-      fragmentIndex == 0 ||
-      fragmentIndex == kindle.MobiHeader.unset) {
-    return [kindle.XhtmlPart(fileNumber: 0, bytes: raw)];
+      skeletonIndex == kindle.MobiHeader.unset) {
+    return singlePart();
   }
-  final skeleton = kindle.SkeletonTable.parse(file, mobi);
-  final fragments = kindle.FragmentTable.parse(file, mobi);
+  kindle.SkeletonTable skeleton;
+  try {
+    skeleton = kindle.SkeletonTable.parse(file, mobi);
+  } on kindle.KindleUnpackException {
+    if (!hasFragments) return singlePart();
+    rethrow;
+  } on RangeError {
+    if (!hasFragments) return singlePart();
+    rethrow;
+  }
+  if (!hasFragments && skeleton.entries.length <= 1) return singlePart();
+  final fragments = hasFragments
+      ? kindle.FragmentTable.parse(file, mobi)
+      : const kindle.FragmentTable(entries: []);
   if (skeleton.entries.isEmpty ||
       skeleton.entries.length > 2048 ||
       fragments.entries.length > 16384) {
@@ -155,10 +234,14 @@ List<kindle.XhtmlPart> _kindleXhtml(
     if (end > raw.length || end - part.start > 8 << 20) throw invalidKindle;
     lastEnd = end;
   }
-  return kindle.XhtmlSplitter.split(
-    primaryFlow: raw,
-    skeletons: skeleton,
-    fragments: fragments,
+  return (
+    parts: kindle.XhtmlSplitter.split(
+      primaryFlow: raw,
+      skeletons: skeleton,
+      fragments: fragments,
+    ),
+    skeletons: skeleton.entries,
+    fragments: fragments.entries,
   );
 }
 
@@ -187,33 +270,105 @@ List<kindle.ExtractedImage> _images(
 String _text(Uint8List bytes, int encoding) => switch (encoding) {
   65001 => utf8.decode(bytes, allowMalformed: true),
   936 => gbk.decode(bytes),
-  _ => _decode1252(bytes),
+  _ => decodeKindleWindows1252(bytes),
 };
 
-String _decode1252(Uint8List bytes) {
-  const high = '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008DŽ\u008F\u0090‘’“”•–—˜™š›œ\u009DžŸ';
-  return String.fromCharCodes(
-    bytes.map(
-      (byte) =>
-          byte >= 0x80 && byte < 0xa0 ? high.codeUnitAt(byte - 0x80) : byte,
-    ),
+final _legacyBreak = RegExp(
+  r'<(?:mbp:)?pagebreak\b[^>]*>',
+  caseSensitive: false,
+);
+
+({List<String> content, Map<int, String> titles}) _legacyReadingParts(
+  kindle.PdbFile file,
+  kindle.KindleSection section,
+  String markup,
+) {
+  final breaks = _legacyBreak.allMatches(markup).take(2048).toList();
+  if (breaks.length >= 2048) throw invalidKindle;
+  final content = <String>[];
+  var start = 0;
+  for (final split in breaks) {
+    content.add(markup.substring(start, split.start));
+    start = split.end;
+  }
+  content.add(markup.substring(start));
+  return (
+    content: content,
+    titles: _legacyTitles(file, section, markup, breaks),
   );
 }
 
-List<String> _splitMobi(String markup) {
-  final split = markup.split(
-    RegExp(r'<(?:mbp:)?pagebreak\b[^>]*>', caseSensitive: false),
-  );
-  if (split.length > 2048) throw invalidKindle;
-  return split;
+Map<int, String> _legacyTitles(
+  kindle.PdbFile file,
+  kindle.KindleSection section,
+  String markup,
+  List<RegExpMatch> breaks,
+) {
+  final encoding = section.mobi.textEncoding;
+  final ncx = kindleHeaderIndex(file.records.first.data, kindleNcxField);
+  if (ncx == null ||
+      (encoding != 65001 && encoding != 1252) ||
+      markup.contains('\uFFFD')) {
+    return const {};
+  }
+  // A reading copy can still show its sections if the optional directory is damaged.
+  final Kf8RevisionIndex directory;
+  try {
+    directory = Kf8RevisionIndex.read(
+      file,
+      ncx,
+      section.palmDoc.textRecordCount,
+      16384,
+    );
+  } on FormatException {
+    return const {};
+  } on kindle.KindleUnpackException {
+    return const {};
+  } on RangeError {
+    return const {};
+  }
+  final entries =
+      [
+        for (final (order, row) in directory.entries.indexed)
+          if (row.tagMap[1]?.singleOrNull case final int position)
+            if (directory.strings[row.tagMap[3]?.singleOrNull]
+                case final label?)
+              (position: position, order: order, label: _text(label, encoding)),
+      ]..sort(
+        (left, right) => left.position == right.position
+            ? left.order.compareTo(right.order)
+            : left.position.compareTo(right.position),
+      );
+  final titles = <int, String>{};
+  var byteEnd = 0;
+  var start = 0;
+  var next = 0;
+  for (final (part, end) in [
+    for (final split in breaks) split.end,
+    markup.length,
+  ].indexed) {
+    byteEnd += encoding == 65001
+        ? utf8.encode(markup.substring(start, end)).length
+        : end - start;
+    while (next < entries.length && entries[next].position < byteEnd) {
+      final title = entries[next++].label.trim();
+      if (title.isNotEmpty) titles.putIfAbsent(part, () => title);
+    }
+    start = end;
+  }
+  return titles;
 }
 
-String? _fixResources(
+dom.Document? _fixResources(
   String markup,
   Map<int, kindle.ExtractedImage> images,
-  Map<int, kindle.EpubAsset> sheets,
-) {
-  final document = html.parse(markup.replaceAll('\u0000', ''));
+  Map<int, kindle.EpubAsset> sheets, {
+  bool spans = false,
+}) {
+  final document = html.parse(
+    markup.replaceAll('\u0000', ''),
+    generateSpans: spans && !markup.contains('\u0000'),
+  );
   for (final node in document.querySelectorAll('img')) {
     final recindex = int.tryParse(node.attributes['recindex'] ?? '');
     final reference = _kindleReference(node.attributes['src'], 'embed');
@@ -233,7 +388,7 @@ String? _fixResources(
   if (body.text.trim().isEmpty && body.querySelector('img[src],svg') == null) {
     return null;
   }
-  return document.outerHtml;
+  return document;
 }
 
 int? _kindleReference(String? value, String type) {

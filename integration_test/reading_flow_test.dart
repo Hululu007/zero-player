@@ -10,6 +10,7 @@ import 'package:zero_player/app/app_theme.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
 import 'package:zero_player/features/books/data/aoaostar_book_catalog.dart';
+import '../test_support/archive_book_catalog.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
 import 'package:zero_player/features/books/data/books_repository.dart';
 import 'package:zero_player/features/books/domain/book.dart';
@@ -441,16 +442,17 @@ Future<void> _dynamicDiscovery(
 ) async {
   final repository = services.books;
   final catalog = await AoaoStarBookCatalog.load();
+  final pack = catalog.packs.firstWhere((p) => p.id == 'b778fe6b');
   final result = await repository.importCatalog(
     catalog,
     CancellationToken(),
-    packId: '71e56d4f',
+    packId: pack.id,
   );
   expect(
     result.parsed.sources.length +
         result.parsed.duplicates +
         result.parsed.rejected,
-    22,
+    pack.count,
   );
   expect(result.changes.added, greaterThan(0));
   final source = parseBookSourceRecord({
@@ -503,7 +505,7 @@ Future<void> _dynamicDiscovery(
 }
 
 Future<void> _originalSource(AppServices services, WidgetTester tester) async {
-  final catalog = await AoaoStarBookCatalog.load();
+  final catalog = await nativeRuleTestCatalog();
   final pack = await catalog.read(packId: '2a1f129b');
   final source = pack.sources.singleWhere(
     (source) => source.endpoint.host == 'www.gulongwang.com',

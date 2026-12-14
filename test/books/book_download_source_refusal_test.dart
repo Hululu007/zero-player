@@ -19,6 +19,14 @@ void main() {
         denyTargetFrom: 20,
       );
       addTearDown(f.close);
+      // This refusal bound is measured with four chapter workers. A wider
+      // user setting can already have more requests in flight on the first 403.
+      await f.services.settings.update({
+        'bookParallelism': {
+          ...f.services.settings.value.bookParallelism.toJson(),
+          'text': 4,
+        },
+      });
       f.releaseSlow();
       final books = f.services.books;
       final manager = f.services.bookDownloads;

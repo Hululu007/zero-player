@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/network/document_client.dart';
@@ -18,9 +17,9 @@ void main() {
     () async {
       final rows =
           jsonDecode(
-                await rootBundle.loadString(
+                await File(
                   'assets/catalogs/books/verified.json',
-                ),
+                ).readAsString(),
               )
               as List;
       expect(rows, hasLength(20));
@@ -138,9 +137,9 @@ void _ximalayaFeaturedTest() {
       });
       final rows =
           jsonDecode(
-                await rootBundle.loadString(
+                await File(
                   'assets/catalogs/books/verified.json',
-                ),
+                ).readAsString(),
               )
               as List;
       final source = BookSource.fromJson(

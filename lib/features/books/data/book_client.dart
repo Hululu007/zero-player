@@ -1,3 +1,4 @@
+import '../../settings/domain/book_parallelism.dart';
 import 'dart:convert';
 import 'dart:isolate';
 
@@ -13,6 +14,8 @@ import '../domain/book.dart';
 import '../domain/book_catalog_rules.dart';
 import '../domain/book_search.dart';
 import '../domain/legado_source.dart';
+import 'book_chapter_pages.dart';
+import 'book_download_retry.dart';
 import 'book_html.dart';
 import 'book_mixed_content.dart';
 import 'book_manga_website.dart';
@@ -21,6 +24,7 @@ import 'book_resource_limits.dart';
 import 'bookan_audio_client.dart';
 import 'lit2go_audio_client.dart';
 import 'legado/legado_client.dart';
+import 'legado/legado_css.dart';
 import 'shuyin_audio_client.dart';
 import 'ximalaya_audio_client.dart';
 
@@ -91,12 +95,61 @@ List<Uri> extractBookChapterImages(
 }
 
 final class BookClient {
-  const BookClient(this.network);
+  const BookClient(
+    this.network, {
+    this.onTextDownload,
+    this.parallelismProvider,
+  });
+  final BookParallelism Function()? parallelismProvider;
+  BookParallelism get _limits =>
+      parallelismProvider?.call() ?? const BookParallelism();
+  final void Function(BookSource, Book, Uri?)? onTextDownload;
+
+  void _rememberTextDownload(
+    BookSource source,
+    Book book,
+    Uri base,
+    dom.Document document,
+  ) {
+    if (onTextDownload == null || book.kind != BookKind.text) return;
+    Uri? address;
+    try {
+      final rule =
+          source.legado?.rules['downloadUrls'] ?? source.rules['downloadTxt'];
+      final raw = rule == null
+          ? document
+                .querySelectorAll('a[download][href]')
+                .map((node) => node.attributes['href']!)
+                .where(
+                  (href) =>
+                      Uri.tryParse(href)?.path.toLowerCase().endsWith('.txt') ==
+                      true,
+                )
+                .toSet()
+                .singleOrNull
+          : staticBookDownloadHref(document, rule);
+      if (raw != null && raw.isNotEmpty && !raw.contains('\n')) {
+        final target = source.resolve(base, raw);
+        if (target.origin == book.uri.origin &&
+            target.fragment.isEmpty &&
+            target != book.uri) {
+          address = target;
+        }
+      }
+    } on FormatException {
+      // Invalid optional download links never invalidate the chapter list.
+    }
+    onTextDownload!(source, book, address);
+  }
+
   final DocumentClient network;
   LegadoBookClient get _legado => LegadoBookClient(network);
   ShuYinAudioClient get _shuyin => ShuYinAudioClient(network);
   BookanAudioClient get _bookan => BookanAudioClient(network);
-  XimalayaAudioClient get _ximalaya => XimalayaAudioClient(network);
+  XimalayaAudioClient get _ximalaya => XimalayaAudioClient(
+    network,
+    featuredConcurrency: _limits[BookPool.audioFeatured],
+  );
   Lit2GoAudioClient get _lit2go => Lit2GoAudioClient(network);
 
   Future<Book> details(
@@ -362,6 +415,14 @@ final class BookClient {
       final match = BookSearchQuery(query, BookSearchField.all);
       return listing.books.where((book) => match.rank(book) != null).toList();
     }
+    return _searchHtmlBooks(source, query, token);
+  }
+
+  Future<List<Book>> _searchHtmlBooks(
+    BookSource source,
+    String query,
+    CancellationToken token,
+  ) async {
     final discovery = query.isEmpty;
     final path = discovery
         ? source.discover
@@ -594,7 +655,28 @@ final class BookClient {
       return _lit2go.chapters(source, book, token);
     }
     if (_hasLegadoRules(source)) {
-      return _legado.chapters(source, book, token, requestGuard: requestGuard);
+      return _legado.chapters(
+        source,
+        book,
+        token,
+        requestGuard: requestGuard,
+        pageConcurrency: _limits[BookOperation.catalog.forKind(book.kind)],
+        onDetail: onTextDownload == null || book.kind != BookKind.text
+            ? null
+            : (uri, html) {
+                if (source.legado?.rules['downloadUrls'] != null ||
+                    (html.contains('.txt') && html.contains('download'))) {
+                  _rememberTextDownload(
+                    source,
+                    book,
+                    uri,
+                    parseBookHtml(html, keepNavigation: true),
+                  );
+                } else {
+                  onTextDownload!(source, book, null);
+                }
+              },
+      );
     }
     if (source.format == BookFormat.feed) {
       return (await _feed(source, token, requestGuard: requestGuard)).$2;
@@ -628,21 +710,30 @@ final class BookClient {
       }
       return body;
     }
-    final parts = <String>[];
+    final pages = BookChapterPages<Uri>();
+    final pagination = source.rules['nextContent'] ?? '';
     final mixed = <BookChapterSegment>[];
-    final visited = <Uri>{};
     var next = chapter.uri;
-    for (var page = 0; page < 10 && visited.add(next); page++) {
-      final response = await fetch(
-        source,
-        next,
-        token,
-        requestGuard: requestGuard,
-      );
+    while (true) {
+      final page = pages.begin(next.toString());
+      Future<Document> load() =>
+          fetch(source, next, token, requestGuard: requestGuard);
+      final response = page == 1
+          ? await load()
+          : await retryBookPage(token, load);
+      pages.received(next, response);
       if (response.contentType?.toLowerCase().startsWith('image/') == true) {
         throw const FormatException('章节仅提供图片，文本阅读器无法打开');
       }
-      final document = parseBookHtml(response.text);
+      final document = pagination.isEmpty
+          ? parseBookHtml(response.text)
+          : chapterNavigation(response.text);
+      final links = bookChapterLinks(document, pagination);
+      if (pagination.isNotEmpty) {
+        for (final node in document.querySelectorAll('form, nav')) {
+          node.remove();
+        }
+      }
       final body = bookField(document, source.rules['content']!, long: true);
       if (source.endpoint.host == 'www.twxs.com.tw' &&
           (body.startsWith('轉碼失敗') || body.startsWith('转码失败'))) {
@@ -659,40 +750,32 @@ final class BookClient {
         );
         throw FormatException(imageOnly ? '章节仅提供图片，文本阅读器无法打开' : '来源未返回章节正文');
       }
-      if (!parts.contains(body)) parts.add(body);
+      pages.append(body);
       if (onSegments != null) {
         try {
           mixed.addAll(
             extractBookChapterSegments(
               source,
               response.uri,
-              response.text,
+              document,
               source.rules['content']!,
             ),
           );
+        } on BookChapterPageException {
+          rethrow;
         } on FormatException {
           // Unsupported mixed layout must not hide valid text.
         }
       }
-      if (parts.fold<int>(0, (sum, part) => sum + part.length) > 500000) {
-        throw const FormatException('章节正文超过大小限制');
-      }
-      final pagination = source.rules['nextContent'] ?? '';
-      if (pagination.isEmpty) break;
-      final more = bookField(
-        parseBookHtml(response.text, keepNavigation: true),
-        pagination,
+      final more = pages.next(
+        links.map((link) => source.resolve(response.uri, link)),
+        (uri) => uri.toString(),
       );
-      if (more.isEmpty) break;
-      next = source.resolve(response.uri, more);
-      if (page == 9 && !visited.contains(next)) {
-        throw const FormatException('章节分页超过限制，正文未完整获取');
-      }
+      if (more == null) break;
+      next = more;
     }
-    final result = parts.join('\n\n');
-    if (result.length > 500000) throw const FormatException('章节正文超过大小限制');
     if (mixed.any((part) => part is BookImageSegment)) onSegments?.call(mixed);
-    return result;
+    return pages.text;
   }
 
   /// Static image chapters. Every media address is resolved through the
@@ -724,6 +807,7 @@ final class BookClient {
     if (isMangaWebsite(source)) {
       return MangaWebsite(
         network,
+        concurrency: _limits[BookPool.imageLinks],
       ).chapterImages(source, chapter, token, requestGuard);
     }
     final images = <Uri>{};

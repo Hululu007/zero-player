@@ -37,7 +37,7 @@ void main() {
   });
   tearDown(() => db.close());
   Future<List<BookSource>> load() =>
-      loadReviewedBookDomains(store, risks, migratePreferences: true);
+      loadReviewedBookDomains(store, risks, migratePreferences: () => true);
   Future<void> install({bool enabled = true, Map? source}) =>
       store.write('books_source:${old.id}', {
         'source': source ?? old.toJson(),
@@ -199,7 +199,7 @@ void _restrictionTests(
       final sources = await loadReviewedBookDomains(
         store(),
         risks(),
-        migratePreferences: false,
+        migratePreferences: () => false,
       );
       expect(await store().read('books_source:${sources.last.id}'), isNull);
     },

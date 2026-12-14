@@ -8,7 +8,7 @@ import 'package:zero_player/features/books/data/reading_marks_store.dart';
 import 'package:zero_player/features/books/data/rich_book.dart';
 import 'package:zero_player/features/books/domain/reading_mark.dart';
 import 'package:zero_player/features/books/presentation/epub_html_viewport.dart';
-import 'package:zero_player/features/books/presentation/epub_source.dart';
+import 'package:zero_player/features/books/data/epub_source.dart';
 import 'package:zero_player/features/books/presentation/reader_style.dart';
 import 'package:zero_player/features/books/presentation/rich_reader_page.dart';
 
@@ -35,6 +35,7 @@ Future<void> verifyPublicationEpubAcceptance(
     horizontal: true,
     verticalPage: 0,
     sourceOffset: offset,
+    pdfAnchor: null,
     offset: 0.0,
     fraction: 0.0,
   ));

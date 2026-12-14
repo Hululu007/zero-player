@@ -10,6 +10,7 @@ final class BookCatalogWindow {
     required Set<String> protectedIds,
     BookChapter? last,
     bool preserveOld = true,
+    bool complete = false,
   }) {
     final freshById = {for (final chapter in fresh) chapter.id: chapter};
     final before = <String, List<BookChapter>>{};
@@ -45,12 +46,15 @@ final class BookCatalogWindow {
       if (last != null) last.id,
       if (fresh.isNotEmpty) fresh.last.id,
     };
-    if (requiredIds.length > limit) {
+    final capacity = complete || old.length > limit || fresh.length > limit
+        ? bookTransferCatalogLimit
+        : limit;
+    if (fresh.length > capacity || requiredIds.length > capacity) {
       throw const BookCatalogCapacityExceeded();
     }
     final selected = {...requiredIds};
     for (final id in merged.keys.toList().reversed) {
-      if (selected.length >= limit) break;
+      if (selected.length >= capacity) break;
       selected.add(id);
     }
     chapters = merged.values.where((c) => selected.contains(c.id)).toList();
@@ -64,6 +68,5 @@ final class BookCatalogWindow {
 final class BookCatalogCapacityExceeded implements Exception {
   const BookCatalogCapacityExceeded();
   @override
-  String toString() =>
-      '目录容量不足：阅读位置和离线/待下载章节已达 $bookChapterCatalogLimit 项，请先整理离线章节后刷新。';
+  String toString() => '目录容量不足，当前范围无法完整保存，已保留原目录。';
 }

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import '../domain/live_channel.dart';
+import '../domain/channel_order.dart';
+import '../domain/channel_search.dart';
 import '../domain/sports_channels.dart';
 
 final class LiveChannelFilter {
@@ -9,6 +11,20 @@ final class LiveChannelFilter {
     this.resolution = '',
   });
   final String category, language, resolution;
+  Iterable<LiveChannel> apply(
+    Iterable<LiveChannel> channels,
+    String group,
+    String query,
+  ) {
+    final search = ChannelSearch(query);
+    return channels.where(
+      (c) =>
+          matchesChannelGroup(c, group) &&
+          search.matches(c) &&
+          (!active || matches(c)),
+    );
+  }
+
   bool matches(LiveChannel c) =>
       _matches(category, _categories(c)) &&
       _matches(language, c.languages) &&

@@ -1,5 +1,6 @@
 """Package the Git index only; ignored local files can never enter the source ZIP."""
 from pathlib import Path
+import hashlib
 import io
 import re
 import subprocess
@@ -47,6 +48,55 @@ def write_archive(target, files):
             archive.writestr(name, content)
 
 
+def verify_release(source, windows, android):
+    """Reject mixed release inputs before creating any staging directories."""
+    tree = subprocess.check_output(['git', 'write-tree'], cwd=ROOT, text=True).strip()
+    files = dict(staged_files(tree))
+    inputs = ['lib', 'android', 'windows', 'assets', 'pubspec.yaml', 'pubspec.lock',
+              'LICENSE', 'NOTICE.md', 'README.md']
+    # Staged edits are allowed. Only reject differences from the index.
+    dirty = subprocess.check_output(['git', 'diff', '--name-only', '--', *inputs], cwd=ROOT)
+    extra = subprocess.check_output(
+        ['git', 'ls-files', '--others', '--exclude-standard', '--', *inputs], cwd=ROOT)
+    if dirty or extra:
+        raise SystemExit('Review and stage release inputs first:\n' +
+                         (dirty + extra).decode('utf-8', errors='replace'))
+    with ZipFile(source) as archive:
+        if sorted(archive.namelist()) != sorted(files):
+            raise SystemExit('Source ZIP file list differs from the reviewed index.')
+        for name, expected in files.items():
+            content = archive.read(name)
+            digest = hashlib.new('sha256' if len(expected) == 64 else 'sha1')
+            digest.update(f'blob {len(content)}\0'.encode('ascii'))
+            digest.update(content)
+            if digest.hexdigest() != expected:
+                raise SystemExit('Rebuild source ZIP, stale file: ' + name)
+        for name in ('README.md', 'LICENSE', 'NOTICE.md', 'pubspec.yaml'):
+            if (ROOT / name).read_bytes() != archive.read(name):
+                raise SystemExit('Release file differs from source ZIP: ' + name)
+        declared = re.findall(r'^\s*-\s+(?:asset:\s*)?(assets/[^\s#]+)',
+                              archive.read('pubspec.yaml').decode(), re.M)
+        assets = set()
+        for path in declared:
+            if path.endswith('/'):
+                assets.update(name for name in files if name.startswith(path)
+                              and '/' not in name[len(path):])
+            else:
+                assets.add(path)
+        if not assets:
+            raise SystemExit('No bundled assets found in pubspec.yaml.')
+        for name in assets:
+            file = windows / 'data' / 'flutter_assets' / name
+            if not file.is_file() or file.read_bytes() != archive.read(name):
+                raise SystemExit('Rebuild Windows, missing or stale asset: ' + name)
+        for package in android:
+            prefix = ('base/' if package.suffix == '.aab' else '') + 'assets/flutter_assets/'
+            with ZipFile(package) as built:
+                for name in assets:
+                    if prefix + name not in built.namelist() or built.read(prefix + name) != archive.read(name):
+                        raise SystemExit(f'Rebuild {package.name}, missing or stale asset: {name}')
+
+
 def main():
     # Freeze both file names and contents before reading the version or archiving.
     # ls-files alone lists staged names but archive.write would read worktree edits.
@@ -72,4 +122,9 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    import sys
+    if sys.argv[1:2] == ['--verify-release']:
+        source, windows, *android = map(Path, sys.argv[2:])
+        verify_release(source, windows, android)
+    else:
+        main()

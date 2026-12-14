@@ -8,6 +8,7 @@ import '../domain/video_source.dart';
 import 'catalog_import.dart';
 import 'awesome_zhuiju_dialog.dart';
 import '../data/awesome_zhuiju_index.dart';
+import '../application/builtin_sources.dart';
 import 'source_actions.dart';
 import 'source_batch_bar.dart';
 import 'source_card.dart';
@@ -69,11 +70,6 @@ final class _SourcesPageState extends State<SourcesPage> {
                   child: const Text('恢复内置默认'),
                 ),
                 OutlinedButton(
-                  onPressed: () =>
-                      importDefaultCatalog(context, widget.services),
-                  child: const Text('noimank 多仓候选'),
-                ),
-                OutlinedButton(
                   onPressed: () => importCatalog(context, widget.services),
                   child: const Text('订阅 / 多仓'),
                 ),
@@ -113,7 +109,7 @@ final class _SourcesPageState extends State<SourcesPage> {
                       ),
                     ),
                   if (items.isEmpty)
-                    const EmptyState('添加你的第一个来源', '从候选库选择，或导入普通 CMS 接口'),
+                    const EmptyState('添加你的第一个来源', '可导入渠道文件，或手动添加 CMS 接口'),
                   for (final source in items) _source(source),
                   const Divider(),
                   const ListTile(
@@ -129,6 +125,7 @@ final class _SourcesPageState extends State<SourcesPage> {
                           if (!{
                             awesomeZhuijuSubscription,
                             awesomeZhuijuBuiltin,
+                            BuiltinSources.origin.toString(),
                           }.contains(row['url']))
                             _subscription(row),
                       ],

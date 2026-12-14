@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../application/publication_discovery.dart';
 import '../data/publication_sources.dart';
+import '../data/publication_zlibrary_catalogue.dart';
 import 'publication_management_view.dart';
 
 enum _SourceFilter {
@@ -351,6 +352,13 @@ class _PublicationSourcesViewState extends State<PublicationSourcesView>
                           ? null
                           : () => _run(() => widget.action(item, 'check')),
                       child: const Text('检查可用性'),
+                    ),
+                  if (manageable && item.enabled && isZlibrarySource(source.id))
+                    TextButton(
+                      onPressed: _busy
+                          ? null
+                          : () => _run(() => widget.action(item, 'siteLogin')),
+                      child: const Text('站点账号'),
                     ),
                   if (manageable && source.configurable)
                     for (final (action, label) in const [

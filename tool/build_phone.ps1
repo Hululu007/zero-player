@@ -12,6 +12,8 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Phone release build failed.' }
     }
     $apk = Join-Path $projectRoot 'build/app/outputs/flutter-apk/app-release.apk'
+    & python tool/verify_channel_profile.py green $apk
+    if ($LASTEXITCODE -ne 0) { throw 'Only green channel builds can be distributed.' }
     & python tool/verify_apk.py $apk --abis arm64-v8a --max-mib $MaxMiB --compressed-native
     if ($LASTEXITCODE -ne 0) { throw 'Phone APK verification failed.' }
     $destination = if ([IO.Path]::IsPathRooted($OutputDirectory)) {

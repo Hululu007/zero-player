@@ -10,7 +10,8 @@ import 'live_probe.dart';
 
 /// Applies the bundled evidence, then verifies changed or failed channels on update.
 final class ChannelPreflight {
-  ChannelPreflight(this.defaults, this.health, this.probe);
+  ChannelPreflight(this.defaults, this.health, this.probe, {this.concurrency});
+  final int Function()? concurrency;
   final LiveAuditDefaults defaults;
   final LiveHealthRepository health;
   final LiveProbe probe;
@@ -94,7 +95,12 @@ final class ChannelPreflight {
       }
     }
 
-    await Future.wait(List.generate(queue.length.clamp(0, 8), (_) => worker()));
+    await Future.wait(
+      List.generate(
+        queue.length.clamp(0, concurrency?.call() ?? 8),
+        (_) => worker(),
+      ),
+    );
     token.check();
   }
 

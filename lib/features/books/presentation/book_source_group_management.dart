@@ -5,6 +5,27 @@ enum _GroupAction { select, create, rename, remove, members, enable, disable }
 typedef _GroupChoice = ({_GroupAction action, BookSourceGroup? group});
 
 extension _BookSourceGroupManagement on _BookSourcesPageState {
+  Widget _categoryFilter() => MenuAnchor(
+    builder: (context, controller, _) => ActionChip(
+      avatar: const Icon(Icons.category_outlined),
+      label: Text(_category?.label ?? '来源分类'),
+      onPressed: controller.isOpen ? controller.close : controller.open,
+    ),
+    menuChildren: [
+      for (final category in [null, ...BookSourceCategory.values])
+        MenuItemButton(
+          leadingIcon: SizedBox.square(
+            dimension: 20,
+            child: _category == category
+                ? const Icon(Icons.check, size: 20)
+                : null,
+          ),
+          onPressed: () => _changeFilter(() => _category = category),
+          child: Text(category?.label ?? '全部分类'),
+        ),
+    ],
+  );
+
   BookSourceGroup? get _group => _groups
       .where(
         (group) =>
@@ -19,6 +40,7 @@ extension _BookSourceGroupManagement on _BookSourcesPageState {
       builder: (dialog) => ListenableBuilder(
         listenable: _services.contentPolicy,
         builder: (context, _) {
+          final visibleIds = {for (final entry in _entries) entry.source.id};
           final groups = _groups
               .where((group) => _services.contentPolicy.textAllowed(group.name))
               .toList();
@@ -40,7 +62,7 @@ extension _BookSourceGroupManagement on _BookSourcesPageState {
                     ListTile(
                       title: Text(group.name),
                       subtitle: Text(
-                        '${_entries.where((entry) => group.sourceIds.contains(entry.source.id)).length} 个渠道',
+                        '${group.sourceIds.where(visibleIds.contains).length} 个渠道',
                       ),
                       selected: _groupId == group.id,
                       onTap: () => finish(_GroupAction.select, group),
@@ -99,7 +121,7 @@ extension _BookSourceGroupManagement on _BookSourcesPageState {
     }
     switch (action) {
       case _GroupAction.select:
-        setStateIfMounted(() => _groupId = group?.id);
+        _changeFilter(() => _groupId = group?.id);
       case _GroupAction.create:
       case _GroupAction.rename:
         final name = await _prompt(
@@ -117,7 +139,9 @@ extension _BookSourceGroupManagement on _BookSourcesPageState {
       case _GroupAction.remove:
         await _run(() async {
           await _groupStore.remove(group!.id);
-          if (_groupId == group.id) setStateIfMounted(() => _groupId = null);
+          if (mounted && _groupId == group.id) {
+            _changeFilter(() => _groupId = null);
+          }
         }, protected: true);
       case _GroupAction.members:
         await _editGroupMembers(group!);

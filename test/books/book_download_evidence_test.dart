@@ -10,12 +10,19 @@ import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
 import 'package:zero_player/core/persistence/installation_metadata.dart';
 import 'package:zero_player/features/books/application/audiobook_controller.dart';
+import 'package:zero_player/features/books/application/book_reading_snapshot.dart';
+import 'package:zero_player/features/books/application/book_chapter_variants.dart';
+import 'package:zero_player/features/books/application/book_speech_background.dart';
 import 'package:zero_player/features/books/data/book_download_coordinator.dart';
 import 'package:zero_player/features/books/data/book_download_evidence.dart';
 import 'package:zero_player/features/books/data/book_mixed_content.dart';
+import 'package:zero_player/features/books/data/book_reading_cleanup.dart';
+import 'package:zero_player/features/books/data/book_vault.dart';
 import 'package:zero_player/features/books/data/books_repository.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 import 'package:zero_player/features/books/domain/book_download_plan.dart';
+import 'package:zero_player/features/books/domain/book_story_entry.dart';
+import 'package:zero_player/features/books/domain/book_text_version.dart';
 import 'package:zero_player/features/supervision/domain/supervision_rules.dart';
 
 import '../../test_support/book_fixture_source.dart';
@@ -24,9 +31,491 @@ import '../../test_support/fake_player_engine.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   _textEvidenceTests();
+  _displaySnapshotTests();
+  _batchSnapshotTests();
+  test(
+    'detached reading proof is denied during and after a source restriction',
+    _detachedSpeechSourceProof,
+  );
+  test(
+    'chapter branches share a base and retain prior adopted revisions',
+    _chapterVariants,
+  );
+  test(
+    'story facts and outlines stay in the active chapter branch',
+    _branchStory,
+  );
   _revisionAndConcurrencyTests();
   _audioEvidenceTests();
   _validationNotificationTests();
+}
+
+Future<void> _detachedSpeechSourceProof() async {
+  const body = '护林员从林中走来。';
+  final f = await _Fixture.create(fetch: (_, _, _, _) async => body);
+  addTearDown(f.close);
+  final token = CancellationToken();
+  await f.books.download(f.target, f.targetChapter, token);
+  final proof = await prepareBookSpeechBackground(
+    f.books,
+    f.target,
+    f.targetChapter,
+    token,
+    matchesSource: (value) => value == body,
+  );
+  expect(proof.allowed(), isTrue);
+  await proof.verify(token);
+  final entered = Completer<void>();
+  final release = Completer<void>();
+  f.books.beforeEvidenceMutationForTesting = () {
+    entered.complete();
+    return release.future;
+  };
+  final blocked = f.books.blockSource(f.targetSource);
+  try {
+    await entered.future;
+    expect(proof.allowed(), isFalse);
+    await expectLater(proof.verify(token), throwsA(isA<ContentBlocked>()));
+  } finally {
+    release.complete();
+    await blocked;
+  }
+  expect(proof.allowed(), isFalse);
+  await expectLater(proof.verify(token), throwsA(isA<ContentBlocked>()));
+}
+
+Future<void> _branchStory() async {
+  const text = '护林员走进树林。';
+  final f = await _Fixture.create(fetch: (_, _, _, _) async => text);
+  addTearDown(f.close);
+  final token = CancellationToken();
+  await f.books.download(f.target, f.targetChapter, token);
+  final snapshot = await BookReadingSnapshotReader(
+    f.books,
+  ).read(f.target, f.targetChapter, token);
+  final variants = BookChapterVariants(f.books, f.target, f.targetChapter);
+  Future<BookChapterBranch> adopt(String name, [BookChapterBranch? current]) =>
+      variants.adopt(
+        anchor: snapshot.anchor(0, 3),
+        start: 0,
+        end: 3,
+        name: name,
+        text: '林中访客',
+        token: token,
+        branchId: current?.id,
+        expectedHead: current?.revisions.lastOrNull,
+      );
+  final branch = await adopt('生还试写');
+  final revision = branch.revisions.single;
+  Future<void> save(BookStoryEntry entry, {String? expected}) =>
+      variants.saveStoryEntry(
+        branchId: branch.id,
+        revision: revision,
+        token: token,
+        entry: entry,
+        expected: expected,
+      );
+  Future<List<BookStoryEntry>> entries([BookChapterBranch? current]) =>
+      variants.storyEntries(
+        branchId: (current ?? branch).id,
+        revision: (current ?? branch).revisions.last,
+        token: token,
+      );
+  const known = BookStoryEntry(
+    kind: BookStoryEntryKind.fact,
+    subject: '阿林',
+    aliases: ['护林员'],
+    property: '状态',
+    content: '存活',
+    checked: true,
+  );
+  await save(known);
+  final entry = (await entries()).single;
+  await variants.lockStoryEntry(
+    branchId: branch.id,
+    revision: revision,
+    token: token,
+    id: entry.id,
+    locked: true,
+    expected: entry.digest,
+  );
+  final locked = (await entries()).single;
+  expect(locked.locked, isTrue);
+  await expectLater(
+    save(known.identify(entry.id, entry.revision), expected: locked.digest),
+    throwsFormatException,
+  );
+  await save(
+    const BookStoryEntry(
+      kind: BookStoryEntryKind.fact,
+      subject: '护林员',
+      property: '状态',
+      content: '死亡',
+    ),
+  );
+  await save(
+    const BookStoryEntry(
+      kind: BookStoryEntryKind.fact,
+      subject: '护林员',
+      property: '状态',
+      perspective: '路人相信',
+      content: '死亡',
+    ),
+  );
+  await save(
+    const BookStoryEntry(
+      kind: BookStoryEntryKind.outline,
+      subject: '场景收束',
+      content: '回到山屋',
+    ),
+  );
+  final notes = await entries();
+  _expectLockedStoryConflict(notes, locked, revision);
+  expect(notes.where((note) => note.checked), hasLength(1));
+  expect(await entries(await adopt('另一分支')), isEmpty);
+  final next = await adopt(branch.name, branch);
+  expect(
+    (await entries(next)).every((entry) => entry.revision == revision),
+    isTrue,
+  );
+  await expectLater(entries(), throwsFormatException);
+  await f.books.blockSource(f.targetSource);
+  await expectLater(entries(next), throwsA(isA<ContentBlocked>()));
+}
+
+void _expectLockedStoryConflict(
+  List<BookStoryEntry> notes,
+  BookStoryEntry locked,
+  String revision,
+) {
+  final review = reviewBookStory(
+    notes.map((entry) => (entry: entry, revision: revision)),
+  );
+  expect(review[locked.id]!.conflicting, isTrue);
+  expect(
+    notes
+        .where(
+          (entry) => entry.id != locked.id && review[entry.id]!.conflicting,
+        )
+        .map((entry) => entry.content),
+    ['死亡'],
+  );
+}
+
+Future<void> _chapterVariants() async {
+  const original = '甲😊。\n\n乙。';
+  final f = await _Fixture.create(fetch: (_, _, _, _) async => original);
+  addTearDown(f.close);
+  await f.books.download(f.target, f.targetChapter, CancellationToken());
+  final token = CancellationToken();
+  final reader = BookReadingSnapshotReader(f.books);
+  final snapshot = await reader.read(f.target, f.targetChapter, token);
+  final variants = BookChapterVariants(f.books, f.target, f.targetChapter);
+  Future<BookChapterBranch> adopt(
+    String name,
+    String text, [
+    BookChapterBranch? branch,
+  ]) => variants.adopt(
+    anchor: snapshot.anchor(1, 3),
+    start: 1,
+    end: 3,
+    name: name,
+    text: text,
+    token: token,
+    branchId: branch?.id,
+    expectedHead: branch?.revisions.last,
+  );
+  final neutral = await adopt('原样', '😊');
+  final prefix = 'books_variants:${f.target.id}';
+  final db = f.books.store.db;
+  expect(
+    await db.rows('SELECT key FROM app_meta WHERE key GLOB ?', [
+      '$prefix:text:*',
+    ]),
+    isEmpty,
+  );
+  final first = await adopt('试写', '风');
+  final revised = await adopt('试写', '雨', first);
+  final sameBlock = await adopt('对照分支', '雨');
+  expect(
+    (await variants.branches(token)).map((b) => b.id),
+    unorderedEquals([neutral.id, first.id, sameBlock.id]),
+  );
+  expect(
+    await db.rows('SELECT key FROM app_meta WHERE key GLOB ?', [
+      '$prefix:*:base:*',
+    ]),
+    hasLength(1),
+  );
+  expect(
+    await db.rows('SELECT key FROM app_meta WHERE key GLOB ?', [
+      '$prefix:text:*',
+    ]),
+    hasLength(2),
+  );
+  final before = await variants.read(
+    branchId: first.id,
+    revision: first.revisions.single,
+    token: token,
+  );
+  final after = await variants.read(
+    branchId: first.id,
+    revision: revised.revisions.last,
+    token: token,
+  );
+  expect(before.original, original);
+  expect(before.modified, '甲风。\n\n乙。');
+  expect(after.original, original);
+  expect(after.modified, '甲雨。\n\n乙。');
+  expect(after.sourceDigest, versionTextDigest(original));
+  await expectLater(adopt('试写', '雾', first), throwsFormatException);
+  expect(
+    (await f.books.store.provenText(f.target, f.targetChapter))!.body,
+    original,
+  );
+  await f.books.blockSource(f.originSource);
+  await f.books.blockSource(f.targetSource);
+  await expectLater(variants.branches(token), throwsA(isA<ContentBlocked>()));
+}
+
+void _displaySnapshotTests() {
+  test(
+    'verified display snapshot binds UTF-16 selection to source and policy',
+    () async {
+      const original = '甲😊。\r\n\r\n广告乙。';
+      const visible = '甲😊。\r\n\r\n乙。';
+      final f = await _Fixture.create(fetch: (_, _, _, _) async => original);
+      addTearDown(f.close);
+      final reader = BookReadingSnapshotReader(f.books);
+      await f.books.store.saveText(f.target, f.targetChapter, original);
+      await expectLater(
+        reader.read(f.target, f.targetChapter, CancellationToken()),
+        throwsFormatException,
+      );
+      await f.books.download(f.target, f.targetChapter, CancellationToken());
+      await f.books.readingCleanup.save([const ReadingCleanupRule(text: '广告')]);
+      final snapshot = await reader.read(
+        f.target,
+        f.targetChapter,
+        CancellationToken(),
+        expectedDisplayDigest: versionTextDigest(visible),
+      );
+      expect(snapshot.body, visible);
+      expect(snapshot.chapter.paragraphs.map((paragraph) => paragraph.text), [
+        '甲😊。',
+        '乙。',
+      ]);
+      final emoji = await reader.select(
+        f.target,
+        f.targetChapter,
+        CancellationToken(),
+        displayVersion: snapshot.chapter.displayVersion,
+        start: 1,
+        end: 3,
+      );
+      expect(emoji.quote, '😊');
+      expect(snapshot.chapter.resolves(emoji), isTrue);
+      expect(() => snapshot.anchor(1, 2), throwsFormatException);
+      expect(() => snapshot.anchor(1, visible.length), throwsFormatException);
+      expect(snapshot.anchor(8, 9).quote, '乙');
+
+      await f.books.readingCleanup.save([
+        const ReadingCleanupRule(text: '广告'),
+        const ReadingCleanupRule(text: '未出现的字串'),
+      ]);
+      await expectLater(
+        reader.select(
+          f.target,
+          f.targetChapter,
+          CancellationToken(),
+          displayVersion: snapshot.chapter.displayVersion,
+          start: 1,
+          end: 3,
+        ),
+        throwsFormatException,
+      );
+      expect(
+        (await f.books.store.provenText(f.target, f.targetChapter))!.body,
+        original,
+      );
+      await f.books.blockSource(f.targetSource);
+      await expectLater(
+        reader.read(f.target, f.targetChapter, CancellationToken()),
+        throwsA(isA<ContentBlocked>()),
+      );
+      await _expectPublicBatchBlocked(f, reader);
+    },
+  );
+
+  test('snapshot refuses private text with the vault open or locked', () async {
+    final f = await _Fixture.create();
+    addTearDown(f.close);
+    await f.books.store.saveBook(f.target, chapters: [f.targetChapter]);
+    await f.books.download(f.target, f.targetChapter, CancellationToken());
+    await f.books.store.vault.create('secret-123');
+    await f.books.store.moveToVault(f.target);
+    final reader = BookReadingSnapshotReader(f.books);
+    final local = await reader.readLocal(
+      f.target,
+      f.targetChapter,
+      CancellationToken(),
+    );
+    expect(local.body, '新正文');
+    for (final unlocked in [true, false]) {
+      if (!unlocked) f.books.store.vault.lock();
+      await expectLater(
+        reader.read(f.target, f.targetChapter, CancellationToken()),
+        throwsA(isA<ContentBlocked>()),
+      );
+      await _expectPublicBatchBlocked(f, reader);
+    }
+    await expectLater(
+      reader.readLocal(f.target, f.targetChapter, CancellationToken()),
+      throwsA(isA<VaultLockedException>()),
+    );
+  });
+}
+
+Future<void> _expectPublicBatchBlocked(
+  _Fixture f,
+  BookReadingSnapshotReader reader,
+) => expectLater(
+  reader.visitPublicBatch(
+    f.target,
+    [f.targetChapter],
+    CancellationToken(),
+    () {},
+    (_, _) => fail('a blocked snapshot reached the search visitor'),
+  ),
+  throwsA(isA<ContentBlocked>()),
+);
+
+void _batchSnapshotTests() {
+  test(
+    'public batch verifies each current proof and handles a large record',
+    _batchSnapshotProofs,
+  );
+  test(
+    'cancelling a public batch stops before the next result',
+    () => _interruptPublicBatch(disable: false),
+  );
+  test(
+    'disabling and restoring the module does not resume an old batch',
+    () => _interruptPublicBatch(disable: true),
+  );
+}
+
+Future<void> _interruptPublicBatch({required bool disable}) async {
+  final f = await _Fixture.create();
+  addTearDown(f.close);
+  await f.books.download(f.target, f.targetChapter, CancellationToken());
+  final token = CancellationToken();
+  final visits = <int>[];
+  await expectLater(
+    BookReadingSnapshotReader(f.books).visitPublicBatch(
+      f.target,
+      [f.targetChapter, f.targetChapter],
+      token,
+      () {},
+      (index, snapshot) {
+        expect(snapshot?.body, '新正文');
+        visits.add(index);
+        if (disable) {
+          f.books.setActiveKinds({});
+          f.books.setActiveKinds({BookKind.text});
+        } else {
+          token.cancel();
+        }
+      },
+    ),
+    throwsA(disable ? isA<ContentBlocked>() : isA<RequestCancelled>()),
+  );
+  expect(visits, [0]);
+}
+
+Future<void> _batchSnapshotProofs() async {
+  final f = await _Fixture.create();
+  addTearDown(f.close);
+  final store = f.books.store;
+  BookChapter chapter(String name) =>
+      BookChapter(name, f.target.uri.resolve('/chapter/$name'));
+  final direct = f.targetChapter;
+  final large = chapter('大章');
+  final corrupt = chapter('损坏');
+  final cached = chapter('旧缓存');
+  final alternate = chapter('换源');
+  final largeText = '末尾甲😊。${'填' * 23000}';
+  await _saveVerifiedFixtureChapter(f, direct, '甲😊。\n\n广告乙。');
+  await _saveVerifiedFixtureChapter(f, large, largeText);
+  await _saveVerifiedFixtureChapter(f, corrupt, '修改后摘要不符。');
+  await _saveVerifiedFixtureChapter(f, alternate, '来自候补书源。', alternate: true);
+  await store.saveText(f.target, cached, '只有旧缓存。');
+  final proof = await store.provenTextFingerprint(f.target, corrupt);
+  await store.db.write('UPDATE app_meta SET value=? WHERE key=?', [
+    '{}',
+    'books_proven_text_record:${f.target.id}:${corrupt.id}:$proof',
+  ]);
+  await f.books.readingCleanup.save([const ReadingCleanupRule(text: '广告')]);
+  final token = CancellationToken();
+  final reader = BookReadingSnapshotReader(f.books);
+  final results = <BookReadingSnapshot?>[];
+  await reader.visitPublicBatch(
+    f.target,
+    [direct, large, corrupt, cached, alternate],
+    token,
+    () {},
+    (index, snapshot) {
+      expect(index, results.length);
+      results.add(snapshot);
+    },
+  );
+  expect(results.map((snapshot) => snapshot?.body), [
+    '甲😊。\n\n乙。',
+    largeText,
+    null,
+    null,
+    null,
+  ]);
+  final expected = await reader.read(f.target, direct, token);
+  final anchor = results.first!.chapterAnchor(1, 3);
+  expect(expected.chapterAnchor(1, 3).rangeOf(anchor), (start: 0, end: 2));
+  await _saveVerifiedFixtureChapter(f, direct, '新记录替换旧指针。');
+  await reader.visitPublicBatch(f.target, [direct], token, () {}, (
+    _,
+    snapshot,
+  ) {
+    expect(snapshot?.body, '新记录替换旧指针。');
+  });
+  await store.write('books_source_blacklist', {f.target.sourceId: '夹具来源封禁'});
+  expect(f.books.bookAllowed(f.target), isTrue);
+  await reader.visitPublicBatch(f.target, [direct], token, () {}, (
+    _,
+    snapshot,
+  ) {
+    expect(snapshot, isNull);
+  });
+}
+
+Future<void> _saveVerifiedFixtureChapter(
+  _Fixture f,
+  BookChapter chapter,
+  String text, {
+  bool alternate = false,
+}) async {
+  final guard = f.books.downloadGuard;
+  final proof = await guard.capture(
+    f.target,
+    chapter,
+    alternate ? f.origin : f.target,
+    alternate ? f.originChapter : chapter,
+  );
+  await f.books.store.saveProvenText(
+    f.target,
+    chapter,
+    text,
+    proof,
+    () => guard.validate(proof),
+  );
 }
 
 void _validationNotificationTests() {
@@ -129,6 +618,10 @@ void _textEvidenceTests() {
     );
   });
 
+  _textRevocationTests();
+}
+
+void _textRevocationTests() {
   for (final remove in [false, true]) {
     test(
       'origin ${remove ? 'removal' : 'blacklist'} blocks proven target text',
@@ -286,6 +779,12 @@ void _revisionAndConcurrencyTests() {
     },
   );
 
+  _concurrentPolicyChangeTests();
+  _downloadCancellationTests();
+  _revocationAndLifecycleTests();
+}
+
+void _concurrentPolicyChangeTests() {
   test(
     'policy change during commit rolls back proof and preserves legacy data',
     () async {
@@ -363,7 +862,9 @@ void _revisionAndConcurrencyTests() {
       }
     },
   );
+}
 
+void _downloadCancellationTests() {
   test(
     'policy changes while a source is being fetched prevent publication',
     () async {
@@ -419,7 +920,9 @@ void _revisionAndConcurrencyTests() {
     await pending.timeout(const Duration(seconds: 5));
     expect(await f.books.store.provenText(f.target, f.targetChapter), isNull);
   });
+}
 
+void _revocationAndLifecycleTests() {
   for (final change in ['filter', 'source']) {
     test('$change ABA invalidates download even after restoration', () async {
       final started = Completer<void>();
@@ -491,6 +994,10 @@ void _revisionAndConcurrencyTests() {
     expect(await f.books.store.provenText(f.target, f.targetChapter), isNull);
   });
 
+  _shutdownAndLayoutTests();
+}
+
+void _shutdownAndLayoutTests() {
   test('repository shutdown remains cancellation', () async {
     final started = Completer<void>();
     final release = Completer<void>();
@@ -635,6 +1142,11 @@ void _audioEvidenceTests() {
     },
   );
 
+  _audioOriginChangeTests();
+  _audioOriginRevocationTests();
+}
+
+void _audioOriginChangeTests() {
   test(
     'a changed origin invalidates audio without deleting its old file',
     () async {
@@ -680,7 +1192,9 @@ void _audioEvidenceTests() {
       expect(await replacement.exists(), isTrue);
     },
   );
+}
 
+void _audioOriginRevocationTests() {
   for (final remove in [false, true]) {
     test(
       'audio rejects origin ${remove ? 'removal' : 'blacklisting'}',

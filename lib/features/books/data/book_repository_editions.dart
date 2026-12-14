@@ -3,11 +3,45 @@ part of 'books_repository.dart';
 /// Each worker searches and checks a channel independently so a slow search
 /// cannot hold back already verified catalogues from other channels.
 extension _BookRepositoryEditions on BooksRepository {
+  // Reading needs one good match, not the final sorted list. Buffer results
+  // while a candidate body is being checked and stop the search on success.
+  Stream<VerifiedBookEdition> _readingEditions(
+    Book book,
+    CancellationToken parent,
+  ) {
+    final token = CancellationToken();
+    final unlink = parent.listen(token.cancel);
+    final results = StreamController<VerifiedBookEdition>();
+    results.onCancel = () {
+      unlink();
+      token.cancel();
+    };
+    results.onListen = () async {
+      try {
+        await alternatives(
+          book,
+          token,
+          timeLimit: const Duration(seconds: 30),
+          onVerified: (candidate) {
+            if (!token.isCancelled) results.add(candidate);
+          },
+        );
+      } catch (error, stack) {
+        if (results.hasListener) results.addError(error, stack);
+      } finally {
+        unlink();
+        await results.close();
+      }
+    };
+    return results.stream;
+  }
+
   Future<List<BookEdition>> _inspectEditions(
     Book book,
     CancellationToken token, {
     required bool refresh,
     required bool includeCurrent,
+    required int workers,
     void Function(BookEditionUpdate)? onProgress,
     Duration? timeLimit,
     void Function()? onTimeLimit,
@@ -53,6 +87,7 @@ extension _BookRepositoryEditions on BooksRepository {
         editions,
         active,
         refresh,
+        workers: workers,
         eligible: candidates.length,
         onProgress: onProgress,
         onVerified: onVerified,
@@ -104,6 +139,7 @@ extension _BookRepositoryEditions on BooksRepository {
     CancellationToken token,
     bool refresh, {
     required int eligible,
+    required int workers,
     void Function(BookEditionUpdate)? onProgress,
     void Function(VerifiedBookEdition)? onVerified,
     void Function()? onSourceTimeLimit,
@@ -169,10 +205,7 @@ extension _BookRepositoryEditions on BooksRepository {
     }
 
     await Future.wait(
-      List.generate(
-        math.min(onSourceTimeLimit == null ? 4 : 8, entries.length),
-        (_) => worker(),
-      ),
+      List.generate(math.min(workers, entries.length), (_) => worker()),
     );
   }
 

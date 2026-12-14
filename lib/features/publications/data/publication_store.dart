@@ -4,6 +4,7 @@ import 'dart:math';
 import '../../../core/persistence/app_database.dart';
 import '../domain/acquisition_task.dart';
 import '../domain/publication.dart';
+import '../domain/publication_original_file.dart';
 import 'publication_schema.dart';
 
 String newPublicationId() {
@@ -33,7 +34,11 @@ final class PublicationStore {
             'INTEGER NOT NULL DEFAULT 0',
           ),
           ('publication_tasks', 'archive_kept', 'INTEGER NOT NULL DEFAULT 0'),
+          ('publication_tasks', 'archive_evidence', 'TEXT'),
+          ('publication_tasks', 'queued_by', 'TEXT'),
           ('publication_tasks', 'space_shortfall', 'TEXT'),
+          ('publication_notes', 'source_offset', 'INTEGER'),
+          ('publication_notes', 'pdf_anchor', 'TEXT'),
         ]) {
           final columns = await db.rows('PRAGMA table_info($table)');
           if (!columns.any((row) => row['name'] == column)) {
@@ -118,12 +123,15 @@ final class PublicationStore {
     PublicationEdition edition,
     List<AcquisitionCandidate> candidates, {
     PublicationFailure? preflightFailure,
+    void Function()? validate,
   }) async {
     await initialize();
     if (candidates.isEmpty || candidates.length > 32) {
       throw const PublicationFailure(PublicationProblem.unsupported);
     }
     return db.atomic(() async {
+      validate?.call();
+      if (validate != null) db.beforeCommit(validate);
       final stable = jsonEncode(
         candidates.map((item) => item.toJson()).toList(),
       );
@@ -143,7 +151,10 @@ final class PublicationStore {
           for (final item in saved)
             AcquisitionCandidate.fromJson(item as Map).toJson(),
         ];
-        if (jsonEncode(references) == stable) return task['id'] as String;
+        if (jsonEncode(references) == stable) {
+          validate?.call();
+          return task['id'] as String;
+        }
       }
       final count =
           (await db.rows(
@@ -151,6 +162,7 @@ final class PublicationStore {
               )).single['n']
               as int;
       if (count >= 100) throw const FormatException('请先整理已结束的图书任务');
+      validate?.call();
       final id = newPublicationId();
       final now = publicationNow();
       final stopped = preflightFailure != null && candidates.length == 1;
@@ -177,34 +189,80 @@ final class PublicationStore {
           stopped ? preflightFailure.retryAt?.millisecondsSinceEpoch : null,
         ],
       );
+      validate?.call();
       return id;
     }, tables: {'publication_tasks'});
+  }
+
+  Future<void> recoverTasks(int pid, {required bool workerRestart}) async {
+    await initialize();
+    // Android hosts one download engine per service. Its predecessor is
+    // stopped before replacement. Foreground account jobs share the PID.
+    final stale = workerRestart
+        ? "(owner LIKE ? OR owner NOT LIKE ?)"
+        : "owner NOT LIKE ?";
+    final staleQueue = workerRestart
+        ? "(queued_by LIKE ? OR queued_by NOT LIKE ?)"
+        : "(queued_by IS NULL OR queued_by NOT LIKE ?)";
+    final host = [if (workerRestart) '$pid:worker:%', '$pid:%'];
+    await db.write(
+      "UPDATE publication_tasks SET owner=NULL,queued_by=NULL,state='paused' "
+      "WHERE (owner IS NOT NULL AND $stale) OR "
+      "(owner IS NULL AND state='waiting' AND problem IS NULL AND $staleQueue)",
+      [...host, ...host],
+    );
+  }
+
+  Future<void> markQueued(String id, String owner, int? generation) => db.write(
+    "UPDATE publication_tasks SET queued_by=?,state='waiting',problem=NULL,"
+    "space_shortfall=NULL,retry_at=NULL WHERE id=? "
+    "AND state IN ('waiting','failed','paused') AND COALESCE(retry_at,0)<=? "
+    "AND owner IS NULL AND queued_by IS NULL AND (? IS NULL OR generation=?)",
+    [owner, id, publicationNow(), generation, generation],
+  );
+
+  Future<void> pauseUnavailableWorker(AcquisitionTask task) => db.write(
+    "UPDATE publication_tasks SET owner=NULL,queued_by=NULL,state='paused',problem=? "
+    "WHERE id=? AND generation=? AND state IN ('waiting','resolving','downloading') "
+    "AND (owner IS NULL OR owner LIKE '%:worker:%') "
+    "AND (queued_by IS NULL OR queued_by LIKE '%:worker:%')",
+    [PublicationProblem.systemWait.name, task.id, task.generation],
+  );
+
+  Future<void> requireClaim(AcquisitionTask task) async {
+    final rows = await db.rows(
+      'SELECT 1 FROM publication_tasks WHERE id=? AND generation=? AND owner=?',
+      [task.id, task.generation, task.owner],
+    );
+    if (rows.isEmpty) throw const PublicationFailure(PublicationProblem.inUse);
   }
 
   Future<AcquisitionTask?> claim(
     String id,
     String owner, {
     (int, int)? websiteSelection,
+    int limit = 2,
+    int? generation,
   }) async {
     await initialize();
     return db.atomic(() async {
-      final count =
-          (await db.rows(
-                'SELECT count(*) AS n FROM publication_tasks WHERE owner IS NOT NULL',
-              )).single['n']
-              as int;
-      if (count >= 2) return null;
       final requiredSelection = websiteSelection == null
           ? ''
           : " AND state IN ('failed','paused') AND generation=? AND selected=?";
       await db.write(
-        'UPDATE publication_tasks SET owner=?,generation=generation+1,state=?,problem=NULL,space_shortfall=NULL '
+        'UPDATE publication_tasks SET owner=?,queued_by=NULL,generation=generation+1,state=?,problem=NULL,space_shortfall=NULL '
         "WHERE id=? AND owner IS NULL AND state IN ('waiting','failed','paused') "
+        'AND (queued_by IS NULL OR queued_by=?) AND (? IS NULL OR generation=?) '
+        'AND (SELECT count(*) FROM publication_tasks WHERE owner IS NOT NULL) < ? '
         'AND COALESCE(retry_at,0)<=?$requiredSelection',
         [
           owner,
           'resolving',
           id,
+          owner,
+          generation,
+          generation,
+          limit,
           publicationNow(),
           if (websiteSelection case (final generation, final selected)) ...[
             generation,
@@ -212,11 +270,23 @@ final class PublicationStore {
           ],
         ],
       );
-      final row = (await db.rows(
-        'SELECT * FROM publication_tasks WHERE id=? AND owner=?',
-        [id, owner],
-      )).firstOrNull;
-      return row == null ? null : _task(row);
+      final changed = (await db.rows('SELECT changes() AS n')).single['n'];
+      final row = (await db.rows('SELECT * FROM publication_tasks WHERE id=?', [
+        id,
+      ])).firstOrNull;
+      if (row == null) return null;
+      if (changed == 1) return _task(row);
+      if (row['owner'] == null &&
+          (row['queued_by'] == null || row['queued_by'] == owner) &&
+          (generation == null || row['generation'] == generation) &&
+          const {'waiting', 'failed', 'paused'}.contains(row['state']) &&
+          (row['retry_at'] as int? ?? 0) <= publicationNow() &&
+          (websiteSelection == null ||
+              (row['generation'], row['selected']) == websiteSelection &&
+                  row['state'] != 'waiting')) {
+        throw const PublicationFailure(PublicationProblem.downloadSlotsBusy);
+      }
+      return null;
     }, tables: {'publication_tasks'});
   }
 
@@ -225,8 +295,8 @@ final class PublicationStore {
     List<CandidateFailure> failures,
   ) => db.write(
     'UPDATE publication_tasks SET failures=? '
-    'WHERE id=? AND generation=? AND owner IS NOT NULL',
-    [_encodeFailures(failures), task.id, task.generation],
+    'WHERE id=? AND generation=? AND owner=?',
+    [_encodeFailures(failures), task.id, task.generation, task.owner],
   );
 
   Future<void> failUnsettledClaim(AcquisitionTask task, String owner) =>
@@ -241,10 +311,21 @@ final class PublicationStore {
         ],
       );
 
-  Future<void> failUnclaimedTask(String id) => db.write(
-    "UPDATE publication_tasks SET state='failed',problem=? "
-    "WHERE id=? AND state='waiting' AND problem IS NULL AND owner IS NULL",
-    [PublicationProblem.taskUpdateFailed.name, id],
+  Future<void> failUnclaimedTask(
+    String id,
+    String owner,
+    int? generation,
+  ) => db.write(
+    "UPDATE publication_tasks SET state='failed',problem=?,queued_by=NULL "
+    "WHERE id=? AND state='waiting' AND problem IS NULL AND owner IS NULL "
+    "AND (queued_by IS NULL OR queued_by=?) AND (? IS NULL OR generation=?)",
+    [
+      PublicationProblem.taskUpdateFailed.name,
+      id,
+      owner,
+      generation,
+      generation,
+    ],
   );
 
   Future<void> replaceCandidate(
@@ -277,7 +358,7 @@ final class PublicationStore {
     final sameFile = index == task.selected;
     if (!sameFile) await discardTransfer();
     await db.write(
-      "UPDATE publication_tasks SET candidates=?,selected=?,generation=generation+1,state='waiting', "
+      "UPDATE publication_tasks SET candidates=?,selected=?,generation=generation+1,state='waiting',queued_by=NULL, "
       'received=?,total=?,problem=NULL,retry_at=NULL,space_shortfall=NULL WHERE id=?',
       [
         jsonEncode([
@@ -302,11 +383,13 @@ final class PublicationStore {
     PublicationFailure? failure,
     String? result,
     bool? retainedArchive,
+    PublicationArchiveEvidence? archiveEvidence,
   }) => db.write(
     'UPDATE publication_tasks SET state=?,received=?,total=?,selected=?,failures=?,problem=?,retry_at=?,result=?, '
     'space_shortfall=?,archive_kept=COALESCE(?,archive_kept), '
+    'archive_evidence=CASE WHEN ?=1 THEN ? ELSE archive_evidence END, '
     "owner=CASE WHEN ? IN ('resolving','downloading') THEN owner ELSE NULL END "
-    'WHERE id=? AND generation=?',
+    'WHERE id=? AND generation=? AND owner IS ?',
     [
       state.name,
       received ?? task.received,
@@ -325,9 +408,15 @@ final class PublicationStore {
       else
         null,
       retainedArchive == null ? null : (retainedArchive ? 1 : 0),
+      archiveEvidence != null || retainedArchive == false ? 1 : 0,
+      if (archiveEvidence case final archive?)
+        jsonEncode([archive.digest, archive.bytes, archive.name])
+      else
+        null,
       state.name,
       task.id,
       task.generation,
+      task.owner,
     ],
   );
 
@@ -358,6 +447,7 @@ final class PublicationStore {
     total: row['total'] as int?,
     received: row['received'] as int,
     generation: row['generation'] as int,
+    owner: row['owner'] as String?,
     failures: [
       for (final entry in jsonDecode(row['failures'] as String) as List)
         (
@@ -378,7 +468,28 @@ final class PublicationStore {
         : DateTime.fromMillisecondsSinceEpoch(row['retry_at'] as int),
     result: row['result'] as String?,
     retainedArchive: row['archive_kept'] == 1,
+    archiveEvidence: _readArchiveEvidence(row['archive_evidence']),
   );
+
+  PublicationArchiveEvidence? _readArchiveEvidence(Object? raw) {
+    if (raw is! String) return null;
+    try {
+      if (jsonDecode(raw)
+          case [final String digest, final int bytes, final String? name]
+          when isPublicationDigest(digest) &&
+              bytes > 0 &&
+              bytes <= PublicationFormat.zip.maxBytes) {
+        return (
+          digest: digest,
+          bytes: bytes,
+          name: publicationOriginalFilename(name, PublicationFormat.zip),
+        );
+      }
+    } on FormatException {
+      return null;
+    }
+    return null;
+  }
 
   PublicationSpaceShortfall? _readSpaceShortfall(Object? raw) {
     if (raw == null) return null;

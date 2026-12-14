@@ -1,3 +1,4 @@
+import '../../settings/domain/task_pool.dart';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
@@ -80,12 +81,14 @@ final class AwesomeZhuijuDiscovery {
     AwesomeZhuijuCandidates result,
     CancellationToken token,
   ) async {
+    final workers =
+        sources.policy?.settings.value.limit(TaskPool.subscriptionPreview) ?? 5;
     // Breadth first gives every listed catalog a chance before expanding children.
     for (var cursor = 0; cursor < pending.length && cursor < 50;) {
       token.check();
       final batch = pending
           .skip(cursor)
-          .take((50 - cursor).clamp(0, 5))
+          .take((50 - cursor).clamp(0, workers))
           .toList();
       cursor += batch.length;
       final previews = await Future.wait([

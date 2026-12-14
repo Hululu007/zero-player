@@ -78,6 +78,7 @@ final class MusicController extends ChangeNotifier
       settings?.value.musicAutoFallback ?? _autoSwitchSource;
   String get _strategy => settings?.value.musicSourceStrategy ?? 'balanced';
   bool get _aggregationEnabled => settings?.value.musicAggregate ?? true;
+  bool get _moduleEnabled => settings?.value.musicEnabled ?? true;
   bool switchingSource = false;
   final _attemptedSources = <String>{};
   Future<void> setAutoSwitchSource(bool value) async {
@@ -90,6 +91,7 @@ final class MusicController extends ChangeNotifier
   }
 
   void _settingsChanged() {
+    if (!_moduleEnabled) return;
     if (!autoSwitchSource) {
       _stall?.cancel();
       if (switchingSource && _automaticSwitch) _request?.cancel();
@@ -103,14 +105,16 @@ final class MusicController extends ChangeNotifier
   }
 
   void prepareResults(Iterable<List<MusicTrack>> groups) {
-    if (_closed || !_aggregationEnabled) return;
+    if (_closed || !_moduleEnabled || !_aggregationEnabled) return;
     for (final group in groups.where((group) => group.length > 1).take(8)) {
       unawaited(_preflight.prepare(group.first, alternatives: group.skip(1)));
     }
   }
 
   void prepareAddedTrack(MusicTrack track) {
-    if (_closed || (!track.searchOnly && downloads?.localFor(track) != null)) {
+    if (_closed ||
+        !_moduleEnabled ||
+        (!track.searchOnly && downloads?.localFor(track) != null)) {
       return;
     }
     if (!autoSwitchSource && !_ranked(track)) return;
@@ -121,12 +125,17 @@ final class MusicController extends ChangeNotifier
       _aggregationEnabled && _queueVariants.containsKey(track.key);
 
   Future<void> _prepareTrack(MusicTrack track) async {
+    final generation = _generation;
     await _preflight.prepare(
       track,
       alternatives: _ranked(track) ? _queueVariants[track.key]! : const [],
       findMatches: track.searchOnly,
     );
-    if (!_closed && autoSwitchSource && _preflight.unavailable(track)) {
+    if (!_closed &&
+        _moduleEnabled &&
+        generation == _generation &&
+        autoSwitchSource &&
+        _preflight.unavailable(track)) {
       await _preflight.prepare(track, findMatches: true);
     }
   }
@@ -144,6 +153,7 @@ final class MusicController extends ChangeNotifier
   Future<void> switchSource({String? provider, bool automatic = false}) async {
     final original = selected;
     if (_closed ||
+        !_moduleEnabled ||
         original == null ||
         switchingSource ||
         (automatic && (!_wantsPlayback || !autoSwitchSource))) {
@@ -306,7 +316,7 @@ final class MusicController extends ChangeNotifier
     bool playNext = false,
     List<MusicTrack> alternatives = const [],
   }) async {
-    if (_closed) return;
+    if (_closed || !_moduleEnabled) return;
     if (!repository.allowed(track)) throw const FormatException('歌曲已被过滤');
     final existing = queue.indexWhere((item) => item.key == track.key);
     if (existing >= 0 && (existing == index || !playNext)) return;
@@ -376,21 +386,26 @@ final class MusicController extends ChangeNotifier
     return next;
   }
 
-  Future<void> _handoff(int generation, Future<void> Function() action) =>
-      _playbackCoordinator.run(() async {
-        if (_closed || generation != _generation) return;
-        try {
-          await _bounded(beforePlay?.call() ?? Future.value());
-          if (_closed || generation != _generation) return;
-          await action();
-        } catch (_) {
-          if (!_closed && generation == _generation) {
-            loading = false;
-            _playbackFailed('播放操作失败，请重试。');
-            notifyListeners();
-          }
-        }
-      });
+  Future<void> _handoff(
+    int generation,
+    Future<void> Function() action, {
+    bool Function()? current,
+  }) => _playbackCoordinator.run(() async {
+    if (_closed || generation != _generation || current?.call() == false) {
+      return;
+    }
+    try {
+      await _bounded(beforePlay?.call() ?? Future.value());
+      if (_closed || generation != _generation) return;
+      await action();
+    } catch (_) {
+      if (!_closed && generation == _generation) {
+        loading = false;
+        _playbackFailed('播放操作失败，请重试。');
+        notifyListeners();
+      }
+    }
+  });
 
   void _cancelSelection() {
     _stall?.cancel();
@@ -429,7 +444,10 @@ final class MusicController extends ChangeNotifier
     Map<String, List<MusicTrack>>? variants,
     MusicTrack? replacement,
   }) {
-    if (_closed || selectedIndex < 0 || selectedIndex >= tracks.length) {
+    if (_closed ||
+        !_moduleEnabled ||
+        selectedIndex < 0 ||
+        selectedIndex >= tracks.length) {
       return Future.value();
     }
     final chosen = tracks[selectedIndex];
@@ -771,7 +789,7 @@ final class MusicController extends ChangeNotifier
 
   @override
   Future<void> toggle() {
-    if (!active || loading) return Future.value();
+    if (!_moduleEnabled || !active || loading) return Future.value();
     if (!repository.allowed(selected!)) return stop();
     if (_needsOpen) {
       return error == null
@@ -795,7 +813,13 @@ final class MusicController extends ChangeNotifier
         await engine.pause();
       }
     });
-    return resume ? _handoff(generation, command) : command();
+    return resume
+        ? _handoff(
+            generation,
+            command,
+            current: () => revision == _advanceRevision,
+          )
+        : command();
   }
 
   Future<void> pause() => _suspend(clear: false);

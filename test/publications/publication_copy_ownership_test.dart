@@ -7,7 +7,7 @@ import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
 import 'package:zero_player/features/books/data/reading_marks_store.dart';
 import 'package:zero_player/features/books/domain/reading_mark.dart';
-import 'package:zero_player/features/books/presentation/epub_source.dart';
+import 'package:zero_player/features/books/data/epub_source.dart';
 import 'package:zero_player/features/books/data/rich_book.dart';
 import 'package:zero_player/features/publications/data/publication_documents.dart';
 import 'package:zero_player/features/publications/data/publication_schema.dart';
@@ -357,12 +357,17 @@ void _removedCopyProtection() {
       horizontal: false,
       verticalPage: 0,
       sourceOffset: null,
+      pdfAnchor: null,
       offset: 10.0,
       fraction: .42,
     );
     try {
       await access.savePosition(position);
-      await access.addNote(0, .42, '中文正文', '保留摘录');
+      await access.addNote(
+        (index: 0, fraction: .42, sourceOffset: 12, pdfAnchor: null),
+        '中文正文',
+        '保留摘录',
+      );
       await module.library.remove(holding);
       final selected = (await module.library.unlistedCopies()).single;
       await expectLater(
@@ -389,7 +394,9 @@ void _removedCopyProtection() {
     expect(await opened.file.exists(), isFalse);
     expect(await module.workflow.importLocal(sample), digest);
     expect(await access.loadPosition(), position);
-    expect((await access.loadNotes()).single.text, '保留摘录');
+    final note = (await access.loadNotes()).single;
+    expect(note.text, '保留摘录');
+    expect(note.sourceOffset, 12);
   });
 
   test(

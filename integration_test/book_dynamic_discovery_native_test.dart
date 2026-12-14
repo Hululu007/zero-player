@@ -155,26 +155,7 @@ void main() {
               ['1', '2'],
             );
 
-            BookSource scriptSource(
-              String key,
-              List<Map<String, String>> categories,
-              Map<String, String> rules, {
-              String search = '',
-              String pattern = '',
-              BookKind kind = BookKind.text,
-            }) => BookSource.fromJson({
-              'name': '发现脚本 $key',
-              'url': 'https://$key.dynamic.example/',
-              'kind': kind.name,
-              'format': 'html',
-              'legado': {
-                'explore': categories,
-                if (search.isNotEmpty) 'search': search,
-                if (pattern.isNotEmpty) 'bookUrlPattern': pattern,
-                'rules': {'content': '#content@text', ...rules},
-              },
-            });
-            final categoryScript = scriptSource('category-ajax', [
+            final categoryScript = _scriptSource('category-ajax', [
               {'title': '普通', 'url': "@js:java.ajax('/adult')"},
             ], {});
             await install(categoryScript);
@@ -189,7 +170,7 @@ void main() {
             );
             expect(requests, isEmpty);
 
-            final addressScript = scriptSource('address-ajax', [
+            final addressScript = _scriptSource('address-ajax', [
               {
                 'title': '',
                 'url':
@@ -208,7 +189,7 @@ void main() {
             );
             expect(requests, isEmpty);
 
-            final listScript = scriptSource(
+            final listScript = _scriptSource(
               'list-ajax',
               [
                 {'title': '普通', 'url': '/normal'},
@@ -245,7 +226,7 @@ void main() {
             expect(fallback.books, isEmpty);
             expect(requests.map((request) => request.$2.path), ['/normal']);
 
-            final directScript = scriptSource(
+            final directScript = _scriptSource(
               'detail-ajax',
               [
                 {'title': '普通', 'url': '/normal'},
@@ -264,207 +245,7 @@ void main() {
             expect(direct.books, isEmpty);
             expect(requests.map((request) => request.$2.path), ['/book/1']);
 
-            final detailChain = scriptSource(
-              'detail-chain',
-              [
-                {'title': '肉文', 'url': '/adult'},
-                {'title': '普通', 'url': '/normal'},
-              ],
-              {'infoTitle': "@js:java.ajax('/adult')"},
-            );
-            await install(detailChain);
-            final detailBook = Book(
-              detailChain.id,
-              BookKind.text,
-              '普通作品',
-              '作者',
-              detailChain.endpoint.resolve('/book/1'),
-            );
-            requests.clear();
-            await expectLater(
-              repository.details(detailBook, CancellationToken()),
-              throwsA(anything),
-            );
-            expect(requests.map((request) => request.$2.path), ['/book/1']);
-
-            final safeDetail = scriptSource(
-              'safe-detail',
-              [
-                {'title': '肉文', 'url': '/adult'},
-                {'title': '普通', 'url': '/normal'},
-              ],
-              {'infoTitle': "@js:java.ajax('/helper')"},
-            );
-            await install(safeDetail);
-            final safeBook = Book(
-              safeDetail.id,
-              BookKind.text,
-              '普通作品',
-              '作者',
-              safeDetail.endpoint.resolve('/book/1'),
-            );
-            requests.clear();
-            await repository.details(safeBook, CancellationToken());
-            expect(requests.map((request) => request.$2.path), [
-              '/book/1',
-              '/helper',
-            ]);
-
-            final tocChain = scriptSource(
-              'toc-chain',
-              [
-                {'title': '肉文', 'url': '/adult'},
-                {'title': '普通', 'url': '/normal'},
-              ],
-              {'toc': "@js:java.ajax('/adult')"},
-            );
-            await install(tocChain);
-            final tocBook = Book(
-              tocChain.id,
-              BookKind.text,
-              '普通作品',
-              '作者',
-              tocChain.endpoint.resolve('/book/1'),
-            );
-            requests.clear();
-            await expectLater(
-              repository.chapters(tocBook, CancellationToken()),
-              throwsA(anything),
-            );
-            expect(requests.map((request) => request.$2.path), ['/book/1']);
-
-            final textChain = scriptSource(
-              'text-chain',
-              [
-                {'title': '肉文', 'url': '/adult'},
-                {'title': '普通', 'url': '/normal'},
-              ],
-              {'content': "@js:java.ajax('/adult')"},
-            );
-            await install(textChain);
-            final textBook = Book(
-              textChain.id,
-              BookKind.text,
-              '普通作品',
-              '作者',
-              textChain.endpoint.resolve('/book/1'),
-            );
-            final textChapter = BookChapter(
-              '第一章',
-              textChain.endpoint.resolve('/chapter/1'),
-            );
-            requests.clear();
-            await expectLater(
-              repository.readText(textBook, textChapter, CancellationToken()),
-              throwsA(anything),
-            );
-            expect(requests.map((request) => request.$2.path), ['/chapter/1']);
-            expect(
-              await repository.store.readingCache(textBook, textChapter),
-              isNull,
-            );
-
-            final probeChain = scriptSource(
-              'probe-chain',
-              [
-                {'title': '肉文', 'url': '/adult'},
-                {'title': '普通', 'url': '/normal'},
-              ],
-              {
-                'searchList': '.bookbox',
-                'searchTitle': '.bookname a@text',
-                'searchLink': '.bookname a@href',
-                'infoTitle': "@js:java.ajax('/adult')",
-              },
-              search: '/search?key={{key}}',
-            );
-            await install(probeChain);
-            requests.clear();
-            await repository.probe(probeChain, '星际', CancellationToken());
-            expect(requests.map((request) => request.$2.path), [
-              '/search',
-              '/book/1',
-            ]);
-
-            final comicScript = scriptSource(
-              'comic-ajax',
-              [
-                {'title': '肉文', 'url': '/adult'},
-                {'title': '普通', 'url': '/normal'},
-              ],
-              {'content': "@js:java.ajax('/adult')"},
-              kind: BookKind.comic,
-            );
-            await install(comicScript);
-            final comicBook = Book(
-              comicScript.id,
-              BookKind.comic,
-              '普通作品',
-              '作者',
-              comicScript.endpoint.resolve('/book/1'),
-            );
-            final comicChapter = BookChapter(
-              '第一话',
-              comicScript.endpoint.resolve('/chapter/1'),
-            );
-            requests.clear();
-            await expectLater(
-              repository.chapterImages(
-                comicBook,
-                comicChapter,
-                CancellationToken(),
-              ),
-              throwsA(anything),
-            );
-            expect(requests.map((request) => request.$2.path), ['/chapter/1']);
-
-            final audioScript = scriptSource(
-              'audio-ajax',
-              [
-                {'title': '肉文', 'url': '/adult'},
-                {'title': '普通', 'url': '/normal'},
-              ],
-              {'content': "@js:java.ajax('/adult')"},
-              kind: BookKind.audio,
-            );
-            await install(audioScript);
-            final audioBook = Book(
-              audioScript.id,
-              BookKind.audio,
-              '普通作品',
-              '作者',
-              audioScript.endpoint.resolve('/book/1'),
-            );
-            final audioChapter = BookChapter(
-              '第一章',
-              audioScript.endpoint.resolve('/chapter/1'),
-            );
-            requests.clear();
-            await expectLater(
-              repository.download(audioBook, audioChapter, CancellationToken()),
-              throwsA(anything),
-            );
-            expect(requests.map((request) => request.$2.path), ['/chapter/1']);
-            expect(
-              await repository.store.provenAudio(audioBook, audioChapter),
-              isNull,
-            );
-
-            final searchScript = scriptSource('search-ajax', [], {
-              'searchList': "@js:java.ajax('/helper')",
-            }, search: '/search?key={{key}}');
-            await install(searchScript);
-            requests.clear();
-            await repository.find(
-              BookKind.text,
-              '星际',
-              CancellationToken(),
-              sourceIds: {searchScript.id},
-            );
-            expect(requests.map((request) => request.$2.path), [
-              '/search',
-              '/helper',
-            ]);
+            await _checkReadingAndSearch(services, install, requests);
             await services.settings.update({'filterAdult': false});
             requests.clear();
             expect(
@@ -495,6 +276,216 @@ void main() {
       await root.delete(recursive: true);
     }
   });
+}
+
+BookSource _scriptSource(
+  String key,
+  List<Map<String, String>> categories,
+  Map<String, String> rules, {
+  String search = '',
+  String pattern = '',
+  BookKind kind = BookKind.text,
+}) => BookSource.fromJson({
+  'name': '发现脚本 $key',
+  'url': 'https://$key.dynamic.example/',
+  'kind': kind.name,
+  'format': 'html',
+  'legado': {
+    'explore': categories,
+    if (search.isNotEmpty) 'search': search,
+    if (pattern.isNotEmpty) 'bookUrlPattern': pattern,
+    'rules': {'content': '#content@text', ...rules},
+  },
+});
+
+Future<void> _checkReadingAndSearch(
+  AppServices services,
+  Future<void> Function(BookSource) install,
+  List<(String, Uri)> requests,
+) async {
+  final repository = services.books;
+  final detailChain = _scriptSource(
+    'detail-chain',
+    [
+      {'title': '肉文', 'url': '/adult'},
+      {'title': '普通', 'url': '/normal'},
+    ],
+    {'infoTitle': "@js:java.ajax('/adult')"},
+  );
+  await install(detailChain);
+  final detailBook = Book(
+    detailChain.id,
+    BookKind.text,
+    '普通作品',
+    '作者',
+    detailChain.endpoint.resolve('/book/1'),
+  );
+  requests.clear();
+  await expectLater(
+    repository.details(detailBook, CancellationToken()),
+    throwsA(anything),
+  );
+  expect(requests.map((request) => request.$2.path), ['/book/1']);
+
+  final safeDetail = _scriptSource(
+    'safe-detail',
+    [
+      {'title': '肉文', 'url': '/adult'},
+      {'title': '普通', 'url': '/normal'},
+    ],
+    {'infoTitle': "@js:java.ajax('/helper')"},
+  );
+  await install(safeDetail);
+  final safeBook = Book(
+    safeDetail.id,
+    BookKind.text,
+    '普通作品',
+    '作者',
+    safeDetail.endpoint.resolve('/book/1'),
+  );
+  requests.clear();
+  await repository.details(safeBook, CancellationToken());
+  expect(requests.map((request) => request.$2.path), ['/book/1', '/helper']);
+
+  final tocChain = _scriptSource(
+    'toc-chain',
+    [
+      {'title': '肉文', 'url': '/adult'},
+      {'title': '普通', 'url': '/normal'},
+    ],
+    {'toc': "@js:java.ajax('/adult')"},
+  );
+  await install(tocChain);
+  final tocBook = Book(
+    tocChain.id,
+    BookKind.text,
+    '普通作品',
+    '作者',
+    tocChain.endpoint.resolve('/book/1'),
+  );
+  requests.clear();
+  await expectLater(
+    repository.chapters(tocBook, CancellationToken()),
+    throwsA(anything),
+  );
+  expect(requests.map((request) => request.$2.path), ['/book/1']);
+
+  final textChain = _scriptSource(
+    'text-chain',
+    [
+      {'title': '肉文', 'url': '/adult'},
+      {'title': '普通', 'url': '/normal'},
+    ],
+    {'content': "@js:java.ajax('/adult')"},
+  );
+  await install(textChain);
+  final textBook = Book(
+    textChain.id,
+    BookKind.text,
+    '普通作品',
+    '作者',
+    textChain.endpoint.resolve('/book/1'),
+  );
+  final textChapter = BookChapter(
+    '第一章',
+    textChain.endpoint.resolve('/chapter/1'),
+  );
+  requests.clear();
+  await expectLater(
+    repository.readText(textBook, textChapter, CancellationToken()),
+    throwsA(anything),
+  );
+  expect(requests.map((request) => request.$2.path), ['/chapter/1']);
+  expect(await repository.store.readingCache(textBook, textChapter), isNull);
+
+  final probeChain = _scriptSource(
+    'probe-chain',
+    [
+      {'title': '肉文', 'url': '/adult'},
+      {'title': '普通', 'url': '/normal'},
+    ],
+    {
+      'searchList': '.bookbox',
+      'searchTitle': '.bookname a@text',
+      'searchLink': '.bookname a@href',
+      'infoTitle': "@js:java.ajax('/adult')",
+    },
+    search: '/search?key={{key}}',
+  );
+  await install(probeChain);
+  requests.clear();
+  await repository.probe(probeChain, '星际', CancellationToken());
+  expect(requests.map((request) => request.$2.path), ['/search', '/book/1']);
+
+  final comicScript = _scriptSource(
+    'comic-ajax',
+    [
+      {'title': '肉文', 'url': '/adult'},
+      {'title': '普通', 'url': '/normal'},
+    ],
+    {'content': "@js:java.ajax('/adult')"},
+    kind: BookKind.comic,
+  );
+  await install(comicScript);
+  final comicBook = Book(
+    comicScript.id,
+    BookKind.comic,
+    '普通作品',
+    '作者',
+    comicScript.endpoint.resolve('/book/1'),
+  );
+  final comicChapter = BookChapter(
+    '第一话',
+    comicScript.endpoint.resolve('/chapter/1'),
+  );
+  requests.clear();
+  await expectLater(
+    repository.chapterImages(comicBook, comicChapter, CancellationToken()),
+    throwsA(anything),
+  );
+  expect(requests.map((request) => request.$2.path), ['/chapter/1']);
+
+  final audioScript = _scriptSource(
+    'audio-ajax',
+    [
+      {'title': '肉文', 'url': '/adult'},
+      {'title': '普通', 'url': '/normal'},
+    ],
+    {'content': "@js:java.ajax('/adult')"},
+    kind: BookKind.audio,
+  );
+  await install(audioScript);
+  final audioBook = Book(
+    audioScript.id,
+    BookKind.audio,
+    '普通作品',
+    '作者',
+    audioScript.endpoint.resolve('/book/1'),
+  );
+  final audioChapter = BookChapter(
+    '第一章',
+    audioScript.endpoint.resolve('/chapter/1'),
+  );
+  requests.clear();
+  await expectLater(
+    repository.download(audioBook, audioChapter, CancellationToken()),
+    throwsA(anything),
+  );
+  expect(requests.map((request) => request.$2.path), ['/chapter/1']);
+  expect(await repository.store.provenAudio(audioBook, audioChapter), isNull);
+
+  final searchScript = _scriptSource('search-ajax', [], {
+    'searchList': "@js:java.ajax('/helper')",
+  }, search: '/search?key={{key}}');
+  await install(searchScript);
+  requests.clear();
+  await repository.find(
+    BookKind.text,
+    '星际',
+    CancellationToken(),
+    sourceIds: {searchScript.id},
+  );
+  expect(requests.map((request) => request.$2.path), ['/search', '/helper']);
 }
 
 final class _RealHttpOverrides extends HttpOverrides {}

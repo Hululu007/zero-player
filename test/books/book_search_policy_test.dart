@@ -55,6 +55,12 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  _currentSourceTests();
+  _queryCancellationTests();
+  _searchSnapshotTests();
+}
+
+void _currentSourceTests() {
   testWidgets('current enabled source snapshot bounds existing results', (
     tester,
   ) async {
@@ -125,7 +131,9 @@ void main() {
     expect(searches, 2);
     await tester.pumpWidget(const SizedBox());
   });
+}
 
+void _queryCancellationTests() {
   testWidgets('tightened query policy clears input and dialog details', (
     tester,
   ) async {
@@ -196,7 +204,9 @@ void main() {
     expect(find.text('星际执行结果'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
+}
 
+void _searchSnapshotTests() {
   testWidgets(
     'snapshot interruption before search starts resumes that search',
     (tester) async {
@@ -232,6 +242,11 @@ void main() {
     },
   );
 
+  _pendingRiskChangeTests();
+  _restoredSnapshotTests();
+}
+
+void _pendingRiskChangeTests() {
   testWidgets('pending risk mutation keeps old results and dialog hidden', (
     tester,
   ) async {
@@ -304,7 +319,9 @@ void main() {
     expect(searches, 2);
     await tester.pumpWidget(const SizedBox());
   });
+}
 
+void _restoredSnapshotTests() {
   for (final restore in [false, true]) {
     testWidgets(
       '${restore ? 'restore defaults' : 'bulk disable'} hides existing dialog',

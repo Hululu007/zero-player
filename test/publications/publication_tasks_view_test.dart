@@ -1,10 +1,43 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:zero_player/features/publications/data/publication_zlibrary_catalogue.dart';
 import 'package:zero_player/features/publications/domain/acquisition_task.dart';
 import 'package:zero_player/features/publications/domain/publication.dart';
 import 'package:zero_player/features/publications/presentation/publication_management_view.dart';
 
 void main() {
+  testWidgets('Z-Library task exposes manual verification and keeps retry', (
+    tester,
+  ) async {
+    final task = AcquisitionTask(
+      id: 'verification',
+      edition: const PublicationEdition(id: 'guide', title: 'Reference Guide'),
+      candidates: [
+        AcquisitionCandidate(
+          source: zlibrarySkSource,
+          link: Uri.https('zh.z-library.sk', '/book/123/aabbcc'),
+          format: PublicationFormat.epub,
+        ),
+      ],
+      state: AcquisitionState.failed,
+      problem: PublicationProblem.challenge,
+    );
+    final actions = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PublicationTasksView(
+            tasks: [task],
+            action: (_, action) => actions.add(action),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开网页验证'));
+    await tester.tap(find.text('重试'));
+    expect(actions, ['siteVerification', 'retry']);
+  });
+
   testWidgets('policy-hidden entries have their own empty state', (
     tester,
   ) async {

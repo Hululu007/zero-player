@@ -16,10 +16,20 @@ Future<String?> publicationPrompt(
   bool multiline = false,
   int limit = 256,
   String? instructions,
+  Widget Function(Widget)? wrap,
 }) => showDialog<String>(
   context: context,
-  builder: (context) =>
-      _Prompt(title, initial, password, multiline, limit, instructions),
+  builder: (context) {
+    final prompt = _Prompt(
+      title,
+      initial,
+      password,
+      multiline,
+      limit,
+      instructions,
+    );
+    return wrap?.call(prompt) ?? prompt;
+  },
 );
 
 class _Prompt extends StatefulWidget {
@@ -93,28 +103,34 @@ Future<T?> choosePublicationValue<T>(
   List<T> values,
   String Function(T) label, {
   bool confirmSingle = false,
+  Widget Function(Widget)? wrap,
+  Widget? option,
 }) {
   if (values.length == 1 && !confirmSingle) return Future.value(values.single);
   return showModalBottomSheet<T>(
     context: context,
     useSafeArea: true,
     showDragHandle: true,
-    builder: (context) => Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        ListTile(title: Text(title)),
-        Flexible(
-          child: ListView.builder(
-            shrinkWrap: true,
-            itemCount: values.length,
-            itemBuilder: (context, index) => ListTile(
-              title: Text(label(values[index])),
-              onTap: () => Navigator.pop(context, values[index]),
+    builder: (context) {
+      final picker = Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(title: Text(title)),
+          ?option,
+          Flexible(
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: values.length,
+              itemBuilder: (context, index) => ListTile(
+                title: Text(label(values[index])),
+                onTap: () => Navigator.pop(context, values[index]),
+              ),
             ),
           ),
-        ),
-      ],
-    ),
+        ],
+      );
+      return wrap?.call(picker) ?? picker;
+    },
   );
 }
 
@@ -153,21 +169,24 @@ Future<void> showBaiduPublicationShare(
 
 Future<({String? token})?> choosePublicationDownloadAccess(
   BuildContext context,
-  Uri link,
-) async {
+  Uri link, {
+  Widget Function(Widget)? wrap,
+}) async {
   if (!isBaiduPublicationShare(link)) return (token: null);
   const guest = '尝试游客下载';
   const authorized = '使用百度网盘访问令牌';
   const help = '查看令牌获取教程';
-  Future<String?> choose() => choosePublicationValue(context, '百度网盘下载方式', [
-    guest,
-    authorized,
-    help,
-  ], (value) => value);
+  Future<String?> choose() => choosePublicationValue(
+    context,
+    '百度网盘下载方式',
+    [guest, authorized, help],
+    (value) => value,
+    wrap: wrap,
+  );
   var action = await choose();
   while (action == help) {
     if (!context.mounted) return null;
-    await showBaiduTokenGuide(context);
+    await showBaiduTokenGuide(context, wrap: wrap);
     if (!context.mounted) return null;
     action = await choose();
   }
@@ -178,6 +197,7 @@ Future<({String? token})?> choosePublicationDownloadAccess(
     '输入百度网盘授权的访问令牌',
     password: true,
     limit: 512,
+    wrap: wrap,
   );
   if (token == null) return null;
   final value = token.trim();
@@ -210,23 +230,44 @@ Future<void> retryPublicationDownload(
   );
 }
 
-Future<PublicationZipEntry?> choosePublicationZipEntry(
+typedef PublicationZipSelection = ({
+  PublicationZipEntry entry,
+  bool retainArchive,
+});
+
+Future<PublicationZipSelection?> choosePublicationZipEntry(
   BuildContext context,
   List<PublicationZipEntry> items,
-  bool Function(String) allowed,
-) {
+  bool Function(String) allowed, {
+  Widget Function(Widget)? wrap,
+  bool offerRetention = false,
+}) async {
   if (items.isEmpty) throw const FormatException('压缩包里没有可导入的电子书');
   final visible = items.where((entry) => allowed(entry.path)).toList();
   if (visible.isEmpty) {
     throw const PublicationFailure(PublicationProblem.blocked);
   }
-  return choosePublicationValue(
+  var retainArchive = false;
+  final entry = await choosePublicationValue(
     context,
     '选择压缩包中的图书',
     visible,
     (entry) =>
         '${entry.path} · ${publicationSize(entry.bytes)}${entry.encrypted ? ' · 有密码' : ''}',
+    wrap: wrap,
+    confirmSingle: offerRetention,
+    option: offerRetention
+        ? StatefulBuilder(
+            builder: (context, setState) => CheckboxListTile(
+              title: const Text('保留 ZIP 原包'),
+              value: retainArchive,
+              onChanged: (value) =>
+                  setState(() => retainArchive = value == true),
+            ),
+          )
+        : null,
   );
+  return entry == null ? null : (entry: entry, retainArchive: retainArchive);
 }
 
 Future<PublicationSharedFile?> choosePublicationShareFile(
@@ -247,26 +288,30 @@ Future<bool> confirmPublicationDelete(
   String title,
   String detail, {
   String action = '确认',
+  Widget Function(Widget)? wrap,
 }) async =>
     await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(title),
-        content: Text(detail),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(context).colorScheme.error,
-              foregroundColor: Theme.of(context).colorScheme.onError,
+      builder: (context) {
+        final dialog = AlertDialog(
+          title: Text(title),
+          content: Text(detail),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
             ),
-            child: Text(action),
-          ),
-        ],
-      ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(context).colorScheme.error,
+                foregroundColor: Theme.of(context).colorScheme.onError,
+              ),
+              child: Text(action),
+            ),
+          ],
+        );
+        return wrap?.call(dialog) ?? dialog;
+      },
     ) ??
     false;

@@ -109,6 +109,39 @@ void main() {
 
 void _progressiveSearch() {
   test(
+    'later page outage keeps earlier rows and identifies the failed channel',
+    () async {
+      await withPublicationCatalogue(
+        (fixture) async {
+          final discovery = _discovery();
+          final id = await _activate(discovery, 'jsonSearch');
+          final results = await discovery
+              .search(
+                'Morgan',
+                CancellationToken(),
+                sourceIds: {id},
+                progressive: true,
+              )
+              .toList();
+          expect(fixture.pages('/books'), [1, 2]);
+          expect(results.first.complete, isFalse);
+          expect(results.last.complete, isTrue);
+          expect(results.last.problem, PublicationProblem.network);
+          expect(results.last.editions.single.title, 'Morgan');
+        },
+        respond: (request) async {
+          if (request.uri.queryParameters['page'] == '1') {
+            request.response.write('[{"title":"Morgan"}]');
+          } else {
+            request.response.statusCode = 502;
+          }
+          await request.response.close();
+        },
+      );
+    },
+  );
+
+  test(
     'generic channels filter each progressive batch by the requested field',
     () async {
       await withPublicationCatalogue(

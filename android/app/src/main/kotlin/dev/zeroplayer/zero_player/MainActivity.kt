@@ -15,6 +15,7 @@ import android.util.Rational
 import android.content.Intent
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import android.view.WindowManager
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -22,12 +23,17 @@ import java.io.File
 
 class MainActivity : FlutterActivity() {
     private val videoPicker by lazy { VideoFilePicker(this) }
-    private val publicationPicker by lazy { PublicationFilePicker(this) }
+    private val bookPicker by lazy { BookFilePicker(this) }
     private val videoDirectories by lazy { VideoDirectoryBridge(this) }
     private val playbackDiagnostics by lazy { PlaybackDeviceDiagnostics(this) }
     private val musicOverlay by lazy { MusicLyricsOverlay(this) }
     private val protectedBookExport by lazy { ProtectedBookExport(this) }
     private val vaultBiometric by lazy { VaultBiometric(this) }
+    private var offlineSpeech: OfflineSpeechInventory? = null
+    private var speechPlayback: OfflineSpeechPlayback? = null
+    private var speechBackground: AndroidSpeechBackgroundBridge? = null
+    private var speechActivityVisible = false
+    private var speechActivityResumed = false
     private var statusChannel: MethodChannel? = null
     private var statusNotifications: StatusNotifications? = null
     private var saveResult: MethodChannel.Result? = null
@@ -51,9 +57,21 @@ class MainActivity : FlutterActivity() {
         }
     }
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        BookTransferRecovery.prepare(this)
         super.configureFlutterEngine(flutterEngine)
+        speechBackground?.close()
+        speechBackground = AndroidSpeechBackgroundBridge(
+            this,
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "zero_player/android_speech_background"),
+            resumed = { speechActivityResumed },
+            stopSpeech = { reason ->
+                if (reason == null) speechPlayback?.close() else speechPlayback?.end(reason)
+            }
+        )
         PublicationAndroidBridge.installActivity(this, flutterEngine.dartExecutor.binaryMessenger)
-        publicationPicker.install(flutterEngine.dartExecutor.binaryMessenger)
+        PublicationPreloginCipher.install(flutterEngine.dartExecutor.binaryMessenger)
+        LocalSecretChannels.installModelKeys(flutterEngine.dartExecutor.binaryMessenger)
+        bookPicker.install(flutterEngine.dartExecutor.binaryMessenger)
         val status = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "zero_player/status_notifications")
         statusChannel = status
         statusNotifications?.close()
@@ -64,6 +82,16 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 if (call.method == "systemFamilies") result.success(ReaderFonts.systemFamilies())
                 else result.notImplemented()
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "zero_player/reader_power")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "keepAwake") {
+                    result.notImplemented()
+                } else {
+                    val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                    if (call.arguments == true) window.addFlags(flag) else window.clearFlags(flag)
+                    result.success(null)
+                }
             }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, VaultBiometric.CHANNEL)
             .setMethodCallHandler { call, result -> vaultBiometric.handle(call, result) }
@@ -85,6 +113,22 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
                     "playbackDeviceDiagnostics" -> result.success(playbackDiagnostics.snapshot())
+                    "offlineSpeechInventory" -> {
+                        val inventory = offlineSpeech ?: OfflineSpeechInventory(applicationContext).also {
+                            offlineSpeech = it
+                        }
+                        inventory.query(result)
+                    }
+                    "offlineSpeechSpeak", "offlineSpeechStatus", "offlineSpeechStop" -> {
+                        val playback = speechPlayback ?: OfflineSpeechPlayback(
+                            applicationContext,
+                            canSpeak = { background, utterance ->
+                                speechBackground?.canSpeak(speechActivityVisible, background, utterance) == true
+                            },
+                            onFocusLost = { reason -> speechBackground?.audioFocusLost(reason) }
+                        ).also { speechPlayback = it }
+                        playback.handle(call, result)
+                    }
                     "musicOverlayPermission" -> result.success(musicOverlay.hasPermission())
                     "requestMusicOverlayPermission" -> {
                         musicOverlay.openPermissionSettings()
@@ -107,6 +151,7 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     "saveFile" -> requestSave(call, result)
+                    "takeInterruptedBookExport" -> result.success(BookTransferRecovery.takeInterruptedExportNotice(this))
                     "chooseProtectedBookExport" -> protectedBookExport.choose(call, result)
                     "writeProtectedBookExport" -> protectedBookExport.write(call, result)
                     "cancelProtectedBookExport" -> protectedBookExport.cancel(call, result)
@@ -200,14 +245,41 @@ class MainActivity : FlutterActivity() {
         else pending.error("save_failed", error, null)
     }
 
+    override fun onStart() {
+        super.onStart()
+        speechActivityVisible = true
+    }
+
+    override fun onResume() {
+        super.onResume()
+        speechActivityResumed = true
+    }
+
+    override fun onPause() {
+        speechActivityResumed = false
+        super.onPause()
+    }
+
+    override fun onStop() {
+        speechActivityVisible = false
+        if (speechBackground?.holdWhenActivityStops() != true) speechPlayback?.close()
+        super.onStop()
+    }
+
     override fun onDestroy() {
         try {
             exportCopy?.cancel() ?: saveResult?.let { finishSave(it) }
             statusNotifications?.close()
             statusNotifications = null
             statusChannel = null
+            offlineSpeech?.close()
+            offlineSpeech = null
+            speechBackground?.close()
+            speechBackground = null
+            speechPlayback?.close()
+            speechPlayback = null
             videoPicker.close()
-            publicationPicker.close()
+            bookPicker.close()
             videoDirectories.close()
             musicOverlay.hide()
             protectedBookExport.close()
@@ -221,7 +293,7 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (videoPicker.onResult(requestCode, resultCode, data)) return
-        if (publicationPicker.onResult(requestCode, resultCode, data)) return
+        if (bookPicker.onResult(requestCode, resultCode, data)) return
         if (videoDirectories.onResult(requestCode, resultCode, data)) return
         if (protectedBookExport.onResult(requestCode, resultCode, data)) return
         if (requestCode != ActivityRequestCodes.SAVE_FILE) return

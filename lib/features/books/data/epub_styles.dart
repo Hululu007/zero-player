@@ -32,6 +32,7 @@ const _properties = {
   'border-style',
   'border-color',
   'border-collapse',
+  'border-spacing',
   'width',
   'height',
   'max-width',

@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:zero_player/core/channel_profile.dart';
 import 'package:go_router/go_router.dart';
 import 'package:zero_player/app/shell.dart';
 import 'package:zero_player/features/books/presentation/books_page.dart';
@@ -37,8 +38,33 @@ void main() {
   _readingNavigationTests();
   _stackTests();
   _viewportAndExitTests();
+  _sideSafeAreaTest();
   _immersiveRouteTest();
   _discoveryStateTest();
+}
+
+void _sideSafeAreaTest() {
+  testWidgets('side safe area moves music to the drawer', (tester) async {
+    tester.view.padding = const FakeViewPadding(left: 40);
+    tester.view.viewPadding = const FakeViewPadding(left: 40);
+    addTearDown(tester.view.resetPadding);
+    addTearDown(tester.view.resetViewPadding);
+    await fixture.pump(tester, size: const Size(380, 740));
+    final music = find.widgetWithText(NavigationDestination, '音乐');
+    expect(music, findsNothing);
+    await tester.tap(find.widgetWithText(NavigationDestination, '更多'));
+    await fixture.settle(tester);
+    expect(
+      find
+          .descendant(
+            of: find.byType(Drawer),
+            matching: find.widgetWithText(ListTile, '音乐'),
+          )
+          .hitTestable(),
+      findsOneWidget,
+    );
+    await fixture.finish(tester);
+  });
 }
 
 void _publicationNavigationTest() {
@@ -51,6 +77,10 @@ void _publicationNavigationTest() {
     await fixture.settle(tester);
     await tester.tap(find.text('网盘资源下载').hitTestable().last);
     await fixture.settle(tester);
+    expect(router.state.uri.path, '/cloud-resources');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await fixture.settle(tester);
+    expect(fixture.services.platform.appFullscreen.value, isFalse);
     expect(router.state.uri.path, '/cloud-resources');
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await fixture.settle(tester);
@@ -128,7 +158,7 @@ void _publicationNavigationTest() {
       750,
     );
     await fixture.settle(tester);
-    expect(router.state.uri.path, '/calendar');
+    expect(router.state.uri.path, '/discover');
     expect(find.text('退出 Zero Player？'), findsNothing);
     await fixture.finish(tester);
   });
@@ -254,7 +284,7 @@ Future<void> _waitForPublicationTabs(WidgetTester tester) => fixture.waitFor(
 );
 
 Future<void> _checkReadingLinks(WidgetTester tester, GoRouter router) async {
-  expect(find.byTooltip('导入 EPUB / PDF / TXT').hitTestable(), findsOneWidget);
+  expect(find.byTooltip('导入图书或作品包').hitTestable(), findsOneWidget);
   final reading = find.widgetWithText(NavigationDestination, '阅读');
   await tester.tap(reading);
   await fixture.settle(tester);
@@ -279,10 +309,8 @@ void _discoveryStateTest() {
     tester,
   ) async {
     await tester.runAsync(() async {
-      rootBundle.evict('assets/catalogs/books/verified.json');
-      await rootBundle.loadString('assets/catalogs/books/verified.json');
-      rootBundle.evict('assets/catalogs/books/website-sources.json');
-      await rootBundle.loadString('assets/catalogs/books/website-sources.json');
+      rootBundle.evict('$channelAsset.books.json');
+      await rootBundle.loadString('$channelAsset.books.json');
       rootBundle.evict('assets/catalogs/books/reviewed-domain-updates.json');
       await rootBundle.loadString(
         'assets/catalogs/books/reviewed-domain-updates.json',
@@ -444,7 +472,7 @@ void _immersiveRouteTest() {
     await tester.dragFrom(viewport.center, const Offset(380, 0));
     await tester.pumpAndSettle();
     expect(find.textContaining('1 /'), findsOneWidget);
-    await tester.dragFrom(const Offset(8, 360), const Offset(240, 0));
+    await tester.binding.handlePopRoute();
     await fixture.settle(tester);
     expect(find.byType(BookDetailPage), findsOneWidget);
     expect(router.state.uri.path, '/reading');
@@ -475,6 +503,9 @@ void _basicNavigationTests() {
     tester,
   ) async {
     await fixture.pump(tester);
+    final router = GoRouter.of(tester.element(find.byType(AppShell)));
+    router.go('/discover');
+    await fixture.settle(tester);
     await tester.binding.handlePopRoute();
     await fixture.settle(tester);
     expect(find.text('退出 Zero Player？'), findsOneWidget);
@@ -500,9 +531,9 @@ void _basicNavigationTests() {
   testWidgets('phone scroll hides the top bar and keeps bottom navigation', (
     tester,
   ) async {
-    await fixture.pump(tester);
+    await fixture.pump(tester, size: const Size(390, 620));
     final router = GoRouter.of(tester.element(find.byType(AppShell)));
-    router.go('/settings');
+    router.go('/discover');
     await fixture.settle(tester);
     expect(find.byType(NavigationBar), findsOneWidget);
     await tester.drag(find.byType(ListView).first, const Offset(0, -500));
@@ -616,7 +647,10 @@ void _stackTests() {
       await fixture.settle(tester);
       await tester.binding.handlePopRoute();
       await fixture.settle(tester);
-      expect(router.state.uri.path, '/settings');
+      expect(router.state.uri.path, '/discover');
+      expect(find.text('退出 Zero Player？'), findsNothing);
+      await tester.binding.handlePopRoute();
+      await fixture.settle(tester);
       expect(find.text('退出 Zero Player？'), findsOneWidget);
       await tester.tap(find.text('继续使用'));
       await fixture.settle(tester);
@@ -651,6 +685,8 @@ void _viewportAndExitTests() {
     tester,
   ) async {
     await fixture.pump(tester);
+    GoRouter.of(tester.element(find.byType(AppShell))).go('/discover');
+    await fixture.settle(tester);
     await tester.binding.handlePopRoute();
     await fixture.settle(tester);
     await tester.tap(find.text('继续使用'));

@@ -33,16 +33,18 @@ import '../domain/video_recovery_engine.dart';
 export 'playback_request.dart';
 
 part 'playback_manual_skips.dart';
+part 'playback_recovery.dart';
 
 final class PlaybackController extends ChangeNotifier {
   PlaybackController(this.services, this.engine) {
     _health = PlaybackHealth(onStalled: _stalled, onProgress: _progressed);
     services.contentPolicy.addListener(_policyChanged);
+    services.settings.addListener(_moduleSettingsChanged);
     _states = engine.states.listen(_onState);
     _errors = engine.errors.listen((message) {
       if (!_switching && !_closed && !blocked) {
         diagnostics.add('原生警告：${playbackFailureCategory(message)}');
-        _recoveryPosition ??= _resume ?? originalPosition;
+        _recoveryPosition ??= reopenPosition;
         _recoveryDuration ??= originalDuration;
         if (!_userPaused && !_suspended) _health.warn();
       }
@@ -53,6 +55,15 @@ final class PlaybackController extends ChangeNotifier {
     });
   }
   bool blocked = false;
+  String? _disabledModule(PlaybackRequest media) => switch (media.kind) {
+    PlaybackMediaKind.local when !services.moduleEnabled('/local') => '本地视频',
+    PlaybackMediaKind.live when !services.moduleEnabled('/live') => '直播',
+    PlaybackMediaKind.online ||
+    PlaybackMediaKind.downloaded when !services.moduleEnabled('/') => '影院',
+    _ => null,
+  };
+  PlaybackRequest? _openingRequest;
+
   bool _allowed(PlaybackRequest next) {
     if (next.line < 0 || next.line >= next.item.lines.length) return false;
     return next.live
@@ -64,10 +75,26 @@ final class PlaybackController extends ChangeNotifier {
 
   void _policyChanged() {
     if (_closed || blocked || request == null || _allowed(request!)) return;
+    _blockPlayback('内容已被成人过滤或监管规则屏蔽');
+  }
+
+  void _moduleSettingsChanged() {
+    if (_closed) return;
+    final media = _openingRequest ?? request;
+    final disabled = media == null ? null : _disabledModule(media);
+    if (disabled == null) return;
+    unawaited(save());
+    _blockPlayback('$disabled已停用');
+    _openingRequest = null;
+  }
+
+  void _blockPlayback(String reason) {
     blocked = true;
+    _switching = false;
     _generation++;
     cancelRecovery();
-    error = '内容已被成人过滤或监管规则屏蔽';
+    error = reason;
+    _routeToken.cancel();
     _captureToken?.cancel();
     _contentSession?.cancel();
     _gateway?.close();
@@ -78,6 +105,7 @@ final class PlaybackController extends ChangeNotifier {
   }
 
   Future<void> _validate(PlaybackRequest next) async {
+    _requireModule(next);
     if (!next.live) {
       await services.sources.find(next.item.sourceId);
     } else if (next.line >= 0 && next.line < next.item.lines.length) {
@@ -86,7 +114,14 @@ final class PlaybackController extends ChangeNotifier {
       );
       if (channel != null) await services.live.schedule(channel);
     }
+    _requireModule(next);
     if (!_allowed(next)) throw const ContentBlocked();
+  }
+
+  void _requireModule(PlaybackRequest media) {
+    if (_disabledModule(media) case final disabled?) {
+      throw FormatException('$disabled已停用');
+    }
   }
 
   final AppServices services;
@@ -105,7 +140,7 @@ final class PlaybackController extends ChangeNotifier {
 
   void _stalled() {
     if (_closed || blocked || busy || _userPaused || _suspended) return;
-    _recoveryPosition ??= _resume ?? originalPosition;
+    _recoveryPosition ??= reopenPosition;
     _healthError = true;
     error = request?.offline != null
         ? '本地媒体播放停滞，请重试或检查文件'
@@ -268,7 +303,7 @@ final class PlaybackController extends ChangeNotifier {
         if (_closed || generation != _generation || !_allowed(current)) {
           return false;
         }
-        final saved = _resume ?? originalPosition;
+        final saved = reopenPosition;
         final playing = !_userPaused;
         final rate = state.rate;
         final opening = open(
@@ -320,13 +355,20 @@ final class PlaybackController extends ChangeNotifier {
   bool get canCancelRecovery =>
       !_recoveryCancelled && (notice?.startsWith('正在尝试恢复') ?? false);
   MediaTimeline get timeline => _gateway?.timeline ?? const MediaTimeline([]);
+  Duration get reopenPosition =>
+      _resume ?? _recoveryPosition ?? originalPosition;
   Duration get originalPosition => timeline.toOriginal(state.position);
   Duration get originalDuration => timeline.toOriginal(state.duration);
   Duration get originalBuffer => timeline.toOriginal(state.buffer);
   PlayLine get line => request!.item.lines[request!.line];
   Episode get episode => line.episodes[request!.episode];
-  String get workKey =>
-      '${request!.item.sourceId}|${request!.item.id}|${line.name}|${episode.label}';
+  String get workKey {
+    final base =
+        '${request!.item.sourceId}|${request!.item.id}|${line.name}|${episode.label}';
+    final key = line.historyKey(episode);
+    return key == null ? base : '$base|$key';
+  }
+
   List<HlsQuality> get qualities => _gateway?.qualities ?? const [];
   Future<void> changeQuality(Uri? quality) async {
     final current = request;
@@ -338,7 +380,7 @@ final class PlaybackController extends ChangeNotifier {
         current.item,
         line: current.line,
         episode: current.episode,
-        position: originalPosition,
+        position: reopenPosition,
         live: current.live,
         headers: current.headers,
         headersByUri: current.headersByUri,
@@ -360,6 +402,12 @@ final class PlaybackController extends ChangeNotifier {
 
   Future<void> open(PlaybackRequest next, {bool automatic = false}) {
     if (_closed) return Future.value();
+    if (_disabledModule(next) case final disabled?) {
+      if (request != null) unawaited(save());
+      _blockPlayback('$disabled已停用');
+      return Future.value();
+    }
+    _openingRequest = next;
     _health.reset();
     _resumeTimer?.cancel();
     _healthError = false;
@@ -383,6 +431,7 @@ final class PlaybackController extends ChangeNotifier {
         await Future.any([_open(next, generation, routeToken), stopped.future]);
       } finally {
         unlink();
+        if (generation == _generation) _openingRequest = null;
       }
     });
     return _queue;
@@ -548,6 +597,7 @@ final class PlaybackController extends ChangeNotifier {
         ).hasMatch(media.uri.path)) {
       hls = await probeHls(services.http, media.uri, policy, token);
     }
+    await services.gateway.start();
     token.check();
     _gateway = services.gateway.createSession(policy)
       ..normalizeTimestamps =
@@ -699,7 +749,7 @@ final class PlaybackController extends ChangeNotifier {
       return;
     }
     final generation = _generation;
-    final saved = _resume ?? _recoveryPosition ?? originalPosition;
+    final saved = reopenPosition;
     final rate = engine.snapshot.rate;
     _recoveryTimer?.cancel();
     await native.useSoftwareDecoder();
@@ -1016,7 +1066,7 @@ final class PlaybackController extends ChangeNotifier {
     if (blocked || request == null || isLive || _switching) {
       return;
     }
-    final position = _resume ?? _recoveryPosition ?? originalPosition;
+    final position = reopenPosition;
     final duration = originalDuration > Duration.zero
         ? originalDuration
         : _recoveryDuration ?? Duration.zero;
@@ -1025,6 +1075,7 @@ final class PlaybackController extends ChangeNotifier {
       request!.item.id,
       line.name,
       episode.label,
+      line.historyKey(episode),
       position,
       duration,
       state.playing,
@@ -1079,11 +1130,8 @@ final class PlaybackController extends ChangeNotifier {
     }
   }
 
-  Future<void> retry() => select(
-    request!.line,
-    request!.episode,
-    position: _resume ?? _recoveryPosition ?? originalPosition,
-  );
+  Future<void> retry() =>
+      select(request!.line, request!.episode, position: reopenPosition);
   Future<void> beginSpeed() async {
     if (_previousRate != null) return;
     _previousRate = state.rate;
@@ -1324,6 +1372,7 @@ final class PlaybackController extends ChangeNotifier {
 
   Future<void> _close() async {
     services.contentPolicy.removeListener(_policyChanged);
+    services.settings.removeListener(_moduleSettingsChanged);
     _closed = true;
     _health.dispose();
     _resumeTimer?.cancel();
@@ -1386,106 +1435,5 @@ final class PlaybackController extends ChangeNotifier {
     if (notice?.startsWith('正在尝试恢复') ?? false) notice = null;
   }
 
-  int get _recoveryLimit => isLive ? (line.episodes.length - 1).clamp(1, 3) : 2;
-
-  void _scheduleRecovery() {
-    if (_closed ||
-        _recoveryCancelled ||
-        blocked ||
-        _userPaused ||
-        _suspended ||
-        request == null ||
-        _recoveryAttempts >= _recoveryLimit ||
-        request!.offline != null ||
-        recovering) {
-      return;
-    }
-    final generation = _generation;
-    _recoveryAttempts++;
-    notice = '正在尝试恢复（$_recoveryAttempts / $_recoveryLimit），可停止';
-    _recoveryTimer = Timer(
-      Duration(seconds: _recoveryAttempts),
-      () => unawaited(_recover(generation)),
-    );
-  }
-
-  bool _recoveryIsCurrent(int generation) =>
-      !_closed &&
-      generation == _generation &&
-      !_recoveryCancelled &&
-      !_suspended &&
-      !_userPaused;
-
-  Future<void> _recover(int generation) async {
-    if (!_recoveryIsCurrent(generation) || request == null) return;
-    final current = request!;
-    final saved = _resume ?? _recoveryPosition ?? originalPosition;
-    final rate = engine.snapshot.rate;
-    diagnostics.add(
-      '自动恢复 $_recoveryAttempts / $_recoveryLimit，保留进度 ${saved.inMilliseconds} ms',
-    );
-    final previousLine = line.name;
-    final previousEpisode = episode.label;
-    try {
-      if (isLive) {
-        final alternate = (current.episode + 1) % line.episodes.length;
-        if (!_recoveryIsCurrent(generation)) return;
-        await open(
-          PlaybackRequest(
-            current.item,
-            line: current.line,
-            episode: alternate,
-            live: true,
-            headers: current.headers,
-            headersByUri: current.headersByUri,
-            quality: current.quality,
-          ),
-          automatic: true,
-        );
-      } else {
-        final source = await services.sources.find(current.item.sourceId);
-        if (source == null || !source.enabled || source.suppressed) {
-          cancelRecovery();
-          if (!_closed) notifyListeners();
-          return;
-        }
-        final updated = await services.detail(
-          current.item.sourceId,
-          current.item.id,
-        );
-        if (!_recoveryIsCurrent(generation)) return;
-        var lineIndex = updated.lines.indexWhere((l) => l.name == previousLine);
-        if (_recoveryAttempts == 2 && updated.lines.length > 1) {
-          await switchAlternativeLine(refreshed: updated);
-          return;
-        }
-        if (lineIndex < 0) throw StateError('播放线路已变化');
-        final matches = matchingEpisodes(
-          previousEpisode,
-          updated.lines[lineIndex].episodes,
-        );
-        if (matches.length != 1) throw StateError('剧集无法唯一匹配');
-        if (!_recoveryIsCurrent(generation)) return;
-        await open(
-          PlaybackRequest(
-            updated,
-            line: lineIndex,
-            episode: matches.single,
-            position: saved,
-            headers: current.headers,
-            headersByUri: current.headersByUri,
-            quality: current.quality,
-          ),
-          automatic: true,
-        );
-      }
-      if (!_closed && _generation == generation + 1) await engine.setRate(rate);
-    } catch (_) {
-      if (!_closed && generation == _generation) {
-        error = '自动恢复失败，请选择其他线路或来源';
-        _scheduleRecovery();
-        notifyListeners();
-      }
-    }
-  }
+  void _recoveryChanged() => notifyListeners();
 }

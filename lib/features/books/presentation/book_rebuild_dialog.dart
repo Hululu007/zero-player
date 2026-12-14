@@ -37,7 +37,7 @@ final class _ChapterRebuildRulesState extends State<_ChapterRebuildRules> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('按原目录顺序合并完整正文。每行填写一个正则表达式，整行匹配任一规则即开始新章。'),
+          const Text('只使用已下载的正文，跳过缺失和空白章节，保留原目录。每行一条分章规则。未下全时保留各章边界，补齐后可再次重建。'),
           const SizedBox(height: 12),
           TextField(
             controller: _rules,

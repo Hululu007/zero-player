@@ -181,9 +181,14 @@ BookSourceImport parseBookSourceRecords(Iterable<Object?> records) {
 Iterable<Object?> _sourceRecords(Object? value, [int depth = 0]) sync* {
   if (depth > 4) throw const FormatException('来源清单嵌套过深');
   if (value is Map &&
-      value['schema'] == _bookRulesSchema &&
-      (value['version'] != 1 || value['sources'] is! List)) {
-    throw const FormatException('不支持此解析规则版本');
+      value['schema'] is String &&
+      (value['schema'] as String).startsWith('zero-player/')) {
+    if (value['schema'] != _bookRulesSchema) {
+      throw const FormatException('请选择小说、漫画或听书的书源文件');
+    }
+    if (value['version'] != 1 || value['sources'] is! List) {
+      throw const FormatException('不支持此解析规则版本');
+    }
   }
   if (value is Map &&
       value.containsKey('entry_package') &&

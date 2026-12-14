@@ -213,11 +213,12 @@ Future<void> _homePolicyCheck(WidgetTester tester, GoRouter router) async {
   expect(choices, isNot(contains(forestId)));
   await _capture('supervision-home-filtered-0.0.5.png');
   router.go('/settings');
-  await tester.pump(const Duration(milliseconds: 350));
-  await tester.scrollUntilVisible(
-    find.byType(AdultFilterSetting),
-    300,
-    scrollable: find.byType(Scrollable).first,
+  final supervisionSection = find.widgetWithText(ListTile, '监管');
+  await _until(tester, () => supervisionSection.evaluate().isNotEmpty);
+  await tester.tap(supervisionSection);
+  await _until(
+    tester,
+    () => find.byType(AdultFilterSetting).evaluate().isNotEmpty,
   );
   final toggle = tester.widget<SwitchListTile>(
     find.descendant(

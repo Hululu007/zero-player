@@ -22,7 +22,7 @@ final class SupervisionController extends ChangeNotifier {
   Future<void>? _loading;
   Future<void>? _closing;
   bool _closed = false;
-  Future<void> _stateQueue = Future.value();
+  late Future<void> _stateQueue = Future.value();
   Map<String, String>? _password, _recovery;
   SupervisionRules _rules = SupervisionRules();
   bool _enabled = false, _corrupted = false, _loaded = false;
@@ -32,6 +32,8 @@ final class SupervisionController extends ChangeNotifier {
   int _revision = 0, _failures = 0;
   DateTime? _retryAfter;
   bool get configured => _password != null || corrupted;
+  bool get availableForContent => _loaded && !_closed && !corrupted;
+  int get authorizationRevision => _revision;
 
   Future<void> load() => _loading ??= _load();
   Future<void> _load() async {
@@ -73,7 +75,10 @@ final class SupervisionController extends ChangeNotifier {
                       (protectContentFilter?.call() ?? false)))));
 
   /// Changing an authorization policy revokes any open management capability.
-  void invalidatePermissions() => _revision++;
+  void invalidatePermissions() {
+    _revision++;
+    if (_loaded && !_closed) notifyListeners();
+  }
 
   bool allows(SensitiveOperation operation) {
     try {

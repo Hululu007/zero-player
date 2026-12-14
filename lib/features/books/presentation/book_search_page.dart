@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../../app/module_search.dart';
+import '../../../app/reading_navigation.dart';
 import '../../../core/network/document_client.dart';
 import '../../../core/network/source_certificate.dart';
 import 'book_certificate_dialog.dart';
@@ -93,6 +95,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
   final _certificatePrompts = <String, SourceCertificateFailure>{};
   Uri? _limitedSearchSite;
   late final _input = TextEditingController(text: widget.query);
+  final _inputFocus = FocusNode();
   late String _query = widget.query;
   late BookSearchField _field = widget.field;
   late bool _scoped = widget.sourceId != null || widget.favoritesOnly;
@@ -649,6 +652,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
     _progressRefresh?.cancel();
     _token?.cancel();
     _input.dispose();
+    _inputFocus.dispose();
     _updates.dispose();
     widget.repository.policy.removeListener(_policyChanged);
     widget.repository.sourceRiskChanges.removeListener(_policyChanged);
@@ -656,7 +660,13 @@ class _BookSearchPageState extends State<BookSearchPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ModuleSearchTarget(
+    path: bookReadingPath(widget.kind),
+    onSearch: _inputFocus.requestFocus,
+    child: _body(),
+  );
+
+  Widget _body() {
     final groups = _groups();
     return Scaffold(
       appBar: AppBar(title: const Text('聚合搜索')),
@@ -832,6 +842,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
                 Expanded(
                   child: TextField(
                     controller: _input,
+                    focusNode: _inputFocus,
                     textInputAction: TextInputAction.search,
                     onSubmitted: (_) => _submit(),
                     maxLength: 2048,

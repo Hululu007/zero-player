@@ -143,7 +143,19 @@ void main() {
         ),
         token,
       );
-      expect(previous.links, ['209_5935.html']);
+      expect(previous.links, isEmpty);
+      final continuation = await runLegadoJob(
+        LegadoJob(
+          old,
+          chapter.uri,
+          LegadoOperation.content,
+          input: html.replaceAll('下一章', '下一页'),
+          book: book,
+          chapter: chapter,
+        ),
+        token,
+      );
+      expect(continuation.links, ['209_5935.html']);
     },
   );
 }

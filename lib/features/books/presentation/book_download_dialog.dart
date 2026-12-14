@@ -27,6 +27,8 @@ Future<BookDownloadSelection?> showBookDownloadDialog(
   int total, {
   bool allowAggregateLatest = true,
   bool allowFallback = true,
+  bool hasDirectText = false,
+  int omitted = 0,
   List<ShelfList> publicLists = const [],
   List<ShelfList> privateLists = const [],
   BookShelfSpace initialSpace = BookShelfSpace.public,
@@ -35,8 +37,10 @@ Future<BookDownloadSelection?> showBookDownloadDialog(
   context: context,
   builder: (_) => _BookDownloadDialog(
     total: total,
+    omitted: omitted,
     allowAggregateLatest: allowAggregateLatest,
     allowFallback: allowFallback,
+    hasDirectText: hasDirectText,
     publicLists: publicLists,
     privateLists: privateLists,
     initialSpace: initialSpace,
@@ -47,15 +51,17 @@ Future<BookDownloadSelection?> showBookDownloadDialog(
 final class _BookDownloadDialog extends StatefulWidget {
   const _BookDownloadDialog({
     required this.total,
+    required this.omitted,
     required this.allowAggregateLatest,
     required this.allowFallback,
+    required this.hasDirectText,
     required this.publicLists,
     required this.privateLists,
     required this.initialSpace,
     required this.loadPrivateLists,
   });
-  final int total;
-  final bool allowAggregateLatest, allowFallback;
+  final int total, omitted;
+  final bool allowAggregateLatest, allowFallback, hasDirectText;
   final List<ShelfList> publicLists, privateLists;
   final BookShelfSpace initialSpace;
   final Future<List<ShelfList>?> Function()? loadPrivateLists;
@@ -65,9 +71,11 @@ final class _BookDownloadDialog extends StatefulWidget {
 
 final class _BookDownloadDialogState extends State<_BookDownloadDialog> {
   int _first = 1;
-  late int _last = widget.total;
+  int get _rangeLimit => widget.total + widget.omitted;
+  late int _last = _rangeLimit;
   int _retryCount = BookDownloadPlan.defaultRetryCount;
   bool _all = true,
+      _preferDirect = true,
       _fallback = false,
       _aggregateLatest = false,
       _selecting = false;
@@ -113,6 +121,11 @@ final class _BookDownloadDialogState extends State<_BookDownloadDialog> {
         widget.allowFallback && _fallback,
         retryCount: _retryCount,
         fullBook: _all,
+        preferDirect:
+            _all &&
+            widget.hasDirectText &&
+            _preferDirect &&
+            _space == BookShelfSpace.public,
         aggregateLatest:
             _all && widget.allowAggregateLatest && _aggregateLatest,
       ),
@@ -138,6 +151,16 @@ final class _BookDownloadDialogState extends State<_BookDownloadDialog> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _range(),
+          const Text('开始后跳过已核验的章节，并替换本书原下载计划。'),
+          if (_all && widget.hasDirectText && _space == BookShelfSpace.public)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('优先整本下载 TXT'),
+              subtitle: const Text('目录核对不一致时，自动改为逐章下载。'),
+              value: _preferDirect,
+              onChanged: (value) => setState(() => _preferDirect = value),
+            ),
+
           if (_all && widget.allowAggregateLatest)
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
@@ -150,7 +173,7 @@ final class _BookDownloadDialogState extends State<_BookDownloadDialog> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('失败时尝试其他书源'),
-              subtitle: const Text('只下载同名同作者且章节唯一对应的版本'),
+              subtitle: const Text('原源重试后仍失败时，改用同名同作者且章节唯一对应的版本。'),
               value: _fallback,
               onChanged: (value) => setState(() => _fallback = value),
             ),
@@ -188,8 +211,7 @@ final class _BookDownloadDialogState extends State<_BookDownloadDialog> {
       FilledButton(
         onPressed:
             !_selecting &&
-                (_all ||
-                    _first >= 1 && _last >= _first && _last <= widget.total)
+                (_all || _first >= 1 && _last >= _first && _last <= _rangeLimit)
             ? _submit
             : null,
         child: const Text('开始下载'),
@@ -229,7 +251,10 @@ final class _BookDownloadDialogState extends State<_BookDownloadDialog> {
             ),
           ],
         ),
-      Text('共 ${widget.total} 章，自动跳过已下载章节'),
+      if (widget.omitted > 0)
+        Text('本地目录不完整，约 $_rangeLimit 章。下载时会重新获取目录，序号按完整目录计算。')
+      else
+        Text('共 ${widget.total} 章，自动跳过已下载章节'),
     ],
   );
 

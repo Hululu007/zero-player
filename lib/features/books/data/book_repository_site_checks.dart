@@ -116,12 +116,14 @@ final class BookSiteChecks {
     List<BookSourceEntry> entries,
     CancellationToken cancellation, {
     bool enabledOnly = false,
+    bool background = false,
     void Function(int processed, int total)? onProgress,
   }) async {
     if (_running) throw const FormatException('书源网页抽查正在进行，请稍后再试');
     final lease = _acquireSiteScanLease(
       books,
       cancellation,
+      kinds: {for (final entry in entries) entry.source.kind},
       useCallerToken: true,
     );
     _running = true;
@@ -130,6 +132,7 @@ final class BookSiteChecks {
         entries,
         lease.token,
         enabledOnly: enabledOnly,
+        background: background,
         onProgress: onProgress,
       );
     } finally {
@@ -142,9 +145,22 @@ final class BookSiteChecks {
     List<BookSourceEntry> entries,
     CancellationToken token, {
     required bool enabledOnly,
+    required bool background,
     void Function(int processed, int total)? onProgress,
   }) async {
-    var next = 0, checked = 0, skipped = 0, failed = 0;
+    final operation = background
+        ? BookOperation.autoSites
+        : BookOperation.sites;
+    final limits = books.parallelism;
+    final slots = {
+      for (final entry in entries)
+        entry.source.kind: limits[operation.forKind(entry.source.kind)],
+    };
+    // Mixed background batches share the same workers. Pick the first
+    // eligible entry by due date without exceeding any module's budget.
+    final waiting = entries.reversed.toList();
+    final workers = slots.values.fold<int>(0, math.max);
+    var checked = 0, skipped = 0, failed = 0;
     var processed = 0, quarantined = 0, adult = 0;
     final policySnapshot = bookSitePolicySnapshot(books.policy);
     final configurationSnapshot = books.sourceConfigurationRevision;
@@ -153,9 +169,15 @@ final class BookSiteChecks {
     var revisions = <String, String>{};
     Future<void> worker() async {
       try {
-        while (next < entries.length) {
+        while (waiting.isNotEmpty) {
           token.check();
-          final entry = entries[next++];
+          final index = waiting.lastIndexWhere(
+            (e) => slots[e.source.kind]! > 0,
+          );
+          if (index < 0) return;
+          final entry = waiting.removeAt(index);
+          final kind = entry.source.kind;
+          slots[kind] = slots[kind]! - 1;
           try {
             final check = await _check(
               entry,
@@ -186,6 +208,7 @@ final class BookSiteChecks {
             _checkPolicy(token, policySnapshot);
             failed++;
           }
+          slots[kind] = slots[kind]! + 1;
           onProgress?.call(++processed, entries.length);
         }
       } catch (_) {
@@ -213,7 +236,7 @@ final class BookSiteChecks {
       );
       _checkPolicy(token, policySnapshot);
       await Future.wait(
-        List.generate(entries.length.clamp(0, 3), (_) => worker()),
+        List.generate(entries.length.clamp(0, workers), (_) => worker()),
       );
       _checkPolicy(token, policySnapshot);
       return BookSiteCheckSummary(

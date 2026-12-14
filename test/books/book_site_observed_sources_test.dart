@@ -6,6 +6,7 @@ import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:zero_player/core/channel_profile.dart';
 import 'package:zero_player/app/app_services.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
@@ -22,8 +23,7 @@ import 'package:zero_player/features/books/domain/legado_source.dart';
 
 import '../../test_support/verified_temp_directory.dart';
 
-const _asset = 'assets/catalogs/books/verified.json';
-const _websiteAsset = 'assets/catalogs/books/website-sources.json';
+const _asset = '$channelAsset.books.json';
 const _domainUpdatesAsset =
     'assets/catalogs/books/reviewed-domain-updates.json';
 const _observed = 'books_site_observed_fingerprint:';
@@ -84,16 +84,13 @@ Map<String, Object> _observedValue(BookSource source) => {
 
 void _assets(List<Map<String, Object>> sources) {
   rootBundle.evict(_asset);
-  rootBundle.evict(_websiteAsset);
   rootBundle.evict(_domainUpdatesAsset);
   final data = Uint8List.fromList(utf8.encode(jsonEncode(sources)));
-  final websites = Uint8List.fromList(utf8.encode('[]'));
   final updates = Uint8List.fromList(utf8.encode('{"updates":[]}'));
   TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
       .setMockMessageHandler('flutter/assets', (message) async {
         final key = utf8.decode(Uint8List.sublistView(message!));
         if (key == _domainUpdatesAsset) return ByteData.sublistView(updates);
-        if (key == _websiteAsset) return ByteData.sublistView(websites);
         return key == _asset ? ByteData.sublistView(data) : null;
       });
 }
@@ -227,6 +224,13 @@ void main() {
     },
   );
 
+  _startupObservationTests();
+  _legacyObservationTests();
+  _rereadObservationTests();
+  _shutdownAndRestoreTests();
+}
+
+void _startupObservationTests() {
   test(
     'startup observes a saved Legado source after its automatic rule repair',
     () async {
@@ -298,7 +302,9 @@ void main() {
       expect(previous.historicalScriptClues.keys, contains(_clue));
     },
   );
+}
 
+void _legacyObservationTests() {
   test(
     'legacy sample with no observed fingerprint migrates without losing clues',
     () async {
@@ -369,7 +375,9 @@ void main() {
       expect(await store.siteRevisions.get(source.id), isNot(revision));
     },
   );
+}
 
+void _rereadObservationTests() {
   test(
     'observation rereads a concurrent source write in its transaction',
     () async {
@@ -410,7 +418,9 @@ void main() {
       expect(await BookSiteChecks(repo).load([_entry(b)]), isEmpty);
     },
   );
+}
 
+void _shutdownAndRestoreTests() {
   test(
     'normal close waits for an already registered observation to commit',
     () async {
@@ -499,6 +509,11 @@ void main() {
     },
   );
 
+  _interruptedRestoreTests();
+  _inspectionRevisionTests();
+}
+
+void _interruptedRestoreTests() {
   test(
     'restore ABA cancels the old transaction even if suspension already ended',
     () async {
@@ -591,7 +606,9 @@ void main() {
       );
     },
   );
+}
 
+void _inspectionRevisionTests() {
   test(
     'inspection semantics version makes old samples due without clearing risk',
     () async {
@@ -667,7 +684,10 @@ void main() {
         interval: const Duration(hours: 1),
       );
       addTearDown(monitor.close);
-      await service.settings.update({'bookSiteAutoCheck': true});
+      await service.settings.update({
+        'backgroundProbe': true,
+        'bookSiteAutoCheck': true,
+      });
       repo.suspendSourceRisks();
       monitor.start();
       await Future<void>.delayed(Duration.zero);

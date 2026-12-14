@@ -30,6 +30,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   _storageTests();
   _layoutTests();
+  _readerTextStyleTest();
 }
 
 void _storageTests() {
@@ -162,11 +163,12 @@ void _mixedTextTest() {
       fontFamily: 'NotoSerifSC',
       fontWeight: FontWeight.w600,
     );
-    await tester.pumpWidget(
+    Future<void> show(bool selecting) => tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           backgroundColor: Colors.black,
           body: BookImageChapter(
+            selecting: selecting,
             images: const [],
             segments: const [BookTextSegment('夜间图文正文')],
             textStyle: style,
@@ -178,7 +180,11 @@ void _mixedTextTest() {
         ),
       ),
     );
-    final text = tester.widget<SelectableText>(find.byType(SelectableText));
+    await show(false);
+    expect(find.byType(SelectionArea), findsNothing);
+    await show(true);
+    final text = tester.widget<Text>(find.text('夜间图文正文'));
+    expect(find.byType(SelectionArea), findsOneWidget);
     expect(text.style, style);
     expect(text.textAlign, TextAlign.justify);
     expect(tester.takeException(), isNull);
@@ -246,6 +252,70 @@ void _justifyTest() {
       expect(ending.computeLineMetrics().single.width, lessThan(320));
       ending.dispose();
       expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+void _readerTextStyleTest() {
+  testWidgets(
+    'reader paints the final line when the surrounding UI uses wider spacing',
+    (tester) async {
+      const text =
+          'The lantern 🏮 stays lit near the bridge.\n\n'
+          'The amber lantern 🏮 is still burning beside the bridge.';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 380,
+              height: 700,
+              child: DefaultTextStyle(
+                style: const TextStyle(letterSpacing: 5, wordSpacing: 26),
+                child: ReaderViewport(
+                  text: text,
+                  titleLength: 0,
+                  style: const TextStyle(
+                    inherit: false,
+                    fontSize: 20,
+                    height: 1.5,
+                    color: Colors.black,
+                  ),
+                  palette: ReaderPaper.white.palette(
+                    ColorScheme.fromSeed(seedColor: Colors.blue),
+                  ),
+                  mode: ReaderTurnMode.scroll,
+                  animate: false,
+                  texture: false,
+                  margin: 22,
+                  initial: readerProgress(0),
+                  onProgress: (_) {},
+                  canCross: (_) => false,
+                  onBoundary: (_) {},
+                  onSelection: (_) {},
+                  onAnnotate: null,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find.descendant(
+          of: find.byType(ReaderViewport),
+          matching: find.byType(RichText),
+        ),
+      );
+      expect(
+        paragraph.getBoxesForSelection(
+          const TextSelection(
+            baseOffset: text.length - 1,
+            extentOffset: text.length,
+          ),
+        ),
+        isNotEmpty,
+      );
     },
   );
 }

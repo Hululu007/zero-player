@@ -1,6 +1,8 @@
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 
+import 'book_chapter_pages.dart';
+
 dom.Document parseBookHtml(String input, {bool keepNavigation = false}) {
   final document = html.parse(input);
   for (final node in document.querySelectorAll(
@@ -12,15 +14,43 @@ dom.Document parseBookHtml(String input, {bool keepNavigation = false}) {
   return document;
 }
 
-String plainBookText(dom.Node node, {int limit = 250000, bool own = false}) {
+final _chapterLabel = RegExp(
+  r'^(?:[上下前后後]一?[章節节]|(?:next|previous|prev)\s+chapter\b)',
+  caseSensitive: false,
+);
+
+final _leadingArrows = RegExp(r'^[»›→>《〈\s]+');
+
+/// Some sites reuse the "next page" button for the next chapter on the
+/// last page. Keep element positions intact for indexed source selectors.
+dom.Document chapterNavigation(String input) {
+  final document = parseBookHtml(input, keepNavigation: true);
+  for (final link in document.querySelectorAll('a[href]')) {
+    final label = link.text.trim().replaceFirst(_leadingArrows, '');
+    if (_chapterLabel.hasMatch(label)) link.attributes.remove('href');
+  }
+  return document;
+}
+
+String plainBookText(dom.Node node, {int? limit, bool own = false}) {
   final buffer = StringBuffer();
   void append(dom.Node current, int depth) {
-    if (depth > 80 || buffer.length >= limit) return;
+    if (depth > 80 && limit == null) {
+      throw const BookChapterPageException(BookChapterPages.tooLarge);
+    }
+    if (depth > 80 || (limit != null && buffer.length >= limit)) return;
     if (current is dom.Text) {
       final value = current.data;
-      buffer.write(
-        value.substring(0, value.length.clamp(0, limit - buffer.length)),
-      );
+      if (limit == null) {
+        if (buffer.length + value.length > BookChapterPages.maxBytes) {
+          throw const BookChapterPageException(BookChapterPages.tooLarge);
+        }
+        buffer.write(value);
+      } else {
+        buffer.write(
+          value.substring(0, value.length.clamp(0, limit - buffer.length)),
+        );
+      }
       return;
     }
     final block =
@@ -55,7 +85,7 @@ String plainBookText(dom.Node node, {int limit = 250000, bool own = false}) {
   } else {
     append(node, 0);
   }
-  return buffer
+  final text = buffer
       .toString()
       .replaceAll('\r', '')
       .replaceAll(
@@ -66,12 +96,16 @@ String plainBookText(dom.Node node, {int limit = 250000, bool own = false}) {
       .map((line) => line.trim())
       .where((line) => line.isNotEmpty)
       .join('\n\n');
+  if (limit == null && text.length > BookChapterPages.maxLength) {
+    throw const BookChapterPageException(BookChapterPages.tooLarge);
+  }
+  return text;
 }
 
 Iterable<dom.Element> bookElements(
   dom.Node node,
   String rule, {
-  int limit = 5000,
+  int? limit = 5000,
 }) {
   for (final alternative in rule.split('||')) {
     final elements = <dom.Element>{
@@ -96,15 +130,39 @@ String bookField(dom.Node node, String rule, {bool long = false}) {
   return '';
 }
 
-Iterable<dom.Node> _select(dom.Node node, String rule, {int limit = 5000}) {
+/// Unlike ordinary metadata fields, an index can give every remaining page.
+List<String> bookChapterLinks(dom.Node node, String rule) {
+  if (rule.isEmpty) return const [];
+  Iterable<String> values(String part) sync* {
+    final (selector, field) = _bookFieldRule(part);
+    if (field == 'next') {
+      yield _field(node, part, long: false);
+      return;
+    }
+    for (final match in _select(node, selector, limit: null)) {
+      yield _value(match, field, false);
+    }
+  }
+
+  for (final alternative in rule.split('||')) {
+    final links = BookChapterPages.checkedLinks(
+      alternative.split('&&').expand((part) => values(part.trim())),
+    );
+    if (links.isNotEmpty) return links;
+  }
+  return const [];
+}
+
+Iterable<dom.Node> _select(dom.Node node, String rule, {int? limit = 5000}) {
   if (rule.isEmpty) return [node];
   final steps = rule.split('@');
   if (steps.length > 8) throw const FormatException('选择器层数超过限制');
   Iterable<dom.Node> selected = [node];
   for (final selector in steps) {
-    selected = selected
-        .expand((parent) => _selectStep(parent, selector))
-        .take(limit);
+    final matches = selected.expand((parent) => _selectStep(parent, selector));
+    selected = limit == null
+        ? BookChapterPages.checkedNodes(matches)
+        : matches.take(limit);
   }
   return selected;
 }
@@ -183,7 +241,7 @@ String _field(dom.Node node, String rule, {required bool long}) {
             ?.attributes['href'] ??
         '';
   }
-  final selected = _select(node, selector);
+  final selected = _select(node, selector, limit: long ? null : 5000);
   if (!long) {
     return selected
             .map((item) => _value(item, field, false))
@@ -191,18 +249,12 @@ String _field(dom.Node node, String rule, {required bool long}) {
             .firstOrNull ??
         '';
   }
-  final buffer = StringBuffer();
-  for (final item in selected.take(4000)) {
+  final pages = BookChapterPages();
+  for (final item in selected) {
     final value = _value(item, field, true);
-    if (value.isEmpty) continue;
-    if (buffer.isNotEmpty) buffer.write('\n\n');
-    final remaining = 250000 - buffer.length;
-    if (remaining <= 0) break;
-    buffer.write(
-      value.length > remaining ? value.substring(0, remaining) : value,
-    );
+    if (value.isNotEmpty) pages.append(value);
   }
-  return buffer.toString();
+  return pages.text;
 }
 
 String _value(dom.Node node, String field, bool long) {

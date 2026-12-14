@@ -21,7 +21,8 @@ final class DiscoverySection {
 /// Owns a single homepage session. Late responses cannot cross reset/disposal.
 /// Aggregation appends category pages in rounds, preserving scroll position.
 final class DiscoveryController extends ChangeNotifier {
-  DiscoveryController({this.maxItems = 240});
+  DiscoveryController({this.maxItems = 240, this.concurrency});
+  final int Function()? concurrency;
   final int maxItems;
   final List<DiscoverySection> _sections = [];
   List<DiscoverySection> get sections => List.unmodifiable(_sections);
@@ -163,7 +164,9 @@ final class DiscoveryController extends ChangeNotifier {
                 : a.page.compareTo(b.page),
           );
         if (ready.isEmpty) break;
-        final batch = ready.take(aggregate ? 2 : 1).toList();
+        final batch = ready
+            .take(aggregate ? (concurrency?.call() ?? 2).clamp(1, 6) : 1)
+            .toList();
         final results = await Future.wait(
           batch.map((cursor) async {
             try {

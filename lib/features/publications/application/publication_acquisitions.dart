@@ -1,3 +1,4 @@
+import '../../settings/domain/task_pool.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -9,8 +10,10 @@ import '../data/publication_share_provider.dart';
 import '../data/publication_sources.dart';
 import '../data/publication_store.dart';
 import '../data/publication_transfer.dart';
+import '../data/website_prelogin.dart';
 import '../domain/acquisition_task.dart';
 import '../domain/publication.dart';
+import '../domain/publication_original_file.dart';
 import 'publication_discovery.dart';
 
 typedef _BoundShareAccess = ({
@@ -41,6 +44,8 @@ final class PublicationAcquisitions {
     this.reloadPolicy,
     this.checkDownload,
     this.activity,
+    this.websitePrelogin,
+    this.background = false,
   });
   final PublicationStore store;
   final PublicationDiscovery discovery;
@@ -50,47 +55,70 @@ final class PublicationAcquisitions {
   final Future<void> Function()? reloadPolicy;
   final Future<void> Function()? checkDownload;
   final void Function()? activity;
-  final _owner = '$pid:${newPublicationId()}';
-  final _pending = <String, _BoundShareAccess?>{};
+  final WebsitePrelogin? websitePrelogin;
+  final bool background;
+  late final _owner =
+      '$pid:${background ? 'worker' : 'foreground'}:${newPublicationId()}';
+  final _pending =
+      <
+        String,
+        ({_BoundShareAccess? access, int? generation, Future<void> ready})
+      >{};
+  Future<void>? _cancelPending;
   final _active = <String, (CancellationToken, Future<void>)>{};
   bool _closing = false;
+  Future<void>? _modulePause;
   PublicationProblem? _cancelReason;
 
-  Future<void> recover({bool oldHostOnly = true}) async {
-    await store.initialize();
-    await store.db.write(
-      'UPDATE publication_tasks SET owner=NULL,state=\'paused\' '
-      'WHERE owner IS NOT NULL${oldHostOnly ? " AND owner NOT LIKE ?" : ""}',
-      [if (oldHostOnly) '$pid:%'],
-    );
-  }
+  Future<void> recover({bool oldHostOnly = true}) =>
+      store.recoverTasks(pid, workerRestart: !oldHostOnly);
 
-  void start(
+  Future<void> start(
     String id, {
+    int? generation,
     String? code,
     String? codeFor,
     String? baiduAccessToken,
   }) {
-    if (_closing || _active.containsKey(id) || _pending.containsKey(id)) return;
-    _pending[id] = codeFor == null || (code == null && baiduAccessToken == null)
+    if (_closing ||
+        _modulePause != null ||
+        _active.containsKey(id) ||
+        _pending.containsKey(id)) {
+      return _pending[id]?.ready ?? Future<void>.value();
+    }
+    final access = codeFor == null || (code == null && baiduAccessToken == null)
         ? null
         : (code: code, baiduAccessToken: baiduAccessToken, candidate: codeFor);
+    final ready = store.markQueued(id, _owner, generation);
+    unawaited(ready.catchError((Object _) {}));
+    _pending[id] = (access: access, generation: generation, ready: ready);
     if (_active.isEmpty) _cancelReason = null;
     _pump();
+    return ready;
   }
 
   void _pump() {
-    while (!_closing && _active.length < 2 && _pending.isNotEmpty) {
+    while (!_closing &&
+        _modulePause == null &&
+        _active.length < discovery.limit(TaskPool.publicationJobs) &&
+        _pending.isNotEmpty) {
       final next = _pending.entries.first;
       final id = next.key;
       final access = next.value;
       _pending.remove(id);
       final token = CancellationToken();
-      final future = _run(id, access, token).whenComplete(() {
-        _active.remove(id);
-        _pump();
-        activity?.call();
-      });
+      final future =
+          _run(
+            id,
+            access.access,
+            token,
+            ready: access.ready,
+            generation: access.generation,
+          ).whenComplete(() {
+            _active.remove(id);
+            _pump();
+            activity?.call();
+          });
       _active[id] = (token, future);
       unawaited(future.catchError((Object _, StackTrace _) {}));
     }
@@ -105,7 +133,8 @@ final class PublicationAcquisitions {
   ) async {
     parent.check();
     if (_closing ||
-        _active.length >= 2 ||
+        _modulePause != null ||
+        _active.length >= discovery.limit(TaskPool.publicationJobs) ||
         _active.containsKey(task.id) ||
         _pending.containsKey(task.id)) {
       throw const PublicationFailure(PublicationProblem.downloadSlotsBusy);
@@ -136,14 +165,14 @@ final class PublicationAcquisitions {
     if (task == null || (generation != null && task.generation != generation)) {
       return;
     }
-    _pending.remove(id);
+    await _pending.remove(id)?.ready;
     final running = _active[id];
     if (running != null) {
       running.$1.cancel();
       await running.$2;
     }
     await store.db.write(
-      "UPDATE publication_tasks SET state='paused' "
+      "UPDATE publication_tasks SET state='paused',queued_by=NULL "
       "WHERE id=? AND generation=? AND state='waiting' AND owner IS NULL AND problem IS NULL",
       [id, task.generation],
     );
@@ -151,16 +180,78 @@ final class PublicationAcquisitions {
 
   void cancelRunning({PublicationProblem? reason}) {
     _cancelReason = reason ?? _cancelReason;
-    _pending.clear();
+    if (_pending.isNotEmpty) {
+      final cancelled = Map.of(_pending);
+      _pending.clear();
+      final previous = _cancelPending;
+      _cancelPending = () async {
+        await previous;
+        for (final entry in cancelled.entries) {
+          await entry.value.ready;
+          await _pauseQueued(entry.key);
+        }
+      }();
+      unawaited(_cancelPending!.catchError((Object _) {}));
+    }
     for (final running in _active.values) {
       running.$1.cancel();
     }
   }
 
+  Future<void> waitForModulePause() async => await _modulePause;
+
+  Future<void> pauseModule() =>
+      _modulePause ??= _pauseAll().whenComplete(() => _modulePause = null);
+
+  Future<void> _pauseQueued(String id) => store.db.write(
+    "UPDATE publication_tasks SET state='paused',queued_by=NULL "
+    "WHERE id=? AND state='waiting' AND owner IS NULL AND queued_by=? AND problem IS NULL",
+    [id, _owner],
+  );
+
+  Future<void> _pauseAll() async {
+    cancelRunning();
+    await Future.wait([
+      ?_cancelPending,
+      ..._active.values.map((item) => item.$2),
+    ]);
+    activity?.call();
+  }
+
   Future<void> close() async {
     _closing = true;
-    cancelRunning();
-    await Future.wait(_active.values.map((item) => item.$2));
+    await _pauseAll();
+    await _modulePause;
+  }
+
+  Future<AcquisitionTask?> _claim(
+    String id,
+    CancellationToken token,
+    _WebsiteRetry? website,
+    Future<void>? ready,
+    int? generation,
+  ) async {
+    await ready;
+    while (!token.isCancelled) {
+      try {
+        return await store.claim(
+          id,
+          _owner,
+          generation: generation,
+          limit: discovery.limit(TaskPool.publicationJobs),
+          websiteSelection: website?.selection,
+        );
+      } on PublicationFailure catch (error) {
+        if (website != null ||
+            error.problem != PublicationProblem.downloadSlotsBusy) {
+          rethrow;
+        }
+        // The other engine has its own SQLite connection and change stream.
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+    }
+    await _pauseQueued(id);
+    return null;
   }
 
   Future<void> _run(
@@ -168,16 +259,16 @@ final class PublicationAcquisitions {
     _BoundShareAccess? access,
     CancellationToken token, {
     _WebsiteRetry? website,
+    Future<void>? ready,
+    int? generation,
   }) async {
     final AcquisitionTask? claimed;
     try {
-      claimed = await store.claim(
-        id,
-        _owner,
-        websiteSelection: website?.selection,
-      );
+      claimed = await _claim(id, token, website, ready, generation);
     } catch (_) {
-      if (website == null) await store.failUnclaimedTask(id);
+      if (website == null) {
+        await store.failUnclaimedTask(id, _owner, generation);
+      }
       rethrow;
     }
     if (claimed == null) {
@@ -186,60 +277,57 @@ final class PublicationAcquisitions {
       }
       return;
     }
-    final task = claimed;
+    await _process(claimed, access, token, website);
+  }
+
+  Future<void> _process(
+    AcquisitionTask task,
+    _BoundShareAccess? access,
+    CancellationToken token,
+    _WebsiteRetry? website,
+  ) async {
     final failures = [...task.failures];
     final cooldowns = _savedCooldowns(task);
     var index = task.selected;
-    var received = task.received;
-    int? total = task.total;
+    final progress = _AcquisitionProgress(store, task, failures, activity);
     var settled = false;
     try {
       for (; index < task.candidates.length; index++) {
         final candidate = task.candidates[index];
         final group = _requestGroup(candidate.link);
         try {
+          token.check();
           await _beginCandidate(task, index, failures, cooldowns[group]);
-          var progressSeen = false;
-          received = await _acquireCandidate(
+          progress.startCandidate(index);
+          final acquired = await _acquireCandidate(
             task,
             candidate,
             access?.candidate == candidate.id ? access : null,
             token,
-            (count, length) async {
-              if (progressSeen &&
-                  count < received &&
-                  received <= (length ?? count) &&
-                  count != 0 &&
-                  length == total) {
-                return;
-              }
-              progressSeen = true;
-              received = count;
-              total = length;
-              await store.updateTask(
-                task,
-                AcquisitionState.downloading,
-                selected: index,
-                received: received,
-                total: total,
-                failures: failures,
-              );
-              activity?.call();
-            },
+            progress.report,
             website: website?.resolve,
           );
+          token.check();
+          await store.requireClaim(task);
+          progress.received = acquired.bytes;
           await store.updateTask(
             task,
             AcquisitionState.downloaded,
             selected: index,
-            received: received,
-            total: received,
+            received: progress.received,
+            total: progress.received,
             failures: failures,
+            archiveEvidence: acquired.archive,
           );
           settled = true;
           return;
         } catch (error) {
           if (error is RequestCancelled) rethrow;
+          token.check();
+          if (error is PublicationFailure &&
+              error.problem == PublicationProblem.moduleDisabled) {
+            throw const RequestCancelled();
+          }
           final failure = classify(error);
           if (failure.retryAt != null) {
             cooldowns[group] = PublicationFailure(
@@ -260,19 +348,19 @@ final class PublicationAcquisitions {
               _endsAcquisition(failure.problem)) {
             await store.updateTask(
               task,
-              _failureState(failure.problem, received),
+              _failureState(failure.problem, progress.received),
               selected: index,
-              received: received,
-              total: total,
+              received: progress.received,
+              total: progress.total,
               failures: failures,
               failure: failure,
             );
             settled = true;
             return;
           }
+          await store.requireClaim(task);
           await _prepareFallback(task, failures);
-          received = 0;
-          total = null;
+          progress.reset();
         }
       }
     } on RequestCancelled {
@@ -281,8 +369,8 @@ final class PublicationAcquisitions {
         task,
         AcquisitionState.paused,
         selected: index,
-        received: received,
-        total: total,
+        received: progress.received,
+        total: progress.total,
         failures: failures,
         failure: reason == null ? null : PublicationFailure(reason),
       );
@@ -359,7 +447,7 @@ final class PublicationAcquisitions {
     ]);
   }
 
-  Future<int> _acquireCandidate(
+  Future<({int bytes, PublicationArchiveEvidence? archive})> _acquireCandidate(
     AcquisitionTask task,
     AcquisitionCandidate candidate,
     _BoundShareAccess? access,
@@ -378,6 +466,7 @@ final class PublicationAcquisitions {
       await reloadPolicy?.call();
       check();
       await checkDownload?.call();
+      await store.requireClaim(task);
       check();
       if (candidate.source == 'manual') return null;
       final source = await discovery.enabledSource(candidate.source);
@@ -403,8 +492,9 @@ final class PublicationAcquisitions {
         previous?.problem == PublicationProblem.rateLimit &&
         previous?.candidate == task.selected &&
         candidate.id == task.candidate.id;
+    PublicationArchiveEvidence? archive;
     final path = await _download(
-      task.id,
+      task,
       candidate,
       source,
       access?.code ?? candidate.publishedAccess?.code,
@@ -418,13 +508,14 @@ final class PublicationAcquisitions {
       allowRanges: website == null && !limited,
       website: website,
       baiduAccessToken: access?.baiduAccessToken,
+      onArchive: (evidence) => archive = evidence,
     );
     await reauthorize();
-    return path.length();
+    return (bytes: await path.length(), archive: archive);
   }
 
   Future<File> _download(
-    String id,
+    AcquisitionTask task,
     AcquisitionCandidate candidate,
     PublicationSource? source,
     String? code,
@@ -434,9 +525,13 @@ final class PublicationAcquisitions {
     required bool allowRanges,
     WebsiteDownloadResolver? website,
     String? baiduAccessToken,
+    required void Function(PublicationArchiveEvidence) onArchive,
   }) async {
+    final automatic = website == null ? websitePrelogin : null;
+    var automaticAttempted = false;
     for (var attempt = 0; ; attempt++) {
       PublicationDownload? resolved;
+      var canSignIn = false;
       try {
         resolved = await (website == null
             ? resolver.resolve(
@@ -447,16 +542,37 @@ final class PublicationAcquisitions {
                 baiduAccessToken: baiduAccessToken,
               )
             : website(candidate, source, token));
+        if (automatic != null && automatic.eligible(candidate.link, resolved)) {
+          resolved = await automatic.bind(candidate.link, resolved);
+          check();
+          canSignIn = resolved.preloginPage != null;
+        }
+        await store.requireClaim(task);
         return await transfer.download(
-          id,
+          task.id,
           candidate,
           resolved,
           token,
           progress,
           check,
           allowRanges: allowRanges && resolved.allowRanges,
+          onArchive: onArchive,
         );
       } catch (error) {
+        if (!automaticAttempted &&
+            canSignIn &&
+            error is PublicationFailure &&
+            const {
+              PublicationProblem.login,
+              PublicationProblem.guestLimit,
+            }.contains(error.problem)) {
+          automaticAttempted = true;
+          check();
+          if (await automatic!.signIn(candidate.link, token)) {
+            check();
+            continue;
+          }
+        }
         final refresh =
             website == null &&
             resolved?.guest != null &&
@@ -501,4 +617,50 @@ final class PublicationAcquisitions {
     ),
     _ => const PublicationFailure(PublicationProblem.network),
   };
+}
+
+final class _AcquisitionProgress {
+  _AcquisitionProgress(this.store, this.task, this.failures, this.activity)
+    : received = task.received,
+      total = task.total;
+  final PublicationStore store;
+  final AcquisitionTask task;
+  final List<CandidateFailure> failures;
+  final void Function()? activity;
+  int received;
+  int? total;
+  late int index;
+  bool _seen = false;
+
+  void startCandidate(int selected) {
+    index = selected;
+    _seen = false;
+  }
+
+  void reset() {
+    received = 0;
+    total = null;
+  }
+
+  Future<void> report(int count, int? length) async {
+    if (_seen &&
+        count < received &&
+        received <= (length ?? count) &&
+        count != 0 &&
+        length == total) {
+      return;
+    }
+    _seen = true;
+    received = count;
+    total = length;
+    await store.updateTask(
+      task,
+      AcquisitionState.downloading,
+      selected: index,
+      received: received,
+      total: total,
+      failures: failures,
+    );
+    activity?.call();
+  }
 }

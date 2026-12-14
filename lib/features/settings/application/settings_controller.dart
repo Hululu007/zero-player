@@ -1,8 +1,13 @@
 import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 
+import '../../../core/network/cancellation_token.dart';
 import '../../../core/persistence/app_database.dart';
+import '../../../core/persistence/installation_metadata.dart';
 import '../domain/app_fonts.dart';
+import '../domain/book_parallelism.dart';
+import '../domain/task_pool.dart';
 import '../domain/settings_validation.dart';
 
 final class UserSettings {
@@ -11,11 +16,23 @@ final class UserSettings {
     this.font = 'xiaolai',
     this.startFullscreen = true,
     this.navigationGuideSeen = false,
+    this.appHome = '/discover',
+    this.cinemaEnabled = true,
+    this.liveEnabled = true,
+    this.radioEnabled = true,
+    this.musicEnabled = true,
+    this.cloudResourcesEnabled = true,
+    this.localVideoEnabled = true,
+    this.networkNovelsEnabled = true,
+    this.networkComicsEnabled = true,
+    this.networkAudiobooksEnabled = true,
     this.manualLoadCount = 48,
     this.mode = 'auto',
     this.autoplay = true,
     this.cache = true,
     this.cacheMiB = 512,
+    this.taskLimits = const {},
+    this.bookParallelism = const BookParallelism(),
     this.bookCoverCacheMiB = 32,
     this.episodeCacheMiB = 256,
     this.prefetchSegments = 3,
@@ -37,8 +54,15 @@ final class UserSettings {
     this.searchConcurrency = 8,
     this.probeConcurrency = 8,
     this.lineProbeConcurrency = 8,
-    this.backgroundProbe = true,
+    this.radioAutoRefresh = false,
+    this.liveAutoRefresh = false,
+    this.subscriptionAutoRefresh = false,
+    this.publicationAutoCheckEnabled = false,
+    this.cinemaPickerAutoCheck = false,
+    this.backgroundProbe = false,
     this.bookSiteAutoCheck = false,
+    this.publicationAutomaticImport = true,
+    this.publicationsEnabled = true,
     this.bookAggregateCertificateExceptions = false,
     this.autoDownloadFallback = true,
     this.multiSourceDownload = false,
@@ -53,11 +77,27 @@ final class UserSettings {
   final String font;
   final bool startFullscreen;
   final bool navigationGuideSeen;
+  final String appHome;
+  final bool cinemaEnabled, liveEnabled, radioEnabled, musicEnabled;
+  final bool cloudResourcesEnabled;
+  final bool localVideoEnabled;
+  final bool networkNovelsEnabled,
+      networkComicsEnabled,
+      networkAudiobooksEnabled;
   final int manualLoadCount;
   final String mode;
   final bool autoplay;
   final bool cache;
   final int cacheMiB;
+  final BookParallelism bookParallelism;
+  final Map<TaskPool, int> taskLimits;
+  int limit(TaskPool pool) => switch (pool) {
+    TaskPool.searchConcurrency => searchConcurrency,
+    TaskPool.probeConcurrency => probeConcurrency,
+    TaskPool.lineProbeConcurrency => lineProbeConcurrency,
+    TaskPool.downloadConcurrency => downloadConcurrency,
+    _ => taskLimits[pool] ?? pool.initial,
+  };
   final int bookCoverCacheMiB;
   final int episodeCacheMiB;
   final int prefetchSegments;
@@ -78,8 +118,15 @@ final class UserSettings {
   final int searchConcurrency;
   final int probeConcurrency;
   final int lineProbeConcurrency;
+  final bool radioAutoRefresh;
+  final bool liveAutoRefresh;
+  final bool subscriptionAutoRefresh;
+  final bool publicationAutoCheckEnabled;
+  final bool cinemaPickerAutoCheck;
   final bool backgroundProbe;
   final bool bookSiteAutoCheck;
+  final bool publicationAutomaticImport;
+  final bool publicationsEnabled;
   final bool bookAggregateCertificateExceptions;
   final bool autoDownloadFallback;
   final bool multiSourceDownload;
@@ -94,11 +141,23 @@ final class UserSettings {
     'font': font,
     'startFullscreen': startFullscreen,
     'navigationGuideSeen': navigationGuideSeen,
+    'appHome': appHome,
+    'cinemaEnabled': cinemaEnabled,
+    'liveEnabled': liveEnabled,
+    'radioEnabled': radioEnabled,
+    'musicEnabled': musicEnabled,
+    'cloudResourcesEnabled': cloudResourcesEnabled,
+    'localVideoEnabled': localVideoEnabled,
+    'networkNovelsEnabled': networkNovelsEnabled,
+    'networkComicsEnabled': networkComicsEnabled,
+    'networkAudiobooksEnabled': networkAudiobooksEnabled,
     'manualLoadCount': manualLoadCount,
     'mode': mode,
     'autoplay': autoplay,
     'cache': cache,
     'cacheMiB': cacheMiB,
+    'bookParallelism': bookParallelism.toJson(),
+    for (final entry in taskLimits.entries) entry.key.name: entry.value,
     'bookCoverCacheMiB': bookCoverCacheMiB,
     'episodeCacheMiB': episodeCacheMiB,
     'prefetchSegments': prefetchSegments,
@@ -120,8 +179,15 @@ final class UserSettings {
     'searchConcurrency': searchConcurrency,
     'probeConcurrency': probeConcurrency,
     'lineProbeConcurrency': lineProbeConcurrency,
+    'radioAutoRefresh': radioAutoRefresh,
+    'liveAutoRefresh': liveAutoRefresh,
+    'subscriptionAutoRefresh': subscriptionAutoRefresh,
+    'publicationAutoCheckEnabled': publicationAutoCheckEnabled,
+    'cinemaPickerAutoCheck': cinemaPickerAutoCheck,
     'backgroundProbe': backgroundProbe,
     'bookSiteAutoCheck': bookSiteAutoCheck,
+    'publicationAutomaticImport': publicationAutomaticImport,
+    'publicationsEnabled': publicationsEnabled,
     'bookAggregateCertificateExceptions': bookAggregateCertificateExceptions,
     'autoDownloadFallback': autoDownloadFallback,
     'multiSourceDownload': multiSourceDownload,
@@ -137,19 +203,33 @@ final class UserSettings {
     font: appFontPreference(map['font']),
     startFullscreen: map['startFullscreen'] != false,
     navigationGuideSeen: map['navigationGuideSeen'] == true,
+    appHome: stringSettingChoice('appHome', map['appHome'], '/discover'),
+    cinemaEnabled: map['cinemaEnabled'] != false,
+    liveEnabled: map['liveEnabled'] != false,
+    radioEnabled: map['radioEnabled'] != false,
+    musicEnabled: map['musicEnabled'] != false,
+    cloudResourcesEnabled: map['cloudResourcesEnabled'] != false,
+    localVideoEnabled: map['localVideoEnabled'] != false,
+    networkNovelsEnabled: map['networkNovelsEnabled'] != false,
+    networkComicsEnabled: map['networkComicsEnabled'] != false,
+    networkAudiobooksEnabled: map['networkAudiobooksEnabled'] != false,
     manualLoadCount: ((map['manualLoadCount'] as num?)?.toInt() ?? 48).clamp(
       12,
       240,
     ),
-    theme: {'cinema', 'dark', 'light', 'system'}.contains(map['theme'])
-        ? map['theme'] as String
-        : 'system',
-    mode: {'auto', 'television'}.contains(map['mode'])
-        ? map['mode'] as String
-        : 'auto',
+    theme: stringSettingChoice('theme', map['theme'], 'system'),
+    mode: stringSettingChoice('mode', map['mode'], 'auto'),
     autoplay: map['autoplay'] != false,
     cache: map['cache'] != false,
     cacheMiB: ((map['cacheMiB'] as num?)?.toInt() ?? 512).clamp(64, 16384),
+    taskLimits: Map.unmodifiable({
+      for (final pool in TaskPool.values)
+        if (!TaskPool.existing.contains(pool))
+          if ((map[pool.name] ?? map[TaskPool.inherited[pool]?.name])
+              case final int n)
+            pool: n.clamp(1, pool.maximum),
+    }),
+    bookParallelism: BookParallelism.from(map['bookParallelism']),
     bookCoverCacheMiB: ((map['bookCoverCacheMiB'] as num?)?.toInt() ?? 32)
         .clamp(0, 128),
     episodeCacheMiB: ((map['episodeCacheMiB'] as num?)?.toInt() ?? 256).clamp(
@@ -173,25 +253,24 @@ final class UserSettings {
     filterKeywords: map['filterKeywords'] != false,
     filterSkipSeconds: ((map['filterSkipSeconds'] as num?)?.toInt() ?? 20)
         .clamp(1, 120),
-    filterStrategy:
-        {
-          'conservative',
-          'aggressive',
-          'confirm',
-        }.contains(map['filterStrategy'])
-        ? map['filterStrategy'] as String
-        : 'conservative',
+    filterStrategy: stringSettingChoice(
+      'filterStrategy',
+      map['filterStrategy'],
+      'conservative',
+    ),
     filterAdult: map['filterAdult'] != false,
-    recommendation: {'douban', 'off'}.contains(map['recommendation'])
-        ? map['recommendation'] as String
-        : 'douban',
+    recommendation: stringSettingChoice(
+      'recommendation',
+      map['recommendation'],
+      'douban',
+    ),
     allowMetered: map['allowMetered'] == true,
     homeChannel:
         map['homeChannel'] is String &&
             (map['homeChannel'] as String).length <= 128
         ? map['homeChannel'] as String
         : '',
-    homeLayout: map['homeLayout'] == 'aggregate' ? 'aggregate' : 'single',
+    homeLayout: stringSettingChoice('homeLayout', map['homeLayout'], 'single'),
     searchConcurrency: ((map['searchConcurrency'] as num?)?.toInt() ?? 8).clamp(
       1,
       16,
@@ -202,8 +281,15 @@ final class UserSettings {
     ),
     lineProbeConcurrency: ((map['lineProbeConcurrency'] as num?)?.toInt() ?? 8)
         .clamp(1, 16),
-    backgroundProbe: map['backgroundProbe'] != false,
+    radioAutoRefresh: map['radioAutoRefresh'] == true,
+    liveAutoRefresh: map['liveAutoRefresh'] == true,
+    subscriptionAutoRefresh: map['subscriptionAutoRefresh'] == true,
+    publicationAutoCheckEnabled: map['publicationAutoCheckEnabled'] == true,
+    cinemaPickerAutoCheck: map['cinemaPickerAutoCheck'] == true,
+    backgroundProbe: map['backgroundProbe'] == true,
     bookSiteAutoCheck: map['bookSiteAutoCheck'] == true,
+    publicationAutomaticImport: map['publicationAutomaticImport'] != false,
+    publicationsEnabled: map['publicationsEnabled'] != false,
     bookAggregateCertificateExceptions:
         map['bookAggregateCertificateExceptions'] == true,
     autoDownloadFallback: map['autoDownloadFallback'] != false,
@@ -213,14 +299,16 @@ final class UserSettings {
     gestures: map['gestures'] != false,
     musicAggregate: map['musicAggregate'] != false,
     musicAutoFallback: map['musicAutoFallback'] != false,
-    musicSourceStrategy:
-        {'balanced', 'fastest', 'quality'}.contains(map['musicSourceStrategy'])
-        ? map['musicSourceStrategy'] as String
-        : 'balanced',
-    playerOrientation:
-        {'system', 'landscape', 'auto'}.contains(map['playerOrientation'])
-        ? map['playerOrientation'] as String
-        : 'system',
+    musicSourceStrategy: stringSettingChoice(
+      'musicSourceStrategy',
+      map['musicSourceStrategy'],
+      'balanced',
+    ),
+    playerOrientation: stringSettingChoice(
+      'playerOrientation',
+      map['playerOrientation'],
+      'system',
+    ),
   );
 }
 
@@ -239,7 +327,7 @@ final class SettingsController extends ChangeNotifier {
   final void Function()? authorizeAdultDisable, authorizeContentFilter;
   final Future<void> Function()? prepareAuthorization;
   UserSettings value = const UserSettings();
-  Future<void> _pending = Future.value();
+  late Future<void> _pending = Future.value();
   Future<void>? _closing;
   bool _disposed = false;
   Future<void> load() {
@@ -249,6 +337,27 @@ final class SettingsController extends ChangeNotifier {
     final operation = _pending.then((_) => _load());
     _pending = operation.catchError((Object _) {});
     return operation;
+  }
+
+  /// Revoking a preference stops only the automatic operation it authorized.
+  Future<void> runAutomatic(
+    bool Function(UserSettings) enabled,
+    Future<void> Function(CancellationToken) action,
+  ) async {
+    if (_disposed || _closing != null || !enabled(value)) return;
+    final token = CancellationToken();
+    void onChanged() {
+      if (!enabled(value)) token.cancel();
+    }
+
+    addListener(onChanged);
+    try {
+      await action(token);
+    } on RequestCancelled {
+      if (!token.isCancelled) rethrow;
+    } finally {
+      removeListener(onChanged);
+    }
   }
 
   Future<void> _load() async {
@@ -273,6 +382,17 @@ final class SettingsController extends ChangeNotifier {
         debugPrint('Ignoring invalid setting: $key');
       }
     }
+    // Fresh databases seed this key. Its absence identifies upgrades, including
+    // existing installations that never changed any settings or cinema channel.
+    final homePresent = rows.any((row) => row['key'] == 'appHome');
+    if (!values.containsKey('appHome')) {
+      final home = homePresent ? '/discover' : '/';
+      await db.write('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)', [
+        'appHome',
+        jsonEncode(home),
+      ]);
+      values['appHome'] = home;
+    }
     value = UserSettings.fromMap(values);
     if (!_disposed) notifyListeners();
   }
@@ -296,6 +416,11 @@ final class SettingsController extends ChangeNotifier {
     for (final entry in changes.entries) {
       validateSetting(entry.key, entry.value);
     }
+    for (final entry in TaskPool.inherited.entries) {
+      if (changes.containsKey(entry.value.name)) {
+        changes.putIfAbsent(entry.key.name, () => value.limit(entry.key));
+      }
+    }
     final next = UserSettings.fromMap({...value.toMap(), ...changes});
     await db.atomic(() async {
       _checkAdultFilter(changes);
@@ -305,15 +430,19 @@ final class SettingsController extends ChangeNotifier {
           [entry.key, jsonEncode(entry.value)],
         );
       }
-    }, tables: const {'settings'});
+      if (changes.containsKey('appHome')) {
+        await db.customStatement('DELETE FROM app_meta WHERE key=?', [
+          appHomeDefaultKey,
+        ]);
+      }
+    }, tables: {'settings', if (changes.containsKey('appHome')) 'app_meta'});
     value = next;
     if (!_disposed) notifyListeners();
   }
 
   void _checkAdultFilter(Map<String, Object> changes) {
     if ([
-      'backgroundProbe',
-      'bookSiteAutoCheck',
+      ...automaticCheckSettings,
       'bookAggregateCertificateExceptions',
     ].any(changes.containsKey)) {
       authorize?.call();

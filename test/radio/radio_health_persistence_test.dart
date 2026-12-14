@@ -42,7 +42,7 @@ void main() {
         await server.close();
         await db.close();
       });
-      final station = (await repository.load()).stations.single;
+      final station = (await repository.load(refresh: true)).stations.single;
       final health = LiveHealthRepository(db);
       await health.record(
         station,

@@ -1,10 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/network/media_http_client.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
+import 'package:zero_player/features/publications/application/cloud_resource_download.dart';
 import 'package:zero_player/features/publications/data/publication_http.dart';
 import 'package:zero_player/features/publications/data/publication_share.dart';
 import 'package:zero_player/features/publications/data/publication_space.dart';
@@ -18,6 +20,7 @@ import '../../test_support/publication_catalogue_fixture.dart';
 final _link = Uri.https('pan.baidu.com', '/s/1abcdefghijklmnopqrstuv');
 final _pdf = samplePdf();
 const _access = 'fixture-access-token';
+const _accountPath = '/资料/Reference.pdf';
 final _file = {
   'fs_id': '9007199254740997',
   'server_filename': 'Reference.pdf',
@@ -26,6 +29,62 @@ final _file = {
 };
 
 void main() {
+  test('cloud save reports a guest quota page as a source refusal', () {
+    return _withShare((shares, fixture) async {
+      final directory = await Directory.systemTemp.createTemp('baidu-quota-');
+      addTearDown(() => directory.delete(recursive: true));
+      final previous = FileSelectorPlatform.instance;
+      FileSelectorPlatform.instance = _AccountPicker(directory.path);
+      addTearDown(() => FileSelectorPlatform.instance = previous);
+      final service = CloudResourceDownload(shares, (_) {});
+      final file = (await service.inspect(_link, 'ab12')).single;
+      await expectLater(
+        service.save(_link, 'ab12', file, (_, _) {}),
+        _problem(PublicationProblem.guestLimit),
+      );
+      expect(await directory.list().toList(), isEmpty);
+      expect(fixture.requests.last.host, 'd.pcs.baidu.com');
+    }, guestQuotaPage: true);
+  });
+
+  test(
+    'Baidu account file saves through the official API without guest access',
+    () {
+      return _withShare((shares, fixture) async {
+        final directory = await Directory.systemTemp.createTemp(
+          'baidu-account-',
+        );
+        addTearDown(() => directory.delete(recursive: true));
+        final previous = FileSelectorPlatform.instance;
+        FileSelectorPlatform.instance = _AccountPicker(directory.path);
+        addTearDown(() => FileSelectorPlatform.instance = previous);
+        final authorized = <String>[];
+        final service = CloudResourceDownload(shares, authorized.add);
+        final result = await service.saveBaiduAccountFile(
+          _accountPath,
+          _access,
+          (_) {},
+        );
+        expect(await File(result!.path).readAsBytes(), _pdf);
+        expect(result.item.file.bytes, _pdf.length);
+        expect(authorized.any((text) => text.contains(_accountPath)), isTrue);
+        expect(fixture.requests.map((uri) => uri.path), [
+          '/rest/2.0/xpan/file',
+          '/rest/2.0/xpan/multimedia',
+          '/file',
+        ]);
+        await expectLater(
+          CloudResourceDownload(
+            shares,
+            (_) {},
+          ).saveBaiduAccountFile(_accountPath, 'invalid', (_) {}),
+          _problem(PublicationProblem.login),
+        );
+        expect(fixture.requests, hasLength(3));
+      }, downloadReply: {'errno': 0, 'list': 'client-only'});
+    },
+  );
+
   test(
     'Baidu verifies the code and binds the selected file to its download',
     () {
@@ -202,6 +261,7 @@ Future<void> _withShare(
   Future<void> Function(PublicationShareResolver, PublicationCatalogueFixture)
   run, {
   Map<String, Object?>? downloadReply,
+  bool guestQuotaPage = false,
 }) => withPublicationCatalogue(
   (fixture) async {
     final transport = MediaHttpClient();
@@ -216,10 +276,14 @@ Future<void> _withShare(
   },
   host: 'pan.baidu.com',
   extraHosts: const {'d.pcs.baidu.com'},
-  respond: (request) => _respond(request, downloadReply),
+  respond: (request) => _respond(request, downloadReply, guestQuotaPage),
 );
 
-Future<void> _respond(HttpRequest request, Map<String, Object?>? reply) async {
+Future<void> _respond(
+  HttpRequest request,
+  Map<String, Object?>? reply,
+  bool guestQuotaPage,
+) async {
   final response = request.response;
   final cookie = request.cookies.any((value) => value.name == 'BDCLND');
   if (request.uri.path == '/file') {
@@ -231,11 +295,40 @@ Future<void> _respond(HttpRequest request, Map<String, Object?>? reply) async {
       response.add(_pdf);
     } else {
       response.statusCode = HttpStatus.forbidden;
+      if (guestQuotaPage) {
+        response.headers.contentType = ContentType.html;
+        response.write('<p>已超过游客下载限制</p>');
+      }
     }
     await response.close();
     return;
   }
   final body = switch (request.uri.path) {
+    '/rest/2.0/xpan/file'
+        when request.uri.queryParameters['access_token'] == _access &&
+            request.uri.queryParameters['method'] == 'list' &&
+            request.uri.queryParameters['dir'] == '/资料' =>
+      {
+        'errno': 0,
+        'list': [
+          {..._file, 'path': _accountPath},
+        ],
+      },
+    '/rest/2.0/xpan/multimedia'
+        when request.uri.queryParameters['access_token'] == _access &&
+            request.uri.queryParameters['method'] == 'filemetas' &&
+            request.uri.queryParameters['dlink'] == '1' &&
+            request.uri.queryParameters['fsids'] == '[${_file['fs_id']}]' =>
+      {
+        'errno': 0,
+        'list': [
+          {
+            ..._file,
+            'path': _accountPath,
+            'dlink': 'https://d.pcs.baidu.com/file',
+          },
+        ],
+      },
     '/share/verify' => await _verify(request),
     '/share/list'
         when cookie && request.uri.queryParameters['dir'] == '/Books' =>
@@ -275,6 +368,17 @@ Future<void> _respond(HttpRequest request, Map<String, Object?>? reply) async {
     response.statusCode = HttpStatus.badRequest;
   }
   await response.close();
+}
+
+final class _AccountPicker extends FileSelectorPlatform {
+  _AccountPicker(this.path);
+  final String path;
+
+  @override
+  Future<String?> getDirectoryPath({
+    String? initialDirectory,
+    String? confirmButtonText,
+  }) async => path;
 }
 
 Future<Map> _verify(HttpRequest request) async {

@@ -4,25 +4,32 @@ import 'background_audio_session.dart';
 /// The desktop tray controls whichever audio feature was most recently active.
 final class BackgroundAudioGroup extends ChangeNotifier
     implements BackgroundAudioSession {
-  BackgroundAudioGroup(this.sessions) {
+  BackgroundAudioGroup(Iterable<BackgroundAudioSession> sessions) {
     for (final session in sessions) {
-      void changed() {
-        if (session.active && (session.playing || session.loading)) {
-          _current = session;
-        }
-        notifyListeners();
-      }
-
-      _listeners[session] = changed;
-      session.addListener(changed);
+      add(session);
     }
   }
-  final List<BackgroundAudioSession> sessions;
+
   final _listeners = <BackgroundAudioSession, VoidCallback>{};
   BackgroundAudioSession? _current;
   BackgroundAudioSession? get current => _current?.active == true
       ? _current
-      : sessions.where((session) => session.active).firstOrNull;
+      : _listeners.keys.where((session) => session.active).firstOrNull;
+
+  void add(BackgroundAudioSession session) {
+    if (_listeners.containsKey(session)) return;
+    void changed() {
+      if (session.active && (session.playing || session.loading)) {
+        _current = session;
+      }
+      notifyListeners();
+    }
+
+    _listeners[session] = changed;
+    session.addListener(changed);
+    if (session.active) changed();
+  }
+
   @override
   bool get active => current?.active ?? false;
   @override

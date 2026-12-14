@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../app/module_search.dart';
 import '../../../core/network/cancellation_token.dart';
 import '../../../core/platform/video_files.dart';
 import '../application/publication_module.dart';
@@ -42,6 +43,8 @@ final class CloudResourcesPage extends StatefulWidget {
 }
 
 final class _CloudResourcesPageState extends State<CloudResourcesPage> {
+  late final _access = _module.cloudAccess.value;
+  final _search = GlobalKey<CloudResourceSearchViewState>();
   final _linkField = TextEditingController();
   final _codeField = TextEditingController();
   final _progressClock = Stopwatch();
@@ -67,18 +70,38 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
   bool _catalogOpened = false;
 
   bool get _busy => _operation != null;
+  bool get _active => mounted && !_access.isCancelled && _module.cloudsEnabled;
   bool get _codeChanged =>
       _share != null && _codeField.text.trim() != _inspectedCode;
   bool get _canDownload => !_busy && !_codeChanged;
   PublicationModule get _module => widget.module;
+  bool get _canManageAccounts =>
+      _active &&
+      !_module.policy.supervision.enabled &&
+      !_module.policy.supervision.corrupted;
 
   @override
   void dispose() {
-    _module.cloudResources.cancel();
+    if (!_access.isCancelled) _module.cloudResources.cancel();
     _linkField.dispose();
     _codeField.dispose();
     super.dispose();
   }
+
+  Widget _guardOverlay(Widget child) => ListenableBuilder(
+    listenable: _module.cloudAccess,
+    child: child,
+    builder: (context, content) {
+      if (_active) return content!;
+      final route = ModalRoute.of(context);
+      if (route != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (route.isActive) route.navigator?.removeRoute(route);
+        });
+      }
+      return const SizedBox.shrink();
+    },
+  );
 
   void _invalidate() {
     _share = null;
@@ -93,30 +116,45 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
     _savedFiles = const [];
   }
 
-  Future<void> _run(String operation, Future<void> Function() action) async {
-    if (_busy) return;
+  Future<void> _run(
+    String operation,
+    Future<void> Function() action, {
+    bool shareHelp = true,
+  }) async {
+    if (!_active || _busy) return;
     setState(() {
       _operation = operation;
       _message = null;
       _savedPath = null;
       _savedFiles = const [];
+      _received = 0;
       _total = null;
     });
     try {
       await action();
     } catch (error) {
-      if (!mounted) return;
-      setState(() => _message = _errorMessage(error));
-      if (error case PublicationFailure(:final problem)) {
-        final link =
-            _share?.link ??
-            publicationShareInputs(_linkField.text).singleOrNull?.link;
-        if (link != null) {
-          await showBaiduTokenGuideOnce(context, _module, link, problem);
-        }
+      if (!mounted || !_active) return;
+      final link = shareHelp
+          ? (_share?.link ??
+                publicationShareInputs(_linkField.text).singleOrNull?.link)
+          : null;
+      final problem = error is PublicationFailure ? error.problem : null;
+      final hint = link != null && problem != null
+          ? _shareAccountHint(link, problem)
+          : '';
+      setState(() => _message = '${_errorMessage(error)}$hint');
+      if (link != null && problem != null) {
+        await showBaiduTokenGuideOnce(
+          context,
+          _module,
+          link,
+          problem,
+          allowed: _shareGuideAllowed,
+          wrap: _guardOverlay,
+        );
       }
     } finally {
-      if (mounted) setState(() => _operation = null);
+      if (_active) setState(() => _operation = null);
     }
   }
 
@@ -124,17 +162,30 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
     Uri link,
     String? code,
     CancellationToken token,
-  ) {
-    _module.library.requireImport(link.host);
-    return _module.shares.inspectTree(link, code, token, preview: true);
+  ) async {
+    _access.check();
+    _module.requireCloudAccess(link.host);
+    final detach = _access.listen(token.cancel);
+    try {
+      final listing = await _module.cloudShares.inspectTree(
+        link,
+        code,
+        token,
+        preview: true,
+      );
+      token.check();
+      return listing;
+    } finally {
+      detach();
+    }
   }
 
   Future<void> _inspect() => _run('正在解析分享', () async {
     final share = _requestedShare();
     _attemptedShareLink = share.link;
     if (isBaiduPublicationShare(share.link)) {
-      _module.library.requireImport(share.link.host);
-      _module.shares.http.authorize(
+      _module.requireCloudAccess(share.link.host);
+      _module.cloudShares.http.authorize(
         baiduPublicationSharePage(share.link, share.code),
       );
     }
@@ -142,7 +193,7 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
       share.link,
       share.code,
     );
-    if (!mounted) return;
+    if (!_active) return;
     final sameShare = _share?.link == share.link;
     final selected = {if (sameShare) ..._selected.map(_fileKey)};
     setState(() {
@@ -177,46 +228,130 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
   }
 
   Future<void> _manageAccounts() async {
-    void authorize() => _module.library.requireImport('网盘账号管理');
-    if (_module.policy.supervision.enabled ||
-        _module.policy.supervision.corrupted) {
-      return;
+    void authorize() {
+      _access.check();
+      _module.requireCloudAccess('网盘账号管理');
     }
-    await showCloudDriveAccounts(context, _module.cloudAccounts, authorize);
-    if (mounted) setState(() {});
+
+    if (!_canManageAccounts) return;
+    await showCloudDriveAccounts(
+      context,
+      _module.cloudAccounts,
+      authorize,
+      _module.cloudPrelogin,
+      wrap: _guardOverlay,
+    );
+    if (_active) setState(() {});
+  }
+
+  Future<void> _saveAccountFile({bool quark = false}) async {
+    if (_busy || !_canManageAccounts) return;
+    final accounts = _module.cloudAccounts;
+    Object? session() => quark ? accounts.quark : accounts.baiduToken;
+    if (session() == null) await _manageAccounts();
+    if (!mounted || !_canManageAccounts) return;
+    final account = session();
+    if (account == null) return;
+    final service = quark ? '夸克' : '百度';
+    final path = await _promptAccountPath(service);
+    if (!mounted || !_canManageAccounts || path == null || path.isEmpty) return;
+    if (session() != account) return;
+    await _run('正在查找$service网盘账号文件', () async {
+      _progressClock
+        ..reset()
+        ..start();
+      final result = quark
+          ? await _module.cloudResources.saveQuarkAccountFile(
+              path,
+              accounts.quark!,
+              _progress,
+            )
+          : await _module.cloudResources.saveBaiduAccountFile(
+              path,
+              accounts.baiduToken!,
+              _progress,
+            );
+      if (!_active || result == null) return;
+      setState(() {
+        _message = '已下载 1 个文件';
+        _savedPath = result.destination;
+        _savedFiles = [(item: result.item, path: result.path)];
+      });
+    }, shareHelp: false);
+  }
+
+  Future<String?> _promptAccountPath(String service) {
+    var input = '';
+    return showDialog<String>(
+      context: context,
+      builder: (dialog) => _guardOverlay(
+        AlertDialog(
+          title: Text('下载$service网盘账号文件'),
+          scrollable: true,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('分享受限时，先在$service网盘中将文件转存到自己的账号，再填写转存后的完整路径。'),
+              TextField(
+                decoration: const InputDecoration(
+                  labelText: '网盘文件路径',
+                  hintText: '/资料/文件.zip',
+                ),
+                onChanged: (value) => input = value,
+                onSubmitted: (value) => Navigator.pop(dialog, value.trim()),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, input.trim()),
+              child: const Text('查找并下载'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<({String? token})?> _downloadAccess(Uri link) async {
     if (PublicationShareProvider.of(link) == PublicationShareProvider.tianyi &&
         _module.cloudAccounts.tianyi == null) {
       await _manageAccounts();
-      if (!mounted || _module.cloudAccounts.tianyi == null) return null;
+      if (!mounted || !_active || _module.cloudAccounts.tianyi == null) {
+        return null;
+      }
     }
     final token = _module.cloudAccounts.baiduToken;
     if (token != null && isBaiduPublicationShare(link)) return (token: token);
-    return choosePublicationDownloadAccess(context, link);
+    return choosePublicationDownloadAccess(context, link, wrap: _guardOverlay);
   }
 
   Future<void> _addToLibrary(PublicationSharedFile file) =>
       _run('正在创建图书下载任务', () async {
         final share = _share;
-        if (share == null) return;
+        if (share == null || widget.onOpenTasks == null) return;
         final access = await _downloadAccess(share.link);
-        if (access == null || !mounted) return;
+        if (access == null || !_active || widget.onOpenTasks == null) return;
         await _module.workflow.addSharedFile(
           share.link,
           file,
           code: share.code,
           baiduAccessToken: access.token,
+          entryAccess: _access,
         );
-        if (mounted) widget.onOpenTasks?.call();
+        if (_active) widget.onOpenTasks?.call();
       });
 
   Future<void> _save(List<CloudShareItem> items) => _run('选择目录并检查空间', () async {
     final share = _share;
     if (share == null || items.isEmpty) return;
     final access = await _downloadAccess(share.link);
-    if (access == null || !mounted) return;
+    if (access == null || !_active) return;
     _progressClock
       ..reset()
       ..start();
@@ -227,9 +362,12 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
       _progress,
       baiduAccessToken: access.token,
     );
-    if (!mounted || result == null) return;
+    if (!mounted || !_active || result == null) return;
     final completed = result.saved.length;
     final failure = result.failure;
+    final accountHint = failure is PublicationFailure
+        ? _shareAccountHint(share.link, failure.problem)
+        : '';
     setState(() {
       _selected.removeAll(result.saved);
       if (failure != null) {
@@ -238,7 +376,7 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
       _message = failure == null
           ? '已下载 $completed 个文件'
           : '已保存 $completed / ${items.length} 个文件。\n'
-                '${items[completed].file.name}：${_errorMessage(failure)}';
+                '${items[completed].file.name}：${_errorMessage(failure)}$accountHint';
       _savedPath = result.destination;
       _savedFiles = [
         for (final (index, item) in result.saved.indexed)
@@ -246,7 +384,14 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
       ];
     });
     if (failure case PublicationFailure(:final problem)) {
-      await showBaiduTokenGuideOnce(context, _module, share.link, problem);
+      await showBaiduTokenGuideOnce(
+        context,
+        _module,
+        share.link,
+        problem,
+        allowed: _shareGuideAllowed,
+        wrap: _guardOverlay,
+      );
     }
   });
 
@@ -264,12 +409,13 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
       folder ? '选择要定位的文件' : '选择要打开的文件',
       files,
       (entry) => [...entry.item.folders, entry.item.file.name].join(' / '),
+      wrap: _guardOverlay,
     );
-    if (!mounted || file == null) return;
+    if (!_active || file == null) return;
     try {
-      _module.library.requireImport(file.item.file.name);
+      _module.requireCloudAccess(file.item.file.name);
       for (final name in file.item.folders) {
-        _module.library.requireImport(name);
+        _module.requireCloudAccess(name);
       }
       if (Platform.isAndroid) {
         await VideoFiles.openCloudResource(destination, file.path);
@@ -282,12 +428,24 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
         throw const FormatException('无法打开已保存的文件');
       }
     } catch (_) {
-      if (mounted) setState(() => _message = '无法打开已保存的文件或目录');
+      if (_active) setState(() => _message = '无法打开已保存的文件或目录');
     }
   }
 
+  String _shareAccountHint(Uri link, PublicationProblem problem) {
+    if (isBaiduTokenRefusal(link, problem)) {
+      return '\n可打开官方分享页验证或转存。转存后可用「下载百度账号文件」。';
+    }
+    if (PublicationShareProvider.of(link) == PublicationShareProvider.quark &&
+        (problem == PublicationProblem.guestLimit ||
+            problem == PublicationProblem.login)) {
+      return '\n请打开夸克分享页登录并转存，随后选择「下载夸克账号文件」。';
+    }
+    return '';
+  }
+
   void _progress(CloudBatchProgress progress) {
-    if (!mounted) return;
+    if (!_active) return;
     final (
       index: index,
       count: count,
@@ -314,7 +472,7 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
   }
 
   Future<void> _select(Uri link, [String? code]) async {
-    if (_busy) return;
+    if (!_active || _busy) return;
     setState(() {
       _tab = 0;
       _linkField.text = link.toString();
@@ -325,9 +483,9 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
   }
 
   Future<void> _pasteSearchShare() async {
-    if (_busy) return;
+    if (!_active || _busy) return;
     final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text?.trim();
-    if (!mounted || _busy) return;
+    if (!mounted || !_active || _busy) return;
     if (text == null || text.isEmpty || text.length > 16384) {
       ScaffoldMessenger.of(
         context,
@@ -348,11 +506,26 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
       (throw const FormatException('请一次输入一个分享链接'));
 
   Future<void> _openSharePage() async {
+    if (!_active) return;
     try {
       final parsed = _readInput();
       if (isBaiduPublicationShare(parsed.link)) {
         final share = _requestedShare();
         await _open(baiduPublicationSharePage(share.link, share.code), '百度网盘');
+        return;
+      }
+      if (PublicationShareProvider.of(parsed.link) ==
+          PublicationShareProvider.quark) {
+        final share = _requestedShare();
+        final code = share.code;
+        await _open(
+          code == null
+              ? share.link
+              : share.link.replace(
+                  queryParameters: {...share.link.queryParameters, 'pwd': code},
+                ),
+          '夸克网盘',
+        );
         return;
       }
       final original = Uri.tryParse(_linkField.text.trim());
@@ -366,19 +539,20 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
           : parsed.link;
       await _open(link, '分享页');
     } on FormatException catch (error) {
-      if (mounted) setState(() => _message = error.message);
+      if (_active) setState(() => _message = error.message);
     }
   }
 
   Future<void> _open(Uri link, String name) async {
+    if (!_active) return;
     try {
-      _module.library.requireImport('$name ${link.host}');
+      _module.requireCloudAccess('$name ${link.host}');
       validatePublicationAddress(link);
-      _module.shares.http.authorize(link);
+      _module.cloudShares.http.authorize(link);
       if (await launchUrl(link, mode: LaunchMode.externalApplication)) return;
       throw const FormatException('无法打开浏览器');
     } catch (error) {
-      if (mounted) {
+      if (mounted && _active) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text(_errorMessage(error))));
@@ -386,7 +560,17 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
     }
   }
 
-  bool _allowed(String text) => _module.policy.textAllowed(text);
+  bool _allowed(String text) => _active && _module.policy.textAllowed(text);
+
+  bool _shareGuideAllowed(String text) {
+    if (!_active) return false;
+    try {
+      _module.requireCloudAccess(text);
+      return true;
+    } on Exception {
+      return false;
+    }
+  }
 
   Future<CloudResourceCatalog> _mergedCatalog() async {
     final (builtin, nav, shared) = await (
@@ -405,28 +589,29 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
   }
 
   Future<void> _refreshCatalog(String name) async {
-    if (_refreshingCatalogs.contains(name)) return;
+    if (!_active || _refreshingCatalogs.contains(name)) return;
     setState(() {
       _refreshingCatalogs.add(name);
       _catalogErrors.remove(name);
     });
     try {
-      _module.library.requireImport(name);
+      _module.requireCloudAccess(name);
       final shared = CloudSharedCatalog.named(name);
       final entry = shared == null
           ? await _module.cloudNavHub.refresh()
           : await _module.cloudCatalogs.refresh(shared);
-      if (!mounted) return;
+      if (!_active) return;
       setState(() => _catalogUpdates[name] = entry);
     } on Exception catch (error) {
-      if (!mounted) return;
+      if (!_active) return;
       setState(() => _catalogErrors[name] = _errorMessage(error));
     } finally {
-      if (mounted) setState(() => _refreshingCatalogs.remove(name));
+      if (_active) setState(() => _refreshingCatalogs.remove(name));
     }
   }
 
   void _selectTab(int tab) {
+    if (!_active) return;
     setState(() {
       _tab = tab;
       if (tab == 1) _searchOpened = true;
@@ -437,10 +622,19 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
     }
   }
 
+  void _focusSearch() {
+    if (_busy || !_canManageAccounts) return;
+    if (_tab != 1) _selectTab(1);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_active && _tab == 1) _search.currentState?.focusSearch();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   Future<void> _syncMissingCatalogs() async {
     try {
       final catalog = await _catalogData;
-      if (!mounted) return;
+      if (!_active) return;
       for (final entry in catalog.categories) {
         if (entry.name == '导航森林' ||
             (entry.rows.isEmpty &&
@@ -454,7 +648,15 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
+  Widget build(BuildContext context) => !_active
+      ? const SizedBox.shrink()
+      : ModuleSearchTarget(
+          path: '/cloud-resources',
+          onSearch: _focusSearch,
+          child: _body(),
+        );
+
+  Widget _body() => ListenableBuilder(
     listenable: _module.policy,
     builder: (context, _) {
       final supervision = _module.policy.supervision;
@@ -494,8 +696,11 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
                   1,
                   _searchOpened
                       ? CloudResourceSearchView(
+                          key: _search,
                           search: _module.cloudSearch,
                           store: _module.store,
+                          access: _access,
+                          wrapOverlay: _guardOverlay,
                           allowed: _allowed,
                           open: _open,
                           parse: _select,
@@ -742,11 +947,23 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
               icon: const Icon(Icons.open_in_new),
               label: const Text('打开分享页'),
             ),
-          if (!_busy)
+          if (!_busy && _canManageAccounts)
             TextButton.icon(
               onPressed: _manageAccounts,
               icon: const Icon(Icons.manage_accounts_outlined),
               label: const Text('网盘账号'),
+            ),
+          if (!_busy && _canManageAccounts)
+            TextButton.icon(
+              onPressed: _saveAccountFile,
+              icon: const Icon(Icons.cloud_download_outlined),
+              label: const Text('下载百度账号文件'),
+            ),
+          if (!_busy && _canManageAccounts)
+            TextButton.icon(
+              onPressed: () => _saveAccountFile(quark: true),
+              icon: const Icon(Icons.cloud_download_outlined),
+              label: const Text('下载夸克账号文件'),
             ),
           if (_busy)
             TextButton(

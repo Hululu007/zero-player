@@ -20,7 +20,7 @@ final class InstallationAccess extends ChangeNotifier {
   final DateTime Function() _clock;
   final void Function()? authorizeProtectionChange, onProtectionChanged;
   Future<void>? _loading, _closing;
-  Future<void> _queue = Future.value();
+  late Future<void> _queue = Future.value();
   bool _loaded = false, _closed = false;
   bool _introductionSeen = false, _adultVerified = false;
   bool _protectContentFilter = false;

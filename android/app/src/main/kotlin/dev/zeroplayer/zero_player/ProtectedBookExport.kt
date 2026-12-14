@@ -3,6 +3,7 @@ package dev.zeroplayer.zero_player
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.CancellationSignal
 import android.provider.DocumentsContract
 import android.util.Log
 import android.widget.Toast
@@ -10,6 +11,8 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.OutputStream
+import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Two-phase SAF export. Only a URI returned by this create-document request is touched. */
@@ -19,7 +22,9 @@ class ProtectedBookExport(private val activity: MainActivity) {
         var picker: MethodChannel.Result?,
         val publicationFile: File?,
     ) {
+        val recoveryId = UUID.randomUUID().toString()
         val cancelled = AtomicBoolean(false)
+        val opening = CancellationSignal()
         @Volatile var output: OutputStream? = null
         @Volatile var worker: Thread? = null
         var uri: Uri? = null
@@ -30,6 +35,11 @@ class ProtectedBookExport(private val activity: MainActivity) {
 
     private var current: Request? = null
     private val publicationIdPattern = Regex("[a-f0-9]{64}")
+    private val kindleMimeTypes = setOf(
+        "application/x-mobipocket-ebook",
+        "application/vnd.amazon.ebook",
+        "application/vnd.amazon.mobi8-ebook",
+    )
 
     fun choose(call: MethodCall, result: MethodChannel.Result) {
         val id = call.argument<String>("id")
@@ -42,10 +52,14 @@ class ProtectedBookExport(private val activity: MainActivity) {
             val publication = call.argument<String>("publicationId")?.let { sourceId ->
                 publicationFile(sourceId, mime, call.argument<Boolean>("publicationLegacy") == true)
             }
+            val targetMime = call.argument<String>("publicationTargetMime")
+            if (targetMime != null) {
+                require(publication != null && mime in kindleMimeTypes && targetMime in kindleMimeTypes)
+            }
             current = Request(id, result, publication)
             val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
-                type = mime
+                type = targetMime ?: mime
                 putExtra(Intent.EXTRA_TITLE, call.argument<String>("name"))
             }
             activity.startActivityForResult(intent, ActivityRequestCodes.PROTECTED_BOOK_EXPORT)
@@ -57,6 +71,10 @@ class ProtectedBookExport(private val activity: MainActivity) {
 
     private fun publicationFile(id: String, mime: String, legacy: Boolean): File {
         require(publicationIdPattern.matches(id))
+        if (mime == "application/zip") {
+            require(!legacy)
+            return File(activity.filesDir.canonicalFile, "publications/tasks/$id/download.part")
+        }
         val extension = when (mime) {
             "application/pdf" -> "pdf"
             "application/epub+zip" -> "epub"
@@ -85,8 +103,7 @@ class ProtectedBookExport(private val activity: MainActivity) {
     fun cancel(call: MethodCall, result: MethodChannel.Result) {
         val request = current
         if (request != null && request.id == call.argument<String>("id")) {
-            request.cancelled.set(true)
-            closeOutput(request)
+            cancelIo(request)
             if (request.picker != null) {
                 try { activity.finishActivity(ActivityRequestCodes.PROTECTED_BOOK_EXPORT) } catch (_: Exception) {}
             }
@@ -120,14 +137,26 @@ class ProtectedBookExport(private val activity: MainActivity) {
             result.error("protected_invalid_file", "Unable to inspect the export file", null)
             return
         }
+        val expectedDigest = call.argument<String>("expectedDigest")
+        val expectedBytes = call.argument<Number>("expectedBytes")?.toLong()
+        if ((expectedDigest == null && (expectedBytes != null || request.publicationFile?.name == "download.part")) ||
+            (expectedDigest != null && (expectedBytes == null || expectedBytes <= 0 ||
+                !publicationIdPattern.matches(expectedDigest)))) {
+            result.error("protected_invalid_file", "Missing or invalid export identity", null)
+            return
+        }
         request.writing = true
         request.worker = Thread {
             try {
                 if (request.cancelled.get()) throw InterruptedException()
-                val output = activity.contentResolver.openOutputStream(request.uri!!, "w")
-                    ?: throw IllegalStateException("Provider refused the document")
+                check(BookTransferRecovery.startWrite(activity, request.recoveryId))
+                if (request.cancelled.get()) throw InterruptedException()
+                val output = openSink(request)
                 request.output = output
                 output.use { sink ->
+                    if (request.cancelled.get()) throw InterruptedException()
+                    val digest = expectedDigest?.let { MessageDigest.getInstance("SHA-256") }
+                    var bytes = 0L
                     file.inputStream().use { input ->
                         val buffer = ByteArray(64 * 1024)
                         while (true) {
@@ -135,7 +164,16 @@ class ProtectedBookExport(private val activity: MainActivity) {
                             val count = input.read(buffer)
                             if (request.cancelled.get()) throw InterruptedException()
                             if (count < 0) break
+                            if (digest != null) {
+                                bytes += count
+                                require(bytes <= expectedBytes!!)
+                                digest.update(buffer, 0, count)
+                            }
                             sink.write(buffer, 0, count)
+                        }
+                        if (digest != null) {
+                            val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                            require(bytes == expectedBytes && actual == expectedDigest)
                         }
                         if (request.cancelled.get()) throw InterruptedException()
                         sink.flush()
@@ -173,6 +211,7 @@ class ProtectedBookExport(private val activity: MainActivity) {
             return
         }
         if (call.argument<Boolean>("commit") == true && request.written && !request.cancelled.get()) {
+            BookTransferRecovery.settleWrite(activity, request.recoveryId)
             current = null
             result.success(true)
             return
@@ -200,19 +239,34 @@ class ProtectedBookExport(private val activity: MainActivity) {
             } catch (_: Exception) {
                 false
             }
+            if (deleted) BookTransferRecovery.settleWrite(activity, request.recoveryId)
             activity.runOnUiThread { complete(deleted) }
         }.start()
     }
 
-    private fun closeOutput(request: Request) {
-        val output = request.output ?: return
-        Thread { try { output.close() } catch (_: Exception) {} }.start()
+    private fun openSink(request: Request): OutputStream {
+        val descriptor = activity.contentResolver.openAssetFileDescriptor(
+            request.uri!!, "w", request.opening,
+        ) ?: throw IllegalStateException("Provider refused the document")
+        return try {
+            descriptor.createOutputStream()
+        } catch (error: Exception) {
+            descriptor.close()
+            throw error
+        }
+    }
+
+    private fun cancelIo(request: Request) {
+        if (!request.cancelled.compareAndSet(false, true)) return
+        Thread {
+            try { request.opening.cancel() } catch (_: Exception) {}
+            try { request.output?.close() } catch (_: Exception) {}
+        }.start()
     }
 
     fun close() {
         val request = current ?: return
-        request.cancelled.set(true)
-        closeOutput(request)
+        cancelIo(request)
         if (request.picker != null) warnResidual()
         request.picker?.success(false)
         request.picker = null

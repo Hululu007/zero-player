@@ -2,15 +2,17 @@
 
 # Zero Player
 
-面向 **Windows 桌面和 Android 手机 / TV** 的本地在线视频聚合播放器。支持频道浏览、聚合搜索、点播、直播、续播、离线下载与导出，无需单独部署业务后端。
+面向 **Windows 桌面和 Android 手机 / TV** 的影音播放器与阅读器。可以在本机看影视、听广播和音乐、读小说和出版图书，也能按需接入模型服务来改写、总结或翻译。无需单独部署业务后端。
 
-**v0.8.0 阶段预发行** · [下载 Windows 新版](https://github.com/yixunfei/zero-player/releases/tag/v0.8.0) · [Android v0.8.0 开发测试包](https://github.com/yixunfei/zero-player/releases/download/v0.8.0/zero-player-0.8.0-android-arm64-devtest.apk) · [Windows v0.0.11 稳定版](https://github.com/yixunfei/zero-player/releases/tag/v0.0.11) · [Android v0.0.7 正式版](https://github.com/yixunfei/zero-player/releases/tag/v0.0.7)
+**v0.9.0 阶段预发行** · [下载 Windows 新版](https://github.com/yixunfei/zero-player/releases/tag/v0.9.0) · [Android v0.9.0 开发测试包](https://github.com/yixunfei/zero-player/releases/download/v0.9.0/zero-player-0.9.0-android-arm64-devtest.apk) · [Windows v0.0.11 稳定版](https://github.com/yixunfei/zero-player/releases/tag/v0.0.11) · [Android v0.0.7 正式版](https://github.com/yixunfei/zero-player/releases/tag/v0.0.7)
 
-## v0.8.0
+## v0.9.0
 
-源码版本 **0.8.0+80**。整合性能优化、书架移除与私密书架、阅读下载与续播修复、书源新域和 GitHub 影视渠道更新，并修复 12 项审计问题。已发布版本的内容见[发行说明](https://github.com/yixunfei/zero-player/releases/tag/v0.8.0)。
+**0.9.0+90** 默认发布绿色轻量版。可直接[下载预发行版](https://github.com/yixunfei/zero-player/releases/tag/v0.9.0)，也可以先了解这次的变化。
 
-当前工作区的「出版图书」模块支持按书名、作者或 ISBN 查找图书，领取公开分享，并导入 EPUB、PDF、无 DRM 的 MOBI／AZW／AZW3 和 ZIP 后离线阅读。使用入口和验收记录见 `docs/implementation/USER-GUIDE.md` 与 `docs/implementation/STATUS.md`。
+- **[AI 阅读与写作](#ai-阅读与写作)** 支持按章节改写、续写和补章。读长篇时可以只回顾已读内容，也能带着具体问题查找原文出处。
+- **[渠道与备份](#内置渠道与按需导入)** 精简默认渠道，默认启用看剧AI。其他可分发渠道按模块保存，方便按需导入。自动刷新和后台检测默认关闭。
+- **出版图书** 可按书名、作者或 ISBN 查找图书，领取公开分享，也可导入 EPUB、PDF、无 DRM 的 MOBI／AZW／AZW3 和 ZIP 离线阅读。
 
 Android 开发测试版使用独立包名 `dev.zeroplayer.zero_player.devtest` 和已有测试签名，可与正式版并存；Android 最新正式版仍为 v0.0.7。Windows 安装器未做商业代码签名。Android/TV 真机、长期播放及后台生命周期仍待验收，来源可用性以实际网络为准。
 
@@ -27,13 +29,58 @@ Android 开发测试版使用独立包名 `dev.zeroplayer.zero_player.devtest` �
 - **在线广播（实验阶段）**：电台分组/搜索、收藏、广播与电视伴听分类、健康筛选/测活、失败换线、迷你播放器；离开页面继续播放，Windows 支持托盘收听与退出。
 - **在线音乐**：默认浏览 QQ 音乐热歌，可选择网易云新歌和 Apple Music 中国区热门歌曲。Flutter 客户端直接请求各播放渠道，无需部署音乐服务器。首次搜索默认聚合 MY FREE MP3、网易云公开音频、Audius、酷狗公开音频和酷我试听，优先查询收藏渠道。可在“我的歌单”导入网易云公开歌单，在播放器查看网易云歌曲的同步歌词和可用译文。另有播放队列、历史续播、离线下载、迷你播放器和 Windows 托盘控制。实验性 LX 渠道的可用性受上游协议及地区限制。
 - **听书**：中文书音FM、博看有声、喜马拉雅免费有声、Lit2Go 与 Gutenberg 公版朗读及两路文化播客；提供搜索、分类、书架、离线章节、续播、连续播放、定时暂停和离页后台播放。部分渠道已完成 Windows 原生样本验证，设备可用性仍需实际检查。
-- 渠道按实际诊断自动启停并持续复检，频道选择显示 TCP Ping；收藏和重复接口整理保持独立。
+- 可手动检测渠道、查看延迟，也可按需开启后台复检。收藏和重复接口整理保持独立。
 - 受控媒体网关、私网访问拦截、HLS 引用校验、原生脚本/协议限制与有界退出清理。
 - 播放中特征跳过（默认关闭）：原画质直接播放，后台优先检测音频；没有规则、资源缺失或检测失败时继续播放。支持频道/全剧声画样本、保守/积极/提示策略、离线关键词检测。关键词始终先确认，默认跳过时长 20 秒，可调整并撤销。轻量关键词、OCR / ASR 资源在设置中手动下载，不随基础包安装。Android 实机性能待设备验收。
 - 下载、续传、指定目录自动保存、离线播放与 TS/MP4 导出；本地视频播放、续播、内嵌音轨/字幕选择及 Windows 可选文件关联（v0.0.8）。设置、历史记录及用户数据保存在本机。
 - 一次性导航引导、版权说明与开源许可证入口。
 
-广播内置源：[popocoding/awesome-m3u 的中国广播列表](https://raw.githubusercontent.com/popocoding/awesome-m3u/refs/heads/main/radio/cn.m3u)。首次离线可使用随包成功快照，超过 24 小时后台更新；刷新失败保留旧列表。源站可能变更，列表收录不保证可播放性或授权。
+直播和广播都可以用空格组合关键词，例如「央视5+ 体育」或「FM101.7 华东」。搜索会匹配台名、分组和订阅名称等信息。检测线路时可以随时停止，在关闭窗口前继续检测剩余来源，或在完成后只重试异常来源。广播还可以单独检测某个电台。要找回已移除的电台，请在状态中选择「已移除」，点击恢复图标，再开始检测。
+
+在「设置 → 通用 → 网络与存储 → 自动刷新与检测」中，可以分别开启广播列表、内置直播列表、点播订阅的自动刷新，以及影院后台检测、选源测速和出版图书渠道检测。默认全部关闭，已有的明确设置会保留。广播和直播仍可手动刷新。开启自动刷新后，打开相应页面时会更新缺失或超过 24 小时的列表，并检测需要复查的线路，可能产生较多网络请求。
+
+广播内置源：[popocoding/awesome-m3u 的中国广播列表](https://raw.githubusercontent.com/popocoding/awesome-m3u/refs/heads/main/radio/cn.m3u)。首次离线可使用随包快照，刷新失败时保留旧列表。源站可能变更，列表收录不保证可播放性或授权。
+
+## 小说阅读与下载
+
+- 打开阅读菜单可分别调整行距和段间距。已加入书架并有阅读记录的作品，可从详情页右下角继续阅读，也可直接定位到上次读到的章节。
+- Android 上按住正文再滑动仍可翻页或滚动。需要摘录时，在阅读菜单点「选择文本」，再长按选词、拖动手柄调整范围。点「完成选择」或按返回键即可继续阅读。Windows 可直接拖动鼠标选字，也可用 `Ctrl+Shift+A` 切换选择模式。
+- 点朗读按钮从当前位置开始。长按按钮可选择从本章开头朗读，设置句级高亮、跟随翻页和定时停止。
+- 7 个默认小说渠道的规则均未指定整本下载接口，通常会逐章下载。普通书架下载全本时，如果目录提供同源的静态 TXT 链接，可开启「优先整本下载 TXT」。只接受无需跳转、大小不超过 16 MiB 的纯文本，章节标题和顺序须与目录一致。格式或目录不匹配时自动逐章下载。全本任务会独立核对目录，区间下载按完整目录的序号计算。单本最多支持 100,000 章、1,200 页目录，超限时会提示。
+- **继续下载**会核对原计划并跳过已完成的章节。**重试失败章节**只处理勾选的章节，可选原书源，或跳过原书源、仅从其他版本补齐。新建或继续计划时，还可选择原书源失败后自动换源。
+- 在「设置 → 模块设置」选择模块，打开并发设置，分别调整搜索、检测和下载等任务。也可以在「设置 → 通用 → 网络与存储 → 分模块并发设置」集中管理。各项表示并发上限，实际速度还取决于站点和网络。
+- 小说、漫画、听书各自保存并发设置，下载管理中的调节按钮可切换三者。遇到站点限流时，可在「共用并发限制」调低三个阅读模块合计的同站请求数。
+- 在小说详情页打开「仅离线」后，选章和继续阅读只使用本机已下载的正文。遇到缺章时，可以从目录选择其他离线章节，也可以返回详情页补下缺章。点章节右侧的下载图标只下载这一章，删除前会请你确认。
+- 书未下完时也能从详情页或书架选择「重建离线目录」。缺失或空白章节会跳过，已下载章节保留各自的边界。原目录仍可切换查看，补齐后可以再次重建。切换目录时会按原文位置续读。如果暂时找不到对应段落，原进度会保留，可切回原目录查看。
+
+## AI 阅读与写作
+
+在「设置 → 通用 → 模型服务」中添加自己的模型服务，再到「按用途选择模型」为改写、摘要、问答和翻译选择模型。想为某一本书单独调整时，打开「本书模型用途」。不配置模型也可以正常阅读和下载。
+
+### 回顾情节与查找原文
+
+在阅读器打开「标注与笔记」，选择「本章摘要」回顾当前章。保存完整目录后，可以打开「整书提要」，按「到当前章」「已读范围」或「整本书」生成提要。还没读完时，建议先选「已读范围」，减少提前看到后续情节的机会。
+
+想查清某个人物何时登场，或前后两章的说法是否一致，可以在「AI 工作台 → 问答」里提出问题，跨章查找相关段落，再回到原文核对出处。AI 可能遗漏细节或理解有误，重要内容请以原文为准。
+
+### 改写、续写与翻译
+
+1. 在网络小说详情页或原作阅读器打开「AI 工作台」。在「改写」中选择「语言润色」「情节重构」「衔接前章」，或自定义要求。先查看草稿，再决定是否编辑和采用。
+2. 想尝试另一种剧情时，可新建分支，整理人物设定和提纲，再开始「多章写作」。各分支单独保存，可以切换版本或回退，原文和下载进度会保留。
+3. 使用「AI 续写与补章」前，请先下载来源可核验的同书纯文字章节。补章会参考缺口前后的离线片段，补全本章会接着本章结尾写，续写会创作下一章。保存的 AI 章节有独立标记，原书缺章仍可继续下载。
+4. 阅读外文作品时，可选「翻译本章」或「翻译整书」，用「本书术语表」统一人名和专有名词，在「翻译任务」里查看进度。
+
+**发送前请检查范围和用量。** 请求会通过 HTTPS 将所选内容和相关上下文发送到你配置的服务，服务商可能计费。请确认有权处理这些内容。私密书籍不会向模型发送正文。恢复备份后，请在本机重新确认模型服务和用途绑定。
+
+## 内置渠道与按需导入
+
+当前源码默认构建绿色轻量版。全新安装时，影视启用看剧AI、555电影、360资源站、洛雪TV、光速资源和最大资源采集网。网络漫画只启用新人漫画，网络小说启用影书网、精华书阁、得奇小说网、笔趣阁、速读谷、古龙全集和 UU看书。
+
+看剧AI 遇到短时超时或限流时会保持原有开关状态。升级会尊重已保存的选择，如此前已停用，可在影视渠道管理中手动启用。
+
+直播和广播保留复核后的内置列表。音乐、出版图书和网络听书沿用原有的默认选择。需要更多渠道时，可从[分模块渠道资源](resources/channels/README.md)选择对应文件。在小说、漫画或听书的渠道管理页中，选择「导入书源 → 导入来源文件」即可直接打开 ZIP。新书源默认停用，建议先检查再启用。
+
+完整版供本地按需构建，额外收录的影视、小说和漫画渠道默认停用。两种版本均排除已识别的敏感成人渠道。升级时保留手动添加的渠道和历史记录。监管、成人过滤和渠道隔离规则继续生效。
 
 ## 下载与安装
 
@@ -42,10 +89,10 @@ Android 开发测试版使用独立包名 `dev.zeroplayer.zero_player.devtest` �
 | Windows 10/11 x64 安装 | windows-x64-setup.exe |
 | Windows x64 便携运行 | windows-x64-portable.zip（完整解压后运行 zero_player.exe） |
 | Android 8.0+ ARM64 手机/平板/TV | v0.0.7 的 android-arm64.apk |
-| Android 8.0+ ARM64 开发测试 | v0.8.0 的 android-arm64-devtest.apk（测试签名，独立包名） |
+| Android 8.0+ ARM64 开发测试 | v0.9.0 的 android-arm64-devtest.apk（测试签名，独立包名） |
 | 审查/重新构建 | source.zip、third-party-notices.zip 与原生构建来源材料 |
 
-本次 v0.8.0 提供 `zero-player-0.8.0-windows-x64-setup.exe` 和 `zero-player-0.8.0-windows-x64-portable.zip`，另附源码、第三方声明、原生来源及 `SHA256SUMS.txt`。Android 开发测试附件为 `zero-player-0.8.0-android-arm64-devtest.apk`，附测试说明；最新正式 Android 包仍为 v0.0.7。Windows 二进制未做商业代码签名；本轮未重新验收安装卸载或 Android/TV 实机。
+本次 v0.9.0 提供 `zero-player-0.9.0-windows-x64-setup.exe` 和 `zero-player-0.9.0-windows-x64-portable.zip`，另附源码、第三方声明、原生来源及 `SHA256SUMS.txt`。Android 开发测试附件为 `zero-player-0.9.0-android-arm64-devtest.apk`，附测试说明；最新正式 Android 包仍为 v0.0.7。Windows 二进制未做商业代码签名；本轮未重新验收安装卸载或 Android/TV 实机。
 
 不支持 32 位 ARM/x86 Android、Windows ARM64 原生版、macOS 或 iOS。便携包必须完整解压，不能仅复制 EXE。
 
@@ -59,7 +106,7 @@ Android 开发测试版使用独立包名 `dev.zeroplayer.zero_player.devtest` �
 flutter pub get
 flutter analyze
 dart run tool/check_module_boundaries.dart
-dart run tool/check_source_size.dart
+dart run tool/check_source_size.dart --project
 flutter test
 ~~~
 
@@ -86,6 +133,7 @@ lib/features 按业务划分；lib/media 包含播放、HLS、回环网关、缓
 | [m1ngzer/tingshu-sources](https://github.com/m1ngzer/tingshu-sources) | 书音FM公开接口协议参考；本项目独立实现，不运行其 JAR |
 | [freefly22/tingshu-free-jar](https://github.com/freefly22/tingshu-free-jar) | 博看有声、喜马拉雅免费音轨公开接口协议参考；本项目独立实现，不运行其 JAR |
 | [iptv-org/iptv](https://github.com/iptv-org/iptv) | 中国公开直播列表来源 |
+| [morcodou/iptv.m3u8](https://gist.github.com/morcodou/647ac79ca1b63271b4d954e3cf9b4c68) | 国际电视精选来源。刷新时仅复检随包收录的线路 |
 | [Xiaolai](https://github.com/lxgw/kose-font)、[Noto fonts](https://github.com/google/fonts) | 中文字体 |
 | [Inno Setup](https://jrsoftware.org/isinfo.php)、[Pillow](https://github.com/python-pillow/Pillow) | Windows 安装器和品牌素材构建工具 |
 
@@ -100,6 +148,8 @@ lib/features 按业务划分；lib/media 包含播放、HLS、回环网关、缓
 项目代码采用 [AGPL-3.0-or-later](LICENSE)。测试通过不等于不存在所有缺陷；设备与源站差异仍可能影响体验。广播当前明确处于实验阶段。
 
 ## 构建与测试补充
+
+维护网络小说渠道时，先核对 [Legado 来源](https://github.com/aoaostar/legado) 与项目已有审查记录，再更新[开发过滤名单](tool/book_source_exclusions.json)。请确认具体主机已失效，并检查搜索和发现入口是否迁移。单次超时或旧路径失效的渠道先保留待核实。更新上游审查输入后，运行 `flutter test --no-pub tool/build_channel_resources.dart` 生成绿色版清单和分模块文件。使用 `--dart-define=CHECK=true` 可校验生成结果。构建选项见[渠道资源说明](resources/channels/README.md)。
 
 Windows 普通 Release：先设置 `FFMPEGKIT_LOCAL_DIR` 指向已校验的 FFmpegKit 目录，再运行 `flutter build windows --release`。Android ARM64 开发测试包：设置 `ORG_GRADLE_PROJECT_ZERO_PLAYER_DEVICE_TEST=true`，运行 `flutter build apk --release --target-platform android-arm64`；使用已有测试证书和独立包名。正式 Android 构建需要本地签名配置，密钥不入库。原生依赖摘要以 `tool/native_sources.json`、`tool/pdfium_checksums.json` 和平台构建配置为准。
 

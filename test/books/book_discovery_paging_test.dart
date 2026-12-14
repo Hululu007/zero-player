@@ -68,6 +68,13 @@ void main() {
     expect(bookDiscoveryCategoryDenied(source, alias, [restricted]), isTrue);
   });
 
+  _encodedAndNumericAliasesTests(source);
+  _requestDiscriminatorsTests(source);
+  _fixedDiscriminatorsTests(source);
+  _continuationTests(source);
+}
+
+void _encodedAndNumericAliasesTests(BookSource source) {
   test('encoded separators are uncertain when restricted paths exist', () {
     const adult = LegadoCategory('肉文', '/adult');
     for (final address in [
@@ -135,7 +142,9 @@ void main() {
       isFalse,
     );
   });
+}
 
+void _requestDiscriminatorsTests(BookSource source) {
   test('restricted query, form and JSON parameters match across carriers', () {
     const postAdult = LegadoCategory(
       '肉文',
@@ -190,7 +199,9 @@ void main() {
       isFalse,
     );
   });
+}
 
+void _fixedDiscriminatorsTests(BookSource source) {
   test('fixed query discriminators survive encoding and extra parameters', () {
     const normal = LegadoCategory('玄幻', '/list?kind=normal&page={{page}}');
     const adult = LegadoCategory('肉文', '/list?kind=adult&page={{page}}');
@@ -235,7 +246,9 @@ void main() {
       isFalse,
     );
   });
+}
 
+void _continuationTests(BookSource source) {
   test('only a proven numeric page position may change in a path', () {
     const normal = LegadoCategory('玄幻', '/sort/1/1');
     const adult = LegadoCategory('肉文', '/sort/2/1');
@@ -297,6 +310,12 @@ void main() {
     expect(bookDiscoveryPageAllowed(source, normal, [adult], 0), isFalse);
   });
 
+  _postAndHeaderConstraintsTests(source);
+  _unresolvedScriptsTests(source);
+  _nativeAdaptersTests(source);
+}
+
+void _postAndHeaderConstraintsTests(BookSource source) {
   test('POST pagination keeps the category discriminator fixed', () {
     const normal = LegadoCategory(
       '玄幻',
@@ -361,7 +380,9 @@ void main() {
     }
     expect(bookDiscoveryPageAllowed(source, selected, [], 2), isTrue);
   });
+}
 
+void _unresolvedScriptsTests(BookSource source) {
   test(
     'unresolved scripts fail closed but expanded concrete categories work',
     () {
@@ -412,7 +433,9 @@ void main() {
       );
     },
   );
+}
 
+void _nativeAdaptersTests(BookSource source) {
   test('native category adapters accept only their expected numeric page', () {
     final audio = BookSource.fromJson({
       'name': '书音',

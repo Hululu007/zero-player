@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zero_player/features/books/data/aoaostar_book_catalog.dart';
+import '../../test_support/archive_book_catalog.dart';
 import 'package:zero_player/features/books/domain/book_source_risk.dart';
 
 void main() {
@@ -18,14 +18,23 @@ void main() {
                 ).readAsString(),
               )
               as Map;
-      final catalog = await AoaoStarBookCatalog.load();
-      expect(catalog.revision, evidence['archive_sha256']);
+      final catalog = await archiveBookCatalog();
+      expect(catalog.upstreamDigest, evidence['archive_sha256']);
       final parsed = await catalog.read();
       final sources = {for (final source in parsed.sources) source.id: source};
       final audited = evidence['sources'] as List;
       expect(audited, hasLength(76));
+      const withheld = {
+        '1de6d8be1459bb1df6991b86d63e4dd782ff8bb1806fd6c6f09a5e569bc722cc',
+        '0c6317e420614be60b383b06e99c8967ed905eb88a604a5c82baf1b25e0d078f',
+      };
       for (final row in audited.cast<Map>()) {
         final source = sources[row['id']];
+        if (withheld.contains(row['id'])) {
+          expect(source, isNull);
+          expect(adultBundledSourceId(row['id'] as String), isTrue);
+          continue;
+        }
         expect(source, isNotNull, reason: 'missing audited ID ${row['id']}');
         expect(
           adultBookSource(source!),
@@ -39,7 +48,7 @@ void main() {
   test(
     'adult homepages classify bundled sources without banning sibling hosts',
     () async {
-      final catalog = await AoaoStarBookCatalog.load();
+      final catalog = await archiveBookCatalog();
       final parsed = await catalog.read();
       final sources = {for (final source in parsed.sources) source.id: source};
       for (final id in [

@@ -208,15 +208,17 @@ final class DocumentClient {
       duration > const Duration(seconds: 3)
           ? const Duration(seconds: 3)
           : duration,
-      () => done.complete(),
+      () {
+        if (!done.isCompleted) done.complete();
+      },
     );
     final unlink = token.listen(() {
+      timer.cancel();
       if (!done.isCompleted) done.completeError(const RequestCancelled());
     });
     try {
       await done.future;
     } finally {
-      timer.cancel();
       unlink();
     }
   }

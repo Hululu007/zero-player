@@ -16,8 +16,45 @@ import 'package:zero_player/features/supervision/domain/supervision_rules.dart';
 
 import '../../test_support/verified_temp_directory.dart';
 
+part 'book_site_monitor_cases.dart';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('web checks use independent manual and background limits', () async {
+    final f = await _Fixture.create();
+    addTearDown(f.close);
+    final entries = await f.add([
+      for (int i = 0; i < 4; i++) _source('worker$i', 'worker$i.example'),
+    ]);
+    final settings = f.services.settings;
+    await settings.update({
+      'bookParallelism': {
+        ...settings.value.bookParallelism.toJson(),
+        'sites': 1,
+        'autoSites': 2,
+      },
+    });
+    for (final background in [false, true]) {
+      var active = 0, peak = 0;
+      final checks = BookSiteChecks(
+        f.services.books,
+        inspect: (_, _) async {
+          active++;
+          if (active > peak) peak = active;
+          await Future<void>.delayed(const Duration(milliseconds: 45));
+          active--;
+          return const BookSiteInspection(BookSiteFinding.sampled);
+        },
+      );
+      final result = await checks.run(
+        entries,
+        CancellationToken(),
+        background: background,
+      );
+      expect(result.checked, 4);
+      expect(peak, background ? 2 : 1);
+    }
+  });
   _storedCheckTests();
   _batchRiskTests();
   _batchFailureTests();
@@ -90,6 +127,13 @@ void _riskCommitRaceTests() {
     },
   );
 
+  _riskWriteCancellationTests();
+  _committedEvidenceTests();
+  _supervisionChangeTests();
+  _manualReviewRaceTests();
+}
+
+void _riskWriteCancellationTests() {
   for (final afterWrite in [false, true]) {
     test(
       'cancellation ${afterWrite ? 'after insert but before the final transaction check' : 'before the transaction'} rolls back the risk',
@@ -148,7 +192,9 @@ void _riskCommitRaceTests() {
       },
     );
   }
+}
 
+void _committedEvidenceTests() {
   test(
     'cancellation after commit still publishes the committed restriction',
     () async {
@@ -232,7 +278,9 @@ void _riskCommitRaceTests() {
       expect(await repo.store.read('books_site_check:${source.id}'), isNull);
     },
   );
+}
 
+void _supervisionChangeTests() {
   test(
     'supervision enabled before commit cannot accept a supplied finding',
     () async {
@@ -273,7 +321,9 @@ void _riskCommitRaceTests() {
       expect(await repo.store.read('books_site_check:${source.id}'), isNull);
     },
   );
+}
 
+void _manualReviewRaceTests() {
   test(
     'manual check can still mark an otherwise allowed disabled source',
     () async {
@@ -342,6 +392,12 @@ void _riskCommitRaceTests() {
     },
   );
 
+  _sameHostRetryTests();
+  _reviewInvalidationTests();
+  _reviewFailureTests();
+}
+
+void _sameHostRetryTests() {
   test(
     'same host retries a stale mark with the other eligible source',
     () async {
@@ -404,7 +460,9 @@ void _riskCommitRaceTests() {
       expect((await repo.riskStore.get(eligible.id))!.quarantined, isTrue);
     },
   );
+}
 
+void _reviewInvalidationTests() {
   test(
     'manual review invalidates both pending checks for the same host',
     () async {
@@ -492,7 +550,9 @@ void _riskCommitRaceTests() {
       expect(await repo.sourceEntry(BookKind.text, two.id), isNotNull);
     },
   );
+}
 
+void _reviewFailureTests() {
   test(
     'a failed review preserves evidence and invalidates an older sample',
     () async {
@@ -742,6 +802,10 @@ void _batchRiskTests() {
     },
   );
 
+  _batchNotificationTests();
+}
+
+void _batchNotificationTests() {
   test(
     'same host is fetched once and strong evidence covers both sources',
     () async {
@@ -949,6 +1013,11 @@ void _inFlightInvalidationTests() {
     );
   }
 
+  _sharedHostTests();
+  _inFlightRevocationTests();
+}
+
+void _sharedHostTests() {
   test(
     'shared host response does not publish for an ABA-changed source',
     () async {
@@ -1034,7 +1103,9 @@ void _inFlightInvalidationTests() {
       () => authorize(() => supervision.updateRules(SupervisionRules())),
     );
   });
+}
 
+void _inFlightRevocationTests() {
   for (final remove in [false, true]) {
     test(
       'stale result is discarded if a source is ${remove ? 'deleted' : 'updated'}',
@@ -1196,504 +1267,14 @@ void _riskRetentionTests() {
   });
 }
 
-void _monitorLifecycleTests() {
-  test(
-    'independent auto-check switch and management leases suspend sampling',
-    () async {
-      final fixture = await _Fixture.create();
-      addTearDown(fixture.close);
-      await fixture.add([_source('one', 'management-pause.example')]);
-      var inspected = 0;
-      final checks = BookSiteChecks(
-        fixture.services.books,
-        inspect: (_, _) async {
-          inspected++;
-          return const BookSiteInspection(BookSiteFinding.sampled);
-        },
-      );
-      final monitor = BookSiteMonitor(
-        checks,
-        fixture.services.settings,
-        startDelay: const Duration(hours: 1),
-      );
-      addTearDown(monitor.close);
-      monitor.start();
-      expect(fixture.services.settings.value.bookSiteAutoCheck, isFalse);
-      await monitor.check();
-      expect(inspected, 0);
-      await fixture.services.settings.update({'bookSiteAutoCheck': true});
-      final releaseFirst = monitor.pauseForManagement();
-      final releaseSecond = monitor.pauseForManagement();
-      await monitor.check();
-      releaseFirst();
-      releaseFirst();
-      await monitor.check();
-      expect(inspected, 0);
-      releaseSecond();
-      await monitor.check();
-      expect(inspected, greaterThan(0));
-    },
-  );
-
-  test('monitor close cancels and waits for manual work', () async {
-    final fixture = await _Fixture.create();
-    addTearDown(fixture.close);
-    final checks = BookSiteChecks(fixture.services.books);
-    final monitor = BookSiteMonitor(
-      checks,
-      fixture.services.settings,
-      startDelay: const Duration(hours: 1),
-    );
-    monitor.start();
-    final token = CancellationToken();
-    final started = Completer<void>();
-    final operation = monitor.whileManual(token, () async {
-      started.complete();
-      final stopped = Completer<void>();
-      final unlink = token.listen(() => stopped.complete());
-      try {
-        await stopped.future;
-        token.check();
-      } finally {
-        unlink();
-      }
+BookSource _source(String key, String host, {BookKind kind = BookKind.text}) =>
+    BookSource.fromJson({
+      'name': '示例 $key',
+      'kind': kind.name,
+      'format': 'feed',
+      'url': 'https://$host/feed?token=private',
+      'sourceKey': 'fixture:$key',
     });
-    await started.future;
-    final closing = monitor.close();
-    await expectLater(operation, throwsA(isA<RequestCancelled>()));
-    await closing;
-  });
-
-  test(
-    'source-risk suspension cancels manual checks even before monitor start',
-    () async {
-      final fixture = await _Fixture.create();
-      addTearDown(fixture.close);
-      final checks = BookSiteChecks(fixture.services.books);
-      final monitor = BookSiteMonitor(checks, fixture.services.settings);
-      addTearDown(monitor.close);
-      final token = CancellationToken();
-      final started = Completer<void>();
-      final operation = monitor.whileManual(token, () async {
-        final stopped = Completer<void>();
-        final unlink = token.listen(() => stopped.complete());
-        started.complete();
-        try {
-          await stopped.future;
-          token.check();
-        } finally {
-          unlink();
-        }
-      });
-      await started.future;
-      final cancelled = expectLater(
-        operation,
-        throwsA(isA<RequestCancelled>()),
-      );
-      fixture.services.books.suspendSourceRisks();
-      await cancelled;
-      await fixture.services.books.resumeSourceRisks();
-    },
-  );
-
-  test(
-    'background monitor cancellation waits for in-flight transport',
-    () async {
-      final fixture = await _Fixture.create();
-      addTearDown(fixture.close);
-      await fixture.add([_source('one', 'background.example')]);
-      final started = Completer<void>();
-      final checks = BookSiteChecks(
-        fixture.services.books,
-        inspect: (source, token) async {
-          if (!started.isCompleted) started.complete();
-          final stopped = Completer<void>();
-          final unlink = token.listen(() => stopped.complete());
-          try {
-            await stopped.future;
-            token.check();
-            return const BookSiteInspection(BookSiteFinding.sampled);
-          } finally {
-            unlink();
-          }
-        },
-      );
-      final monitor = BookSiteMonitor(
-        checks,
-        fixture.services.settings,
-        startDelay: const Duration(hours: 1),
-      );
-      await fixture.services.settings.update({'bookSiteAutoCheck': true});
-      monitor.start();
-      final running = monitor.check();
-      await started.future;
-      await monitor.close();
-      await running;
-    },
-  );
-}
-
-void _monitorPolicyTests() {
-  test('changing adult filtering cancels a running background check', () async {
-    final fixture = await _Fixture.create(adultVerified: true);
-    addTearDown(fixture.close);
-    await fixture.services.settings.update({'filterAdult': false});
-    final source = _source('one', 'filter-change.example');
-    await fixture.add([source]);
-    final started = Completer<void>();
-    final checks = BookSiteChecks(
-      fixture.services.books,
-      inspect: (source, token) async {
-        if (!started.isCompleted) started.complete();
-        final stopped = Completer<void>();
-        final unlink = token.listen(() => stopped.complete());
-        try {
-          await stopped.future;
-          token.check();
-          return const BookSiteInspection(BookSiteFinding.sampled);
-        } finally {
-          unlink();
-        }
-      },
-    );
-    final monitor = BookSiteMonitor(
-      checks,
-      fixture.services.settings,
-      startDelay: const Duration(hours: 1),
-    );
-    await fixture.services.settings.update({'bookSiteAutoCheck': true});
-    monitor.start();
-    final running = monitor.check();
-    await started.future;
-    await fixture.services.settings.update({'filterAdult': true});
-    await running;
-    expect(
-      await fixture.services.books.store.read('books_site_check:${source.id}'),
-      isNull,
-    );
-    await monitor.close();
-  });
-}
-
-void _monitorRetryTests() {
-  test(
-    'subscription A to B to A rechecks the host and retains older clues',
-    () async {
-      final fixture = await _Fixture.create();
-      addTearDown(fixture.close);
-      final repo = fixture.services.books;
-      final original = BookSource.fromJson({
-        'name': '订阅规则',
-        'kind': 'text',
-        'format': 'html',
-        'url': 'https://subscription-history.example/',
-        'sourceKey': 'fixture:subscription-history',
-        'legado': {
-          'search': '/search?q={{key}}',
-          'rules': {'content': '.original@text'},
-        },
-      });
-      final subscription = Uri.parse('https://subscription.example/list');
-      final added = await repo.importSources([
-        original,
-      ], subscription: subscription);
-      expect(added.added, 1);
-      await repo.saveSource(original, {'enabled': true});
-      for (final kind in BookKind.values) {
-        final others = (await repo.sources(kind, enabledOnly: true))
-            .where((entry) => entry.source.id != original.id)
-            .map((entry) => entry.source.id)
-            .toSet();
-        await repo.setSourcesEnabled(kind, others, false);
-      }
-      var calls = 0;
-      final checks = BookSiteChecks(
-        repo,
-        inspect: (source, _) async {
-          calls++;
-          return calls == 1
-              ? inspectBookSiteHtml(
-                  source.endpoint,
-                  "<script>location.href='https://other.example/';</script>",
-                )
-              : const BookSiteInspection(BookSiteFinding.timeout);
-        },
-      );
-      final monitor = BookSiteMonitor(
-        checks,
-        fixture.services.settings,
-        startDelay: const Duration(hours: 1),
-        interval: const Duration(hours: 1),
-      );
-      addTearDown(monitor.close);
-      await fixture.services.settings.update({'bookSiteAutoCheck': true});
-      monitor.start();
-      await monitor.check().timeout(const Duration(seconds: 10));
-      final key = 'books_site_check:${original.id}';
-      final first = BookSiteCheck.fromJson(
-        await repo.store.read(key),
-        original,
-      )!;
-      expect(first.pendingScriptClues, hasLength(1));
-
-      final revised = BookSource.fromJson({
-        ...original.toJson(),
-        'legado': {
-          ...original.legado!.toJson(),
-          'rules': {...original.legado!.rules, 'content': '.revised@text'},
-        },
-      });
-      expect(revised.id, original.id);
-      final update = await repo.importSources([
-        revised,
-      ], subscription: subscription);
-      expect(update.updated, 1);
-      final restored = await repo.importSources([
-        original,
-      ], subscription: subscription);
-      expect(restored.updated, 1);
-      final entries = await repo.sources(BookKind.text, enabledOnly: true);
-      final stale = (await checks.load(entries))[original.id]!;
-      expect(stale.inspection.finding, BookSiteFinding.sourceChanged);
-      expect(stale.isDue(DateTime.now()), isTrue);
-      expect(stale.historicalScriptClues, first.pendingScriptClues);
-      await monitor.check().timeout(const Duration(seconds: 10));
-      final failed = BookSiteCheck.fromJson(
-        await repo.store.read(key),
-        original,
-      )!;
-      expect(calls, 2);
-      expect(failed.inspection.finding, BookSiteFinding.timeout);
-      expect(failed.consecutiveFailures, 1);
-      expect(failed.historicalScriptClues, first.pendingScriptClues);
-    },
-  );
-
-  test(
-    'legacy successful samples are revisited without bypassing retry backoff',
-    () async {
-      final fixture = await _Fixture.create();
-      addTearDown(fixture.close);
-      final repo = fixture.services.books;
-      final oldSample = _source('old-sample', 'old-sample.example');
-      final oldTimeout = _source('old-timeout', 'old-timeout.example');
-      await fixture.add([oldSample, oldTimeout]);
-      final ids = {oldSample.id, oldTimeout.id};
-      for (final kind in BookKind.values) {
-        final others = (await repo.sources(kind, enabledOnly: true))
-            .where((entry) => !ids.contains(entry.source.id))
-            .map((entry) => entry.source.id)
-            .toSet();
-        await repo.setSourcesEnabled(kind, others, false);
-      }
-      // Isolate the older script-review format after the new source-version
-      // observation has already been established by a real local check.
-      await fixture.primeSiteChecks([oldSample, oldTimeout]);
-      final now = DateTime.now();
-      for (final source in [oldSample, oldTimeout]) {
-        final finding = source.id == oldSample.id
-            ? BookSiteFinding.sampled
-            : BookSiteFinding.timeout;
-        final record = BookSiteCheck(
-          BookSiteInspection(finding),
-          now,
-          bookSourceCheckFingerprint(source),
-          siteRevision: await repo.store.siteRevisions.get(source.id),
-        ).toJson()..remove('scriptReview');
-        await repo.store.write('books_site_check:${source.id}', record);
-      }
-      final requested = <String>[];
-      final monitor = BookSiteMonitor(
-        BookSiteChecks(
-          repo,
-          inspect: (source, _) async {
-            requested.add(source.id);
-            return inspectBookSiteHtml(
-              source.endpoint,
-              "<script>location.href='https://other.example/';</script>",
-            );
-          },
-        ),
-        fixture.services.settings,
-        startDelay: const Duration(hours: 1),
-        interval: const Duration(hours: 1),
-      );
-      addTearDown(monitor.close);
-      await fixture.services.settings.update({'bookSiteAutoCheck': true});
-      monitor.start();
-      await monitor.check().timeout(const Duration(seconds: 10));
-      await monitor.check().timeout(const Duration(seconds: 10));
-      expect(requested, [oldSample.id]);
-      final migrated = BookSiteCheck.fromJson(
-        await repo.store.read('books_site_check:${oldSample.id}'),
-        oldSample,
-      )!;
-      expect(migrated.inspection.scriptReview.hasClues, isTrue);
-      expect(migrated.legacyScriptReviewMissing, isFalse);
-      expect(await repo.riskStore.get(oldSample.id), isNull);
-    },
-  );
-
-  test(
-    'due failures do not starve older samples and a recovered host is blocked',
-    () async {
-      final fixture = await _Fixture.create();
-      addTearDown(fixture.close);
-      final repo = fixture.services.books;
-      final failing = List.generate(
-        25,
-        (i) => _source('retry-$i', 'retry-$i.example'),
-      );
-      final normal = _source('normal-due', 'normal-due.example');
-      final sources = [...failing, normal];
-      await fixture.add(sources);
-      final ids = sources.map((source) => source.id).toSet();
-      for (final kind in BookKind.values) {
-        final others = (await repo.sources(kind, enabledOnly: true))
-            .where((entry) => !ids.contains(entry.source.id))
-            .map((entry) => entry.source.id)
-            .toSet();
-        await repo.setSourcesEnabled(kind, others, false);
-      }
-      await fixture.primeSiteChecks(sources);
-      final now = DateTime.now();
-      for (final source in failing) {
-        await repo.store.write(
-          'books_site_check:${source.id}',
-          BookSiteCheck(
-            const BookSiteInspection(BookSiteFinding.timeout),
-            now.subtract(const Duration(minutes: 31)),
-            bookSourceCheckFingerprint(source),
-            consecutiveFailures: 1,
-            siteRevision: await repo.store.siteRevisions.get(source.id),
-          ).toJson(),
-        );
-      }
-      await repo.store.write(
-        'books_site_check:${normal.id}',
-        BookSiteCheck(
-          const BookSiteInspection(BookSiteFinding.sampled),
-          now.subtract(const Duration(days: 8)),
-          bookSourceCheckFingerprint(normal),
-          siteRevision: await repo.store.siteRevisions.get(normal.id),
-        ).toJson(),
-      );
-      final requested = <String>[];
-      var recovered = false;
-      final monitor = BookSiteMonitor(
-        BookSiteChecks(
-          repo,
-          inspect: (source, _) async {
-            requested.add(source.id);
-            if (source.id == normal.id) {
-              return const BookSiteInspection(BookSiteFinding.sampled);
-            }
-            if (source.id == failing.first.id && recovered) {
-              return const BookSiteInspection(
-                BookSiteFinding.gamblingClue,
-                gamblingRisk: true,
-              );
-            }
-            return const BookSiteInspection(BookSiteFinding.timeout);
-          },
-        ),
-        fixture.services.settings,
-        startDelay: const Duration(hours: 1),
-        interval: const Duration(hours: 1),
-      );
-      addTearDown(monitor.close);
-      await fixture.services.settings.update({'bookSiteAutoCheck': true});
-      monitor.start();
-      await monitor.check().timeout(const Duration(seconds: 10));
-      expect(requested, hasLength(20));
-      expect(requested, contains(normal.id));
-      await monitor.check().timeout(const Duration(seconds: 10));
-      expect(requested, hasLength(26));
-      expect(requested.toSet(), ids);
-
-      final raw = await repo.store.read('books_site_check:${failing.first.id}');
-      final failed = BookSiteCheck.fromJson(raw, failing.first)!;
-      expect(failed.consecutiveFailures, 2);
-      expect(failed.needsRetry, isTrue);
-      await repo.store.write('books_site_check:${failing.first.id}', {
-        ...failed.toJson(),
-        'checkedAt': now
-            .subtract(const Duration(hours: 2))
-            .millisecondsSinceEpoch,
-      });
-      recovered = true;
-      await monitor.check().timeout(const Duration(seconds: 10));
-      expect((await repo.riskStore.get(failing.first.id))!.quarantined, isTrue);
-    },
-  );
-
-  test(
-    'ordinary monitor retries a clue with redirect and keeps strong risk',
-    () async {
-      final fixture = await _Fixture.create();
-      addTearDown(fixture.close);
-      final repo = fixture.services.books;
-      final source = _source('mixed-redirect', 'mixed-redirect.example');
-      await fixture.add([source]);
-      for (final kind in BookKind.values) {
-        final others = (await repo.sources(kind, enabledOnly: true))
-            .where((entry) => entry.source.id != source.id)
-            .map((entry) => entry.source.id)
-            .toSet();
-        await repo.setSourcesEnabled(kind, others, false);
-      }
-      var calls = 0;
-      final monitor = BookSiteMonitor(
-        BookSiteChecks(
-          repo,
-          inspect: (entry, _) async {
-            calls++;
-            return inspectBookSiteHtml(
-              entry.endpoint,
-              '<meta http-equiv="refresh" content="0;url=https://other.example/">'
-              '<p>${calls == 1 ? '在线赌场' : '在线赌场 立即下注'}</p>',
-            );
-          },
-        ),
-        fixture.services.settings,
-        startDelay: const Duration(hours: 1),
-        interval: const Duration(hours: 1),
-      );
-      addTearDown(monitor.close);
-      await fixture.services.settings.update({'bookSiteAutoCheck': true});
-      monitor.start();
-      await monitor.check().timeout(const Duration(seconds: 10));
-      final key = 'books_site_check:${source.id}';
-      var check = BookSiteCheck.fromJson(await repo.store.read(key), source)!;
-      expect(check.inspection.finding, BookSiteFinding.gamblingClue);
-      expect(check.inspection.gamblingRisk, isFalse);
-      expect(check.inspection.redirect, BookSiteRedirect.external);
-      expect(check.needsRetry, isTrue);
-      expect(await repo.riskStore.get(source.id), isNull);
-      await repo.store.write(key, {
-        ...check.toJson(),
-        'checkedAt': DateTime.now()
-            .subtract(const Duration(minutes: 31))
-            .millisecondsSinceEpoch,
-      });
-      await monitor.check().timeout(const Duration(seconds: 10));
-      expect(calls, 2);
-      expect((await repo.riskStore.get(source.id))!.quarantinedHost, isTrue);
-      check = BookSiteCheck.fromJson(await repo.store.read(key), source)!;
-      expect(check.inspection.gamblingRisk, isTrue);
-      expect(check.inspection.redirect, BookSiteRedirect.external);
-      expect(check.needsRetry, isTrue);
-    },
-  );
-}
-
-BookSource _source(String key, String host) => BookSource.fromJson({
-  'name': '示例 $key',
-  'kind': 'text',
-  'format': 'feed',
-  'url': 'https://$host/feed?token=private',
-  'sourceKey': 'fixture:$key',
-});
 
 final class _Fixture {
   _Fixture(this.temp, this.services);

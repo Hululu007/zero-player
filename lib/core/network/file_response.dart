@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'cancellation_token.dart';
 
@@ -15,6 +16,39 @@ Future<void> serveLocalFile(
     return;
   }
   final size = await file.length();
+  await _serveRange(request, size, file.openRead, contentType, cancellation);
+}
+
+Future<void> serveLocalBytes(
+  HttpRequest request,
+  Uint8List bytes, {
+  required String contentType,
+  required CancellationToken cancellation,
+}) => _serveRange(
+  request,
+  bytes.length,
+  (start, end) async* {
+    const chunkSize = 32 << 10;
+    for (var offset = start; offset < end; offset += chunkSize) {
+      cancellation.check();
+      yield Uint8List.sublistView(
+        bytes,
+        offset,
+        (offset + chunkSize).clamp(offset, end),
+      );
+    }
+  },
+  contentType,
+  cancellation,
+);
+
+Future<void> _serveRange(
+  HttpRequest request,
+  int size,
+  Stream<List<int>> Function(int, int) chunks,
+  String? contentType,
+  CancellationToken? cancellation,
+) async {
   cancellation?.check();
   var start = 0;
   var end = size - 1;
@@ -46,7 +80,7 @@ Future<void> serveLocalFile(
   }
   request.response.contentLength = end - start + 1;
   if (request.method != 'HEAD') {
-    final stream = file.openRead(start, end + 1);
+    final stream = chunks(start, end + 1);
     await request.response.addStream(
       cancellation == null ? stream : _untilCancelled(stream, cancellation),
     );

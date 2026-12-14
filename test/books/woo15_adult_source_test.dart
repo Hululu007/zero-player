@@ -7,7 +7,7 @@ import 'package:zero_player/app/app_services.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
 import 'package:zero_player/core/persistence/installation_metadata.dart';
-import 'package:zero_player/features/books/data/aoaostar_book_catalog.dart';
+import '../../test_support/archive_book_catalog.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 import 'package:zero_player/features/books/domain/book_source_risk.dart';
@@ -32,8 +32,8 @@ void main() {
                 ).readAsString(),
               )
               as Map;
-      final catalog = await AoaoStarBookCatalog.load();
-      expect(evidence['catalog_archive_sha256'], catalog.revision);
+      final catalog = await archiveBookCatalog();
+      expect(evidence['catalog_archive_sha256'], catalog.upstreamDigest);
       final records = await _records();
       for (final entry in _selected.entries) {
         final source = parseBookSourceRecord(records[entry.key] as Map);

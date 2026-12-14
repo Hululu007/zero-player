@@ -8,7 +8,8 @@ import '../domain/legado_source.dart';
 
 /// Public, free-track protocol identified by static inspection of the source JAR.
 final class XimalayaAudioClient {
-  const XimalayaAudioClient(this.network);
+  const XimalayaAudioClient(this.network, {this.featuredConcurrency = 8});
+  final int featuredConcurrency;
 
   final DocumentClient network;
 
@@ -105,11 +106,19 @@ final class XimalayaAudioClient {
         .map((topic) => topic.address)
         .where(RegExp(r'^\d{1,6}$').hasMatch)
         .toSet()
-        .take(8);
-    final results = await Future.wait([
-      for (final id in ids)
-        _featuredPage(source, id, token, page, allowRedirects),
-    ]);
+        .take(8)
+        .toList();
+    final results = <Object>[];
+    final width = featuredConcurrency.clamp(1, 8);
+    for (var start = 0; start < ids.length; start += width) {
+      token.check();
+      results.addAll(
+        await Future.wait([
+          for (final id in ids.skip(start).take(width))
+            _featuredPage(source, id, token, page, allowRedirects),
+        ]),
+      );
+    }
     token.check();
     final pages = results.whereType<BookDiscoveryPage>().toList();
     if (pages.isEmpty) {

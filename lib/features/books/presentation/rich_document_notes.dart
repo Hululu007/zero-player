@@ -5,8 +5,7 @@ import '../domain/rich_document_access.dart';
 Future<RichDocumentNote?> showRichDocumentNotes(
   BuildContext context,
   RichDocumentAccess access,
-  int index,
-  double fraction,
+  RichDocumentNoteLocation location,
   String selectedText, {
   required bool pdf,
   required Listenable policy,
@@ -17,16 +16,15 @@ Future<RichDocumentNote?> showRichDocumentNotes(
   builder: (context) => ListenableBuilder(
     listenable: policy,
     builder: (_, _) => access.isAllowed()
-        ? _Notes(access, index, fraction, selectedText, pdf)
+        ? _Notes(access, location, selectedText, pdf)
         : const SafeArea(child: ListTile(title: Text('内容策略已变更'))),
   ),
 );
 
 class _Notes extends StatefulWidget {
-  const _Notes(this.access, this.index, this.fraction, this.excerpt, this.pdf);
+  const _Notes(this.access, this.location, this.excerpt, this.pdf);
   final RichDocumentAccess access;
-  final int index;
-  final double fraction;
+  final RichDocumentNoteLocation location;
   final String excerpt;
   final bool pdf;
   @override
@@ -98,8 +96,7 @@ class _NotesState extends State<_Notes> {
                 ? null
                 : () => _change(() async {
                     await widget.access.addNote(
-                      widget.index,
-                      widget.fraction,
+                      widget.location,
                       widget.excerpt,
                       _text.text.trim(),
                     );

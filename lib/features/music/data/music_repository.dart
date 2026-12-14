@@ -1,3 +1,4 @@
+import '../../settings/domain/task_pool.dart';
 import '../../../core/network/cancellation_token.dart';
 import '../../sources/domain/video_source.dart';
 import '../../supervision/application/content_policy.dart';
@@ -17,6 +18,8 @@ final class MusicRepository {
   MusicRepository(this.client, {this.policy});
   final MyFreeMp3Client client;
   final ContentPolicy? policy;
+  int limit(TaskPool pool) =>
+      policy?.settings.value.limit(pool) ?? pool.initial;
   late final public = PublicMusicSources(client.network);
   late final _netease = NeteaseMusicDetails(client.network);
   late final _kugouLyrics = KugouLyrics(client.network);

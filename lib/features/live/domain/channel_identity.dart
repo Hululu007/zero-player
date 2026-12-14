@@ -54,12 +54,3 @@ String channelDisplayName(String name) {
   final key = identity.substring(4);
   return 'CCTV-$key ${_cctvTitles[key]}';
 }
-
-bool channelMatchesQuery(String name, String query) {
-  final term = query.trim().toLowerCase();
-  return name.toLowerCase().contains(term) ||
-      (cctvIdentity(name) != null &&
-          channelIdentity(
-            name,
-          ).toLowerCase().contains(term.replaceAll(RegExp(r'[\s\-]'), '')));
-}

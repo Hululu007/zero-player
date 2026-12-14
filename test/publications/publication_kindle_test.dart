@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/features/publications/data/publication_documents.dart';
@@ -20,9 +21,8 @@ void main() {
       PublicationFormat.azw3,
     ]) {
       final file = File('${directory.path}/example.${fileFormat.name}');
-      await file.writeAsBytes(
-        sampleKindle(kf8: fileFormat == PublicationFormat.azw3),
-      );
+      final original = sampleKindle(kf8: fileFormat == PublicationFormat.azw3);
+      await file.writeAsBytes(original);
       final detected = await detectPublicationFormat(file);
       expect(fileFormat.accepts(detected), isTrue);
       expect(PublicationFormat.pdf.accepts(detected), isFalse);
@@ -34,6 +34,7 @@ void main() {
         CancellationToken(),
         authorize: scanned.add,
         prepareReader: true,
+        expectedKindleDigest: sha256.convert(original).toString(),
       );
       expect(result.title, 'Kindle 格式示例');
       expect(result.hasText, isTrue);
@@ -44,6 +45,11 @@ void main() {
       expect(scanned.any((text) => text.contains('电子书格式测试正文')), isTrue);
     }
   });
+
+  test(
+    'changed Kindle bytes are rejected before preparing display sections',
+    _verifyMismatchedKindleDigest,
+  );
 
   test(
     'ZIP can extract a Kindle file and DRM admission reports its cause',
@@ -80,5 +86,31 @@ void main() {
         ),
       );
     },
+  );
+}
+
+Future<void> _verifyMismatchedKindleDigest() async {
+  final directory = await Directory.systemTemp.createTemp(
+    'zero-kindle-digest-',
+  );
+  addTearDown(() => directory.delete(recursive: true));
+  final original = sampleKindle();
+  final different = sampleKindle(
+    markup: '<html><body>Different text</body></html>',
+  );
+  final file = await File(
+    '${directory.path}/changed.mobi',
+  ).writeAsBytes(different);
+  await expectLater(
+    admitPublication(
+      file,
+      PublicationFormat.mobi,
+      'changed.mobi',
+      CancellationToken(),
+      authorize: (_) => fail('changed bytes were offered for admission'),
+      prepareReader: true,
+      expectedKindleDigest: sha256.convert(original).toString(),
+    ),
+    throwsFormatException,
   );
 }

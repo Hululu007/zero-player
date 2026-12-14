@@ -49,9 +49,11 @@ final class SegmentFetcher {
         throw const HttpException('来源不支持请求的字节范围');
       }
       int? rangeLength;
-      if (range != null) {
+      if (range != null ||
+          response.statusCode == 206 ||
+          response.headers[HttpHeaders.contentRangeHeader] != null) {
         try {
-          rangeLength = _rangeLength(range, response);
+          rangeLength = _rangeLength(range ?? 'bytes=0-', response);
         } catch (_) {
           await payload.body.take(0).drain<void>();
           rethrow;

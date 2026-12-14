@@ -56,17 +56,23 @@ final class RequestPermit {
 /// The oldest eligible background waits at most one foreground pool turnover.
 final class RequestScheduler {
   RequestScheduler({
-    this.globalLimit = 8,
+    int globalLimit = 8,
+    this.globalLimitProvider,
     this.originLimit = 2,
+    this.originLimitProvider,
     this.playbackReserve = 0,
     this.backgroundLimit = 4,
-  }) {
+  }) : _globalLimit = globalLimit {
     if (globalLimit < 1 || originLimit < 1) {
       throw ArgumentError('Limits must be positive');
     }
   }
-  final int globalLimit;
+  final int _globalLimit;
+  final int Function()? globalLimitProvider;
+  int get globalLimit =>
+      globalLimitProvider?.call().clamp(1, _globalLimit) ?? _globalLimit;
   final int originLimit;
+  final int Function()? originLimitProvider;
   final int playbackReserve;
   final int backgroundLimit;
   int _background = 0;
@@ -141,7 +147,8 @@ final class RequestScheduler {
       globalLimit - playbackReserve.clamp(0, globalLimit - 1);
 
   bool _eligible(_WaitingRequest job) =>
-      (_origins[job.origin] ?? 0) < originLimit &&
+      (_origins[job.origin] ?? 0) <
+          (originLimitProvider?.call() ?? originLimit).clamp(1, globalLimit) &&
       (job.priority == RequestPriority.playback ||
           _active < _foregroundCapacity) &&
       (job.priority != RequestPriority.background ||

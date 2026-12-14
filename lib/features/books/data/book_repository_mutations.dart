@@ -67,7 +67,12 @@ extension _BookRepositoryMutations on BooksRepository {
 
   Future<void> _clearSourceRisk(BookSourceRiskEntry entry) async {
     _requireSubscriptionAccess();
-    await ensureSourceRiskLoaded();
+    // Shutdown drains mutations already admitted by _withEvidenceMutation.
+    // Reuse a ready snapshot for this review. The transaction still checks
+    // the current source, assessment version and policy before committing.
+    if (!_sourceAccess.ready || !comicAccess.loaded) {
+      await ensureSourceRiskLoaded();
+    }
     late BookSourceAssessment cleared;
     await store.db.atomic(() async {
       _requireSubscriptionAccess();

@@ -86,6 +86,12 @@ void main() {
     );
   });
 
+  _javascriptSyntaxTests();
+  _storedEvidenceTests();
+  _storedClueTests();
+}
+
+void _javascriptSyntaxTests() {
   test('comments, strings and non-executable script types do not become code', () {
     final pages = [
       "<script>// location.href='https://other.example/'\nvar x=1;</script>",
@@ -179,7 +185,9 @@ void main() {
       contains(BookPageScriptClue.crossOriginRedirect),
     );
   });
+}
 
+void _storedEvidenceTests() {
   test('persistence keeps finite codes only and migrates old checks fairly', () {
     final source = BookSource.fromJson({
       'name': '示例',
@@ -238,7 +246,9 @@ void main() {
     expect(failure.isDue(now), isFalse);
     expect(failure.isDue(now.add(const Duration(minutes: 30))), isTrue);
   });
+}
 
+void _storedClueTests() {
   test(
     'incomplete checks preserve each clue and complete samples resolve it',
     () {
@@ -336,6 +346,12 @@ void main() {
     },
   );
 
+  _legacyCluesTests();
+  _oldSamplesTests();
+  _ruleUpdateTests();
+}
+
+void _legacyCluesTests() {
   test('legacy and damaged history restore only validated existing clues', () {
     final source = BookSource.fromJson({
       'name': '旧样本',
@@ -387,7 +403,9 @@ void main() {
       {BookPageScriptClue.crossOriginRedirect: now.millisecondsSinceEpoch},
     );
   });
+}
 
+void _oldSamplesTests() {
   test(
     'pre-revision sample with matching full fingerprint migrates as history',
     () {
@@ -458,7 +476,9 @@ void main() {
       );
     },
   );
+}
 
+void _ruleUpdateTests() {
   test('rule updates preserve same-host clues as due history only', () {
     final source = BookSource.fromJson({
       'name': '旧版本',

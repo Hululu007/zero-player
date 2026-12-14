@@ -159,7 +159,7 @@ Future<void> _enableAutomation(WidgetTester tester) async {
   await tester.tap(find.widgetWithText(SwitchListTile, '自动阅读'));
   await tester.pumpAndSettle();
   expect(find.text('翻页间隔（秒）'), findsOneWidget);
-  expect(find.text('滚动速度'), findsOneWidget);
+  expect(find.text('滚动速度'), findsNothing);
   await tester.binding.handlePopRoute();
   await tester.pumpAndSettle();
 }

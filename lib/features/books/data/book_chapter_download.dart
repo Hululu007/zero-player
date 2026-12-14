@@ -13,19 +13,7 @@ extension _BookChapterDownload on BooksRepository {
     await ensureSourceRiskLoaded();
     await chapterPolicy.load();
     if (book.kind == BookKind.comic) {
-      if (sourceHealth?.unavailable(book.sourceId) case final unavailable?) {
-        throw unavailable;
-      }
-      try {
-        await _downloadComic(book, chapter, token);
-        sourceHealth?.succeeded(book.sourceId);
-        return;
-      } on ContentBlocked {
-        rethrow;
-      } on Exception catch (error) {
-        token.check();
-        throw sourceHealth?.failed(book.sourceId, error) ?? error;
-      }
+      return _downloadComicWithHealth(book, chapter, token, sourceHealth);
     }
     requireBook(book, chapter);
     if (await _blocked(book.sourceId)) throw const ContentBlocked();
@@ -112,6 +100,27 @@ extension _BookChapterDownload on BooksRepository {
     }
     token.check();
     throw refused ?? last ?? const FormatException('没有可用章节');
+  }
+
+  Future<void> _downloadComicWithHealth(
+    Book book,
+    BookChapter chapter,
+    CancellationToken token,
+    BookDownloadSourceHealth? sourceHealth,
+  ) async {
+    if (sourceHealth?.unavailable(book.sourceId) case final unavailable?) {
+      throw unavailable;
+    }
+    try {
+      await _downloadComic(book, chapter, token);
+      sourceHealth?.succeeded(book.sourceId);
+      return;
+    } on ContentBlocked {
+      rethrow;
+    } on Exception catch (error) {
+      token.check();
+      throw sourceHealth?.failed(book.sourceId, error) ?? error;
+    }
   }
 
   Future<String> _readAggregatedText(

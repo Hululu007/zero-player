@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -22,6 +23,36 @@ const _occupied = 60 << 20;
 final _blocker = publicationId('other storage');
 
 void main() {
+  for (var limit = 1; limit <= 4; limit++) {
+    test(
+      'shared queue fills $limit slots and drains five jobs',
+      () => _queue(limit),
+    );
+  }
+  test(
+    'recovery preserves foreground ownership and close pauses queued jobs',
+    () => _queue(2, interrupt: true),
+  );
+  test(
+    'a stopped worker releases its queue and preserves foreground jobs',
+    () => _withTransfer((fixture, source) async {
+      final store = fixture.store;
+      final task = (await store.task(fixture.id))!;
+      await store.markQueued(task.id, '1:worker:old', task.generation);
+      await store.pauseUnavailableWorker(task);
+      expect((await store.task(task.id))!.state, AcquisitionState.paused);
+      const front = '1:foreground:current';
+      await store.markQueued(task.id, front, task.generation);
+      await store.pauseUnavailableWorker(task);
+      expect((await store.task(task.id))!.state, AcquisitionState.waiting);
+      expect(await store.claim(task.id, '1:worker:new'), isNull);
+      final claimed = await store.claim(task.id, front);
+      expect(claimed!.owner, front);
+      await store.pauseUnavailableWorker(claimed);
+      expect((await store.task(task.id))!.owner, front);
+      await store.updateTask(claimed, AcquisitionState.paused);
+    }),
+  );
   test(
     'quota denial parks a new download without writing a part',
     () => _withTransfer(_verifyWaiting),
@@ -316,3 +347,106 @@ final class _Running {
     await root.delete(recursive: true);
   }
 }
+
+Future<void> _queue(int limit, {bool interrupt = false}) async {
+  final source = await PublicationRangeFixture.start();
+  addTearDown(source.close);
+  final fixture = await _Running.start(source, 4 << 30);
+  addTearDown(fixture.close);
+  final store = fixture.store;
+  final other = PublicationStore(
+    AppDatabase(File('${fixture.root.path}/waiting.sqlite')),
+  );
+  addTearDown(other.db.close);
+  final http = PublicationHttp(
+    fixture.network,
+    authorize: (_) {},
+    allowLoopback: true,
+  );
+  final gate = Completer<void>();
+  PublicationAcquisitions runner(PublicationStore db, bool background) {
+    final discovery = PublicationDiscovery(
+      db,
+      http,
+      (_) => true,
+      limitProvider: (_) => limit,
+    );
+    addTearDown(discovery.close);
+    final worker = PublicationAcquisitions(
+      db,
+      discovery,
+      PublicationShareResolver(http),
+      PublicationTransfer(
+        http,
+        PublicationSpace(
+          db,
+          fixture.space.directory,
+          freeBytes: (_) async => 4 << 30,
+        ),
+      ),
+      (_) {},
+      background: background,
+      checkDownload: () => gate.future,
+    );
+    addTearDown(worker.close);
+    return worker;
+  }
+
+  final front = runner(store, false);
+  final back = runner(other, true);
+  addTearDown(() {
+    if (!gate.isCompleted) gate.complete();
+  });
+  final ids = [
+    fixture.id,
+    for (var i = 1; i < 5; i++)
+      await store.addTask(PublicationEdition(id: 'job-$i', title: 'title $i'), [
+        source.candidate,
+      ]),
+  ];
+  for (final id in ids.take(interrupt ? 5 : limit)) {
+    front.start(id);
+  }
+  await _waitForQueue(
+    () async =>
+        (await store.tasks()).where((t) => t.owner != null).length == limit,
+  );
+  final first = (await store.task(ids.first))!;
+  await back.recover(oldHostOnly: false);
+  expect((await other.task(first.id))!.owner, first.owner);
+  expect(await other.claim(first.id, 'other'), isNull);
+  if (interrupt) {
+    final closing = front.close();
+    gate.complete();
+    await closing;
+    await back.recover();
+    expect(
+      (await other.tasks()).map((t) => t.state),
+      everyElement(AcquisitionState.paused),
+    );
+    back.start(ids.last);
+    await _waitForQueue(() async => !back.busy);
+    expect((await other.task(ids.last))!.state, AcquisitionState.downloaded);
+    return;
+  }
+  for (final id in ids.skip(limit)) {
+    back.start(id);
+  }
+  await Future<void>.delayed(const Duration(milliseconds: 250));
+  expect((await store.tasks()).where((t) => t.owner != null), hasLength(limit));
+  gate.complete();
+  await _waitForQueue(() async => !front.busy && !back.busy);
+  final tasks = await store.tasks();
+  expect(
+    tasks.map((t) => t.state),
+    everyElement(AcquisitionState.downloaded),
+    reason: tasks.map((t) => t.problem).join(','),
+  );
+  expect(tasks.map((t) => t.generation), everyElement(1));
+}
+
+Future<void> _waitForQueue(Future<bool> Function() check) => (() async {
+  while (!await check()) {
+    await Future<void>.delayed(const Duration(milliseconds: 15));
+  }
+})().timeout(const Duration(seconds: 20));

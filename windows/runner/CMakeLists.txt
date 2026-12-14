@@ -7,7 +7,10 @@ project(runner LANGUAGES CXX)
 #
 # Any new source files that you add to the application should be added here.
 add_executable(${BINARY_NAME} WIN32
+  "desktop_speech_window.cpp"
   "flutter_window.cpp"
+  "offline_speech_inventory.cpp"
+  "offline_speech_playback.cpp"
   "radio_tray.cpp"
   "reader_fonts.cpp"
   "main.cpp"
@@ -37,6 +40,7 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "shell32.lib" "dwrite.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "sapi.lib" "wtsapi32.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.

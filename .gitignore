@@ -35,6 +35,10 @@ migrate_working_dir/
 /.tools/
 /test_support/generated/
 /artifacts/
+/resources/channels/_archive/
+/resources/book_sources/*.zip
+/assets/channels/full.*
+/assets/catalogs/maccms/R18.json
 # User data created by Zero Player
 zero-player.sqlite
 zero-player.sqlite-*

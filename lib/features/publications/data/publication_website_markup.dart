@@ -25,12 +25,14 @@ final class PublicationWebsiteForm {
     required this.label,
     required this.fields,
     this.captcha,
+    this.passwordLogin = false,
   });
 
   final Uri action;
   final String label;
   final List<PublicationWebsiteField> fields;
   final Uri? captcha;
+  final bool passwordLogin;
   final Map<String, String> _hidden;
 
   Map<String, String> encode(Map<String, String> input) {
@@ -167,6 +169,14 @@ final _downloadFormatLabel = RegExp(
   r'^(?:epub|pdf|mobi|azw3?|zip)\s*(?:格式)?$',
   caseSensitive: false,
 );
+final _loginAction = RegExp(
+  r'登录|登入|登錄|sign[\s_-]*in|log[\s_-]*in',
+  caseSensitive: false,
+);
+final _nonLoginAction = RegExp(
+  r'注册|註冊|重置|找回|修改密码|sign[\s_-]*up|register|forgot|reset|change[\s_-]*password',
+  caseSensitive: false,
+);
 
 PublicationWebsiteForm? _parseForm(
   Element form,
@@ -260,6 +270,15 @@ PublicationWebsiteForm? _parseForm(
     label: buttonLabel.isEmpty ? '提交网站表单' : buttonLabel,
     fields: List.unmodifiable(fields),
     captcha: target(captcha?.attributes['src']),
+    passwordLogin:
+        captcha == null &&
+        !_nonLoginAction.hasMatch('${destination.path} $buttonLabel') &&
+        _loginAction.hasMatch('${destination.path} $buttonLabel') &&
+        form.querySelector(
+              '[autocomplete="new-password"], [autocomplete="one-time-code"], '
+              '[name*="aptcha"], [name*="otp"], [name*="mfa"], [data-sitekey]',
+            ) ==
+            null,
   );
 }
 

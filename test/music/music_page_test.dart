@@ -13,6 +13,46 @@ import 'package:zero_player/features/music/presentation/music_chart_browser.dart
 import '../../test_support/fake_player_engine.dart';
 
 void main() {
+  testWidgets(
+    'artist filter and shuffle use the visible results including local tracks',
+    (tester) async {
+      final (root, services, _) = (await tester.runAsync(_setup))!;
+      final track = services.musicBrowser.result.tracks.single;
+      services.musicDownloads.items = [
+        MusicDownload(track, 'complete', 100, entry: 'audio.mp3'),
+      ];
+      services.musicBrowser.query = '音乐';
+      services.musicBrowser.result = const MusicSearchResult([]);
+      tester.view.physicalSize = const Size(900, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: MusicPage(services: services)),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('随机播放结果'), findsOneWidget);
+        await tester.tap(find.text('歌手'));
+        await tester.pumpAndSettle();
+        expect(find.text('这一页没有匹配的歌手'), findsOneWidget);
+        expect(find.text('随机播放结果'), findsNothing);
+        await tester.tap(find.text('显示全部搜索结果'));
+        await tester.pumpAndSettle();
+        expect(find.text('测试音乐'), findsOneWidget);
+        await tester.tap(find.text('歌名'));
+        await tester.pumpAndSettle();
+        expect(find.text('测试音乐'), findsOneWidget);
+        expect(find.text('随机播放结果'), findsOneWidget);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _closeFixture(tester, services, root);
+      }
+    },
+  );
+
   for (final (size, scale) in [
     (const Size(320, 640), 1.6),
     (const Size(568, 320), 1.6),

@@ -19,14 +19,27 @@ final class LocalVideoPage extends StatefulWidget {
 
 final class _LocalVideoPageState extends State<LocalVideoPage> {
   bool busy = false;
+  CancellationToken? _openToken;
   String? _documentIdentity;
   bool _missing = false;
   @override
   void initState() {
     super.initState();
+    widget.services.settings.addListener(_checkModule);
     if (widget.path != null || widget.id != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _openInitial());
     }
+  }
+
+  void _checkModule() {
+    if (!widget.services.settings.value.localVideoEnabled) _openToken?.cancel();
+  }
+
+  @override
+  void dispose() {
+    widget.services.settings.removeListener(_checkModule);
+    _openToken?.cancel();
+    super.dispose();
   }
 
   @override
@@ -40,38 +53,53 @@ final class _LocalVideoPageState extends State<LocalVideoPage> {
   Future<void> _openInitial() => _open(initial: true);
 
   Future<void> _open({bool initial = false, bool relocate = false}) async {
-    if (busy || !mounted) return;
+    if (busy || !mounted || !widget.services.settings.value.localVideoEnabled) {
+      return;
+    }
     setState(() => busy = true);
+    final token = _openToken = CancellationToken();
     await perform(context, () async {
-      var path = initial ? widget.path : null;
-      if (initial && path == null && widget.id != null) {
-        path = await LocalVideoRepository(
-          widget.services.db,
-        ).pathFor(widget.id!);
-        if (path == null || !await File(path).exists()) _missing = true;
-        if (_missing) throw const FormatException('本地视频记录失效，请重新选择文件');
+      try {
+        await _openSelection(token, initial: initial, relocate: relocate);
+      } on Exception {
+        if (!token.isCancelled) rethrow;
       }
-      final selected = path ?? await _chooseVideo();
-      if (selected == null || !mounted) return;
-      final request = await widget.services.localVideo.open(
-        selected,
-        previousId: initial || relocate ? widget.id : null,
-        documentIdentity: _documentIdentity,
-      );
-      _missing = false;
-      if (!mounted) {
-        request.offline?.close();
-        return;
-      }
-      await context.push('/player', extra: request);
     });
+    _openToken = null;
     if (mounted) setState(() => busy = false);
   }
 
-  Future<String?> _chooseVideo() async {
+  Future<void> _openSelection(
+    CancellationToken token, {
+    required bool initial,
+    required bool relocate,
+  }) async {
+    var path = initial ? widget.path : null;
+    if (initial && path == null && widget.id != null) {
+      path = await LocalVideoRepository(widget.services.db).pathFor(widget.id!);
+      if (path == null || !await File(path).exists()) _missing = true;
+      if (_missing) throw const FormatException('本地视频记录失效，请重新选择文件');
+    }
+    token.check();
+    final selected = path ?? await _chooseVideo(token);
+    if (selected == null || !mounted || token.isCancelled) return;
+    final request = await widget.services.localVideo.open(
+      selected,
+      previousId: initial || relocate ? widget.id : null,
+      documentIdentity: _documentIdentity,
+      cancellation: token,
+    );
+    _missing = false;
+    if (!mounted || token.isCancelled) {
+      request.offline?.close();
+      return;
+    }
+    await context.push('/player', extra: request);
+  }
+
+  Future<String?> _chooseVideo(CancellationToken token) async {
     _documentIdentity = null;
     if (!Platform.isAndroid) return (await VideoFiles.chooseVideo())?.path;
-    final token = CancellationToken();
     final progress = ValueNotifier<(int, int)>((0, -1));
     final navigator = Navigator.of(context, rootNavigator: true);
     final dialogRoute = DialogRoute<void>(

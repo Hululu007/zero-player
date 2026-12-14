@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +11,40 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  test('a maximized window keeps the last restored dimensions', () async {
+    final root = await Directory.systemTemp.createTemp('window-state');
+    addTearDown(() => root.delete(recursive: true));
+    final file = File('${root.path}/window.json');
+    const channel = MethodChannel('window_manager');
+    var maximized = false;
+    messenger.setMockMethodCallHandler(
+      channel,
+      (call) async => switch (call.method) {
+        'isMaximized' => maximized,
+        'isFullScreen' || 'isMinimized' => false,
+        'getBounds' => {
+          'x': 0.0,
+          'y': 0.0,
+          'width': maximized ? 1920.0 : 1450.0,
+          'height': maximized ? 1080.0 : 900.0,
+        },
+        _ => null,
+      },
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final desktop = DesktopLifecycle(file);
+    addTearDown(desktop.dispose);
+    desktop.onWindowResized();
+    await pumpEventQueue();
+    maximized = true;
+    await desktop.saveWindow();
+    expect(jsonDecode(await file.readAsString()), {
+      'width': 1450,
+      'height': 900,
+      'maximized': true,
+    });
+  });
 
   test(
     'cleanup attempts every resource in order after an earlier failure',
@@ -36,6 +71,10 @@ void main() {
     },
   );
 
+  _nativeFailureTests(messenger);
+}
+
+void _nativeFailureTests(TestDefaultBinaryMessenger messenger) {
   test('failed native window destruction can be retried', () async {
     var attempts = 0;
     messenger.setMockMethodCallHandler(const MethodChannel('window_manager'), (

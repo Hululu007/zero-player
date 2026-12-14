@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../../../app/app_services.dart';
 import '../../../core/network/cancellation_token.dart';
@@ -21,6 +23,13 @@ final class _MusicLibraryPanelState extends State<MusicLibraryPanel> {
   String? _playlist;
   CancellationToken? _import;
   AppServices get services => widget.services;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(services.musicLibrary.load());
+    unawaited(services.musicDownloads.load());
+  }
 
   @override
   void dispose() {

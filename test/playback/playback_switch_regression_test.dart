@@ -20,6 +20,40 @@ Completer<void>? probeGate;
 
 void main() {
   setUp(_initialize);
+  for (final quality in [true, false]) {
+    test(
+      'preserve rejected resume through quality=$quality or alternative line',
+      () async {
+        const position = Duration(seconds: 60);
+        await player.open(PlaybackRequest(item, position: position));
+        expect(player.error, contains('保留'));
+        if (quality) {
+          await player.changeQuality(_quality);
+        } else {
+          await player.switchAlternativeLine();
+          expect(player.request!.line, 1);
+        }
+        expect(player.request!.position, position);
+        await player.save();
+        expect((await services.history.all()).first.position, position);
+        await player.seek(Duration.zero);
+        await player.save();
+        expect(player.reopenPosition, Duration.zero);
+      },
+    );
+  }
+  test('a longer alternative restores the rejected position', () async {
+    const target = Duration(seconds: 60);
+    await player.open(PlaybackRequest(item, position: target));
+    expect(player.error, contains('保留'));
+    engine.initialDuration = const Duration(minutes: 2);
+    await player.switchAlternativeLine();
+    expect(engine.seeks.last, target);
+    expect(engine.snapshot.position, target);
+    expect(player.error, isNull);
+    await player.save();
+    expect((await services.history.all()).first.position, target);
+  });
   tearDown(() async {
     if (probeGate != null && !probeGate!.isCompleted) probeGate!.complete();
     await player.close();
@@ -28,6 +62,10 @@ void main() {
     await root.delete(recursive: true);
     probeGate = null;
   });
+  _qualityAndSelectionTests();
+}
+
+void _qualityAndSelectionTests() {
   test(
     'quality changes preserve user pause and suppress recovery while paused',
     () async {

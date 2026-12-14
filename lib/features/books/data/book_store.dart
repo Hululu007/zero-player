@@ -2,9 +2,14 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import '../../../core/channel_profile.dart';
 import '../../../core/persistence/app_database.dart';
 import '../domain/book.dart';
+import '../domain/bundled_book_policy.dart';
+import '../domain/pdf_reading_anchor.dart';
 import '../domain/book_download_plan.dart';
+import '../domain/book_work_archive.dart';
+import '../domain/reading_mark.dart';
 import 'book_source_links.dart';
 import 'book_mixed_content.dart';
 import 'book_download_evidence.dart';
@@ -19,6 +24,11 @@ part 'book_store_shelf_actions.dart';
 part 'book_store_images.dart';
 part 'book_store_offline.dart';
 part 'book_store_rebuilt_catalog.dart';
+part 'book_store_edition_reading.dart';
+part 'book_store_archive_reading.dart';
+part 'book_store_text_batch.dart';
+part 'book_store_work_history.dart';
+part 'book_store_proof_records.dart';
 
 final class ProvenBookText {
   const ProvenBookText(this.body, this.evidence, this.segments);
@@ -52,6 +62,12 @@ final class BookSourceSubscription {
   );
 }
 
+/// Held only while the management page is open. A match requires the entire
+/// persisted row, including user flags and rules. Never cache policy decisions.
+final class BookSourceRowCache {
+  Map<String, (String, BookSourceEntry)> _rows = {};
+}
+
 final class BookSourceEntry {
   const BookSourceEntry(
     this.source,
@@ -62,6 +78,7 @@ final class BookSourceEntry {
     this.checkedAt, {
     this.subscriptionId,
     this.fromCatalog = false,
+    this.retired = false,
   });
   final BookSource source;
   final bool enabled, favorite;
@@ -69,6 +86,8 @@ final class BookSourceEntry {
   final int? checkedAt;
   final String? subscriptionId;
   final bool fromCatalog;
+  // Historical rules are needed to assess imports, never for new connections.
+  final bool retired;
 
   BookSourceEntry withFavorite(bool value) => BookSourceEntry(
     source,
@@ -79,6 +98,7 @@ final class BookSourceEntry {
     checkedAt,
     subscriptionId: subscriptionId,
     fromCatalog: fromCatalog,
+    retired: retired,
   );
 }
 
@@ -133,9 +153,12 @@ final class BookShelfEntry {
 }
 
 final class BookStore {
-  BookStore(this.db);
+  BookStore(this.db, {this.applyChannelProfile = false});
+  final bool applyChannelProfile;
   final AppDatabase db;
   late final BookVault vault = BookVault(db, onUnlock: _repairVaultPlaintext);
+  final _positionWrites = <Future<void>>{};
+  bool _positionWritesClosed = false;
   BookSiteRevisions get siteRevisions => BookSiteRevisions(db);
 
   Future<bool> isPrivateBook(String id) async {
@@ -286,28 +309,62 @@ final class BookStore {
   Future<List<BookSourceEntry>> sources(
     List<BookSource> builtins, {
     bool enabledOnly = false,
+    BookSourceRowCache? rowCache,
+    bool includeRetired = false,
   }) async {
     final rows = await db.rows(
       "SELECT * FROM app_meta WHERE key GLOB 'books_source:*'",
     );
     final sources = {for (final source in builtins) source.id: source};
     final states = <String, Map>{};
+    final next = <String, (String, BookSourceEntry)>{};
     for (final row in rows) {
       try {
         final id = (row['key'] as String).substring('books_source:'.length);
-        final state = jsonDecode(row['value'] as String) as Map;
+        final raw = row['value'] as String;
+        final cacheable =
+            rowCache != null &&
+            !includeRetired &&
+            !enabledOnly &&
+            !sources.containsKey(id);
+        if (cacheable) {
+          final previous = rowCache._rows[id];
+          if (previous != null && previous.$1 == raw) {
+            next[id] = previous;
+            sources[id] = previous.$2.source;
+            continue;
+          }
+        }
+        final state = jsonDecode(raw) as Map;
         final custom = state['source'];
+        if (applyChannelProfile &&
+            !includeRetired &&
+            !fullChannels &&
+            state['catalog'] == true &&
+            state['subscription'] == null &&
+            custom is Map &&
+            custom['kind'] != 'audio' &&
+            !sources.containsKey(id)) {
+          continue;
+        }
         if (!sources.containsKey(id) &&
             custom is Map &&
             (!enabledOnly || state['enabled'] == true)) {
           final source = BookSource.fromJson(custom);
-          if (source.id == id) sources[id] = source;
+          if (source.id == id) {
+            if (!includeRetired && _retired(state, source)) continue;
+            if (cacheable && state['removed'] != true) {
+              next[id] = (raw, _sourceEntry(source, state));
+            }
+            sources[id] = source;
+          }
         }
         states[id] = state;
       } catch (_) {
         // Keep damaged records available for recovery.
       }
     }
+    if (!enabledOnly) rowCache?._rows = next;
     return [
       for (final source in sources.values)
         if (states[source.id]?['removed'] != true &&
@@ -315,11 +372,25 @@ final class BookStore {
                 (states[source.id]?['enabled'] ??
                         (source.builtin && source.defaultEnabled)) ==
                     true))
-          _sourceEntry(source, states[source.id] ?? const {}),
+          next[source.id]?.$2 ??
+              _sourceEntry(source, states[source.id] ?? const {}),
     ];
   }
 
-  Future<BookSourceEntry?> source(BookSource? builtin, String id) async {
+  // Retain legacy rules as evidence for existing works. They cannot be
+  // selected or used for network requests until explicitly imported.
+  bool _retired(Map state, BookSource source) =>
+      applyChannelProfile &&
+      state['catalog'] == true &&
+      state['subscription'] == null &&
+      !source.builtin &&
+      !bundledCatalogAllowed(source);
+
+  Future<BookSourceEntry?> source(
+    BookSource? builtin,
+    String id, {
+    bool includeRetired = false,
+  }) async {
     try {
       final state = await read('books_source:$id');
       final data = state is Map ? state : const {};
@@ -327,7 +398,12 @@ final class BookStore {
       final custom = data['source'];
       final source =
           builtin ?? (custom is Map ? BookSource.fromJson(custom) : null);
-      return source?.id == id ? _sourceEntry(source!, data) : null;
+      if (source == null ||
+          source.id != id ||
+          (!includeRetired && _retired(data, source))) {
+        return null;
+      }
+      return _sourceEntry(source, data);
     } on FormatException {
       return null;
     } on TypeError {
@@ -350,6 +426,7 @@ final class BookStore {
         ? state['subscription'] as String
         : null,
     fromCatalog: !source.builtin && state['catalog'] == true,
+    retired: _retired(state, source),
   );
 
   Future<void> saveSource(
@@ -473,7 +550,9 @@ final class BookStore {
               'books_source:${source.id}',
               jsonEncode({
                 'source': source.toJson(),
-                'enabled': previous?.enabled ?? false,
+                'enabled': previous?.retired == true
+                    ? false
+                    : previous?.enabled ?? false,
                 'favorite': previous?.favorite ?? false,
                 if (previous != null) 'group': previous.group,
                 'subscription': ?subscriptionId,
@@ -646,6 +725,7 @@ final class BookStore {
     bool? following,
     bool clearUpdates = false,
     bool preserveCatalog = false,
+    bool completeCatalog = false,
   }) async {
     final key = 'books_shelf:${book.id}';
     await vault.ensureLoaded();
@@ -666,6 +746,7 @@ final class BookStore {
                     preserveCatalog ||
                     (following ?? (old is Map && old['following'] == true)),
                 last: last,
+                complete: completeCatalog,
               );
         final next = <String, Object?>{
           if (old is Map) ...old,
@@ -674,7 +755,10 @@ final class BookStore {
             'chapters': window.chapters.map((c) => c.toJson()).toList(),
           if (window != null)
             'catalogOmitted':
-                preserveCatalog && window.omitted == 0 && old is Map
+                !completeCatalog &&
+                    preserveCatalog &&
+                    window.omitted == 0 &&
+                    old is Map
                 ? old['catalogOmitted'] ?? 0
                 : window.omitted,
           if (last != null) 'last': last.id,
@@ -712,6 +796,41 @@ final class BookStore {
   /// Progress updates avoid decoding/re-encoding a potentially large catalog in
   /// Dart. SQLite preserves all other shelf fields, including follow state.
   Future<void> saveReadingPosition(
+    Book book,
+    BookChapter chapter,
+    double fraction,
+    int? textOffset, {
+    String? editionScope,
+    bool Function()? allowed,
+  }) async {
+    if (_positionWritesClosed) return;
+    final write = editionScope == null
+        ? _persistReadingPosition(book, chapter, fraction, textOffset)
+        : _saveEditionPosition(
+            book,
+            chapter,
+            fraction,
+            textOffset,
+            editionScope,
+            allowed,
+          );
+    _positionWrites.add(write);
+    try {
+      await write;
+    } finally {
+      _positionWrites.remove(write);
+    }
+  }
+
+  Future<void> finishReadingPositionWrites() async {
+    _positionWritesClosed = true;
+    await Future.wait([
+      for (final write in _positionWrites)
+        write.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+    ]);
+  }
+
+  Future<void> _persistReadingPosition(
     Book book,
     BookChapter chapter,
     double fraction,
@@ -822,6 +941,7 @@ final class BookStore {
     required bool horizontal,
     required int verticalPage,
     int? sourceOffset,
+    PdfReadingAnchor? pdfAnchor,
     required double offset,
     required double fraction,
   }) async {
@@ -836,6 +956,7 @@ final class BookStore {
           'horizontal': horizontal,
           'verticalPage': verticalPage,
           'sourceOffset': ?sourceOffset,
+          'pdfAnchor': ?pdfAnchor?.toJson(),
           'offset': offset,
         };
         if (private) {
@@ -910,6 +1031,7 @@ final class BookStore {
     List<BookChapter> chapters,
     Object? raw, {
     required bool preserve,
+    bool complete = false,
     BookChapter? last,
   }) async {
     final old = raw is Map ? _entry(raw).chapters : <BookChapter>[];
@@ -941,129 +1063,8 @@ final class BookStore {
           last ??
           [...chapters, ...old].where((c) => c.id == lastId).firstOrNull,
       protectedIds: protected,
+      complete: complete,
     );
-  }
-
-  String _provenPointer(String type, Book book, BookChapter chapter) =>
-      'books_proven_${type}_current:${book.id}:${chapter.id}';
-
-  String _provenRecord(
-    String type,
-    Book book,
-    BookChapter chapter,
-    String hash,
-  ) => 'books_proven_${type}_record:${book.id}:${chapter.id}:$hash';
-
-  Future<void> _writeProven(
-    String type,
-    Book book,
-    BookChapter chapter,
-    Map<String, Object?> value,
-    Future<void> Function() validate,
-  ) async {
-    final encoded = jsonEncode(value);
-    final bytes = utf8.encode(encoded);
-    final hash = sha256.convert(bytes).toString();
-    await vault.ensureLoaded();
-    await db.atomic(
-      () async {
-        final private = vault.isPrivate(book.id);
-        if (private && !vault.unlocked) throw const VaultLockedException();
-        await validate();
-        if (type == 'text') {
-          final key = _provenRecord(type, book, chapter, hash);
-          if (private) {
-            await vault.write(key, value);
-            await vault.write(_provenPointer(type, book, chapter), {
-              'hash': hash,
-            });
-            await _requirePrivateCapacity();
-          } else {
-            final existing = await db.rows(
-              'SELECT 1 FROM app_meta WHERE key=?',
-              [key],
-            );
-            if (existing.isEmpty) {
-              final used = await _offlineTextBytes();
-              if (used + bytes.length > BookResourceLimits.offlineTextBytes) {
-                throw const FormatException('离线正文空间已满');
-              }
-            }
-            await db.write(
-              'INSERT OR IGNORE INTO app_meta(key,value) VALUES(?,?)',
-              [key, encoded],
-            );
-            await write(_provenPointer(type, book, chapter), {'hash': hash});
-          }
-        } else {
-          if (private) {
-            await vault.write(_provenRecord(type, book, chapter, hash), value);
-            await vault.write(_provenPointer(type, book, chapter), {
-              'hash': hash,
-            });
-            await _requirePrivateCapacity();
-          } else {
-            await db.write(
-              'INSERT OR IGNORE INTO app_meta(key,value) VALUES(?,?)',
-              [_provenRecord(type, book, chapter, hash), encoded],
-            );
-            await write(_provenPointer(type, book, chapter), {'hash': hash});
-          }
-        }
-        await validate();
-      },
-      tables: {'app_meta'},
-      metadataDomains: {MetadataDomain.books},
-    );
-  }
-
-  Future<int> _offlineTextBytes() async =>
-      (await db.rows(
-            'SELECT COALESCE(SUM(length(CAST(value AS BLOB))),0) AS bytes '
-            'FROM app_meta INDEXED BY app_meta_book_text_bytes '
-            "WHERE key GLOB 'books_text:*' OR key GLOB 'books_proven_text_record:*'",
-          )).single['bytes']
-          as int;
-
-  Future<Map?> _readProven(String type, Book book, BookChapter chapter) async {
-    final private = await isPrivateBook(book.id);
-    if (private && !vault.unlocked) return null;
-    try {
-      final rawPointer = private
-          ? await vault.read(_provenPointer(type, book, chapter))
-          : await read(_provenPointer(type, book, chapter));
-      if (rawPointer == null) return null;
-      final pointer = rawPointer;
-      final hash = pointer is Map ? pointer['hash'] : null;
-      if (hash is! String || !RegExp(r'^[a-f0-9]{64}$').hasMatch(hash)) {
-        throw const FormatException('离线内容来源记录损坏');
-      }
-      if (private) {
-        final value = await vault.read(
-          _provenRecord(type, book, chapter, hash),
-        );
-        if (value is! Map) throw const FormatException('离线内容来源记录缺失');
-        if (sha256.convert(utf8.encode(jsonEncode(value))).toString() != hash) {
-          throw const FormatException('离线内容来源记录损坏');
-        }
-        return value;
-      }
-      final records = await db.rows('SELECT value FROM app_meta WHERE key=?', [
-        _provenRecord(type, book, chapter, hash),
-      ]);
-      if (records.length != 1) throw const FormatException('离线内容来源记录缺失');
-      final encoded = records.single['value'] as String;
-      if (sha256.convert(utf8.encode(encoded)).toString() != hash) {
-        throw const FormatException('离线内容来源记录损坏');
-      }
-      final value = jsonDecode(encoded);
-      if (value is! Map) throw const FormatException('离线内容来源记录损坏');
-      return value;
-    } on FormatException {
-      rethrow;
-    } on Object {
-      throw const FormatException('离线内容来源记录损坏');
-    }
   }
 
   Future<void> saveProvenText(
@@ -1091,9 +1092,21 @@ final class BookStore {
     }, validate);
   }
 
-  Future<ProvenBookText?> provenText(Book book, BookChapter chapter) async {
-    final value = await _readProven('text', book, chapter);
-    if (value == null) return null;
+  Future<ProvenBookText?> provenText(
+    Book book,
+    BookChapter chapter, {
+    String? fingerprint,
+  }) async {
+    final value = await _readProven(
+      'text',
+      book,
+      chapter,
+      fingerprint: fingerprint,
+    );
+    return value == null ? null : _decodeProvenText(book, chapter, value);
+  }
+
+  ProvenBookText _decodeProvenText(Book book, BookChapter chapter, Map value) {
     if (value['body'] is! String) throw const FormatException('离线内容来源记录损坏');
     final evidence = BookDownloadEvidence.fromJson(value['evidence']);
     if (!evidence.describes(book, chapter)) {
@@ -1158,22 +1171,49 @@ final class BookStore {
       ).hasMatch(directory) &&
       directory.startsWith('v2-${book.id}-${chapter.id}-');
 
-  Future<Set<String>> provenChapters(String type, Book book) async {
-    final prefix = 'books_proven_${type}_current:${book.id}:';
+  Future<Set<String>> provenChapters(String type, Book book) =>
+      bookValueSuffixes(book, 'books_proven_${type}_current:${book.id}:');
+
+  Future<String?> provenTextFingerprint(Book book, BookChapter chapter) async {
+    final pointer = await readBookValue(
+      book,
+      _provenPointer('text', book, chapter),
+    );
+    if (pointer == null) return null;
+    return _textFingerprint(pointer);
+  }
+
+  Future<Map<String, String>> provenTextFingerprints(Book book) async {
+    final prefix = 'books_proven_text_current:${book.id}:';
     if (await isPrivateBook(book.id)) {
-      if (!vault.unlocked) return {};
-      final rows = await db.rows('SELECT key FROM app_meta WHERE key GLOB ?', [
-        '${BookVault.dataPrefix}$prefix*',
-      ]);
-      final offset = BookVault.dataPrefix.length + prefix.length;
-      return {for (final row in rows) (row['key'] as String).substring(offset)};
+      if (!vault.unlocked) throw const VaultLockedException();
+      final chapterIds = await provenChapters('text', book);
+      return {
+        for (final id in chapterIds)
+          id: _textFingerprint(await vault.readStrict('$prefix$id')),
+      };
     }
-    final rows = await db.rows('SELECT key FROM app_meta WHERE key GLOB ?', [
-      '$prefix*',
-    ]);
+    final rows = await db.rows(
+      'SELECT key,value FROM app_meta WHERE key GLOB ?',
+      ['$prefix*'],
+    );
     return {
-      for (final row in rows) (row['key'] as String).substring(prefix.length),
+      for (final row in rows)
+        (row['key'] as String).substring(prefix.length): _textFingerprint(
+          jsonDecode(row['value'] as String),
+        ),
     };
+  }
+
+  static final _proofHash = RegExp(r'^[a-f0-9]{64}$');
+
+  String _textFingerprint(Object? pointer) {
+    if (pointer case {
+      'hash': final String hash,
+    } when _proofHash.hasMatch(hash)) {
+      return hash;
+    }
+    throw const FormatException('离线内容来源记录损坏');
   }
 
   Future<void> clearProvenAudio(Book book, {BookChapter? chapter}) async {
@@ -1370,12 +1410,20 @@ final class BookStore {
       BookStoreOffline(this).saveText(book, chapter, text);
   Future<void> saveTexts(Book book, Map<BookChapter, String> contents) =>
       BookStoreOffline(this).saveTexts(book, contents);
-  Future<List<Map>> annotations(Book book) =>
-      BookStoreOffline(this).annotations(book);
-  Future<void> addAnnotation(Book book, Map<String, Object?> entry) =>
-      BookStoreOffline(this).addAnnotation(book, entry);
-  Future<void> deleteAnnotation(Book book, String id) =>
-      BookStoreOffline(this).deleteAnnotation(book, id);
+  Future<List<Map>> annotations(Book book, {String? editionScope}) =>
+      BookStoreOffline(this).annotations(book, editionScope: editionScope);
+  Future<void> addAnnotation(
+    Book book,
+    Map<String, Object?> entry, {
+    String? editionScope,
+    bool Function()? allowed,
+  }) => BookStoreOffline(
+    this,
+  ).addAnnotation(book, entry, editionScope: editionScope, allowed: allowed);
+  Future<void> deleteAnnotation(Book book, String id, {String? editionScope}) =>
+      BookStoreOffline(
+        this,
+      ).deleteAnnotation(book, id, editionScope: editionScope);
   Future<void> removeLocal(Book book) =>
       BookStoreOffline(this).removeLocal(book);
   Future<Set<String>> savedText(Book book) =>

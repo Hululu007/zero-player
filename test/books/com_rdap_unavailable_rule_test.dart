@@ -149,6 +149,11 @@ void main() {
     },
   );
 
+  _oldVersionsTests();
+  _targetingTests();
+}
+
+void _oldVersionsTests() {
   test(
     'additional old versions do not quarantine revisions or identity collisions',
     () async {
@@ -264,7 +269,9 @@ void main() {
       }
     },
   );
+}
 
+void _targetingTests() {
   test(
     'new text and comic sources allow manual same-endpoint repair',
     () async {
@@ -331,6 +338,11 @@ void main() {
     },
   );
 
+  _selectedVersionsTests();
+  _manualRepairTests();
+}
+
+void _selectedVersionsTests() {
   test(
     'only the selected bundled source version is temporarily unavailable',
     () async {
@@ -428,7 +440,9 @@ void main() {
       }
     },
   );
+}
 
+void _manualRepairTests() {
   test(
     'manual same-endpoint repair restores disabled source and preserves cache',
     () async {

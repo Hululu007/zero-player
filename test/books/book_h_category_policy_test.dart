@@ -141,6 +141,13 @@ void main() {
     },
   );
 
+  _rankingCategoriesTests();
+  _mixedCategoriesTests();
+  _compositeLabelTests();
+  _categoryBoundaryTests();
+}
+
+void _rankingCategoriesTests() {
   test('H category rankings are hidden and cannot be requested', () async {
     await _withServices((services, requests) async {
       final records = await _catalogRecords();
@@ -213,7 +220,9 @@ void main() {
       expect(requests, isEmpty);
     });
   });
+}
 
+void _mixedCategoriesTests() {
   test(
     'composite categories of an imported source keep the existing guard',
     () async {
@@ -321,7 +330,9 @@ void main() {
       });
     },
   );
+}
 
+void _compositeLabelTests() {
   test('composite labels retain boundaries and adjacent warnings', () async {
     await _withServices((services, requests) async {
       for (final value in [
@@ -402,6 +413,12 @@ void main() {
     });
   });
 
+  _explicitLabelsTests();
+  _explicitCategoriesTests();
+  _bundledCategoriesTests();
+}
+
+void _explicitLabelsTests() {
   test(
     'explicit erotic and sexual-violence categories are locally restricted',
     () async {
@@ -448,7 +465,9 @@ void main() {
       });
     },
   );
+}
 
+void _explicitCategoriesTests() {
   test('additional explicit categories stay local to mixed sources', () async {
     await _withServices((services, requests) async {
       final records = await _catalogRecords();
@@ -525,7 +544,9 @@ void main() {
       expect(requests, isEmpty);
     });
   });
+}
 
+void _bundledCategoriesTests() {
   test(
     'bundled BDSM categories are limited without marking the source',
     () async {
@@ -616,7 +637,9 @@ void main() {
       });
     },
   );
+}
 
+void _categoryBoundaryTests() {
   test('new category tokens preserve ordinary words and warnings', () async {
     await _withServices((services, requests) async {
       for (final value in [
@@ -690,6 +713,10 @@ void main() {
     });
   });
 
+  _ordinaryLabelsTests();
+}
+
+void _ordinaryLabelsTests() {
   test(
     'ordinary H text remains available and filtering can be disabled',
     () async {

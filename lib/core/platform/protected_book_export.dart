@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -11,6 +12,7 @@ import '../network/cancellation_token.dart';
 import 'publish_file.dart';
 
 typedef BookExportLocation = Future<String?> Function(String name);
+typedef BookExportIdentity = ({int bytes, String digest});
 
 /// Validate immutable content once, then check only the live policy lease.
 final class BookExportValidation {
@@ -86,6 +88,7 @@ final class ProtectedBookExport {
     String text, {
     required CancellationToken cancellation,
     required void Function() validate,
+    String mime = 'text/plain',
   }) async {
     _check(cancellation, validate);
     final bytes = utf8.encode(text);
@@ -93,7 +96,7 @@ final class ProtectedBookExport {
     await saveBytes(
       name,
       bytes,
-      'text/plain',
+      mime,
       cancellation: cancellation,
       validate: validate,
     );
@@ -105,13 +108,12 @@ final class ProtectedBookExport {
     String mime, {
     required CancellationToken cancellation,
     required void Function() validate,
-  }) async {
-    _check(cancellation, validate);
-    final directory = await (await _temporaryDirectory()).createTemp(
-      'zero-book-export-',
-    );
-    try {
-      final file = File(p.join(directory.path, 'source'));
+  }) => saveGenerated(
+    name,
+    mime,
+    cancellation: cancellation,
+    validate: validate,
+    write: (file) async {
       final output = await file.open(mode: FileMode.writeOnly);
       try {
         for (var start = 0; start < bytes.length; start += _chunkSize) {
@@ -124,6 +126,24 @@ final class ProtectedBookExport {
       } finally {
         await output.close();
       }
+    },
+  );
+
+  Future<void> saveGenerated(
+    String name,
+    String mime, {
+    required CancellationToken cancellation,
+    required void Function() validate,
+    required Future<void> Function(File) write,
+  }) async {
+    _check(cancellation, validate);
+    final directory = await (await _temporaryDirectory()).createTemp(
+      'zero-book-export-',
+    );
+    try {
+      _check(cancellation, validate);
+      final file = File(p.join(directory.path, 'source'));
+      await write(file);
       _check(cancellation, validate);
       await saveFile(
         file,
@@ -152,15 +172,26 @@ final class ProtectedBookExport {
     required CancellationToken cancellation,
     required void Function() validate,
     ({String id, bool legacy})? publication,
+    String? publicationTargetMime,
+    BookExportIdentity? identity,
   }) async {
     _check(cancellation, validate);
     if (_android) {
-      await _saveAndroid(file, name, mime, cancellation, validate, publication);
+      await _saveAndroid(
+        file,
+        name,
+        mime,
+        cancellation,
+        validate,
+        publication,
+        publicationTargetMime,
+        identity,
+      );
     } else {
       if (!Platform.isWindows) {
         throw UnsupportedError('受保护的导出仅支持 Windows 和 Android');
       }
-      await _saveDesktop(file, name, cancellation, validate);
+      await _saveDesktop(file, name, cancellation, validate, identity);
     }
   }
 
@@ -169,6 +200,7 @@ final class ProtectedBookExport {
     String name,
     CancellationToken token,
     void Function() validate,
+    BookExportIdentity? identity,
   ) async {
     final destination = await _chooseLocation(name);
     _check(token, validate);
@@ -178,6 +210,20 @@ final class ProtectedBookExport {
     try {
       final temporary = File(p.join(directory.path, 'content'));
       await _copyChecked(file, temporary, token, validate);
+      if (identity != null) {
+        final digest = await sha256
+            .bind(
+              temporary.openRead().map((chunk) {
+                _check(token, validate);
+                return chunk;
+              }),
+            )
+            .first;
+        if (await temporary.length() != identity.bytes ||
+            digest.toString() != identity.digest) {
+          throw const FormatException('导出内容与登记的原件摘要不符');
+        }
+      }
       _check(token, validate);
       try {
         await publishFile(temporary, target);
@@ -227,6 +273,8 @@ final class ProtectedBookExport {
     CancellationToken token,
     void Function() validate,
     ({String id, bool legacy})? publication,
+    String? publicationTargetMime,
+    BookExportIdentity? identity,
   ) async {
     final id = '${DateTime.now().microsecondsSinceEpoch}-${_serial++}';
     Future<void>? cancellation;
@@ -255,6 +303,7 @@ final class ProtectedBookExport {
             if (publication != null) ...{
               'publicationId': publication.id,
               'publicationLegacy': publication.legacy,
+              'publicationTargetMime': ?publicationTargetMime,
             },
           },
         );
@@ -271,6 +320,10 @@ final class ProtectedBookExport {
       await _channel.invokeMethod<void>('writeProtectedBookExport', {
         'id': id,
         'path': file.path,
+        if (identity != null) ...{
+          'expectedBytes': identity.bytes,
+          'expectedDigest': identity.digest,
+        },
       });
       _check(token, validate);
       committed = true;

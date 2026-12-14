@@ -105,6 +105,7 @@ final class MusicRecommendations extends ChangeNotifier {
     this.styleCatalog,
     this.sourceAllowed,
     this.textAllowed,
+    this.moduleAccess,
   }) : endpoint = endpoint ?? Uri.https('music.163.com'),
        chartCatalog =
            chartCatalog ??
@@ -118,6 +119,7 @@ final class MusicRecommendations extends ChangeNotifier {
   final MusicStyleCatalog? styleCatalog;
   final bool Function(String provider)? sourceAllowed;
   final bool Function(String text)? textAllowed;
+  final CancellationToken Function()? moduleAccess;
   final _memory = <String, _CachedPage>{};
   Future<void>? _initial;
   Future<void> _writes = Future.value();
@@ -154,21 +156,32 @@ final class MusicRecommendations extends ChangeNotifier {
   CancellationToken? _directoryRequest;
   CancellationToken? _request;
   bool _closed = false;
+  bool get _moduleEnabled => moduleAccess?.call().isCancelled != true;
 
   Future<void> initialize() => _initial ??= _restoreHomepage();
   Future<void> _restoreHomepage() async {
+    final access = moduleAccess?.call();
+    if (access?.isCancelled == true) return;
     try {
       final rows = await db.rows(
         "SELECT value FROM app_meta WHERE key='music_discovery_homepage'",
       );
-      if (_closed || _request != null || _directoryRequest != null) return;
+      if (_closed ||
+          access?.isCancelled == true ||
+          _request != null ||
+          _directoryRequest != null) {
+        return;
+      }
       if (rows.isNotEmpty && musicHomepages.containsKey(rows.first['value'])) {
         homepage = rows.first['value'] as String;
       }
     } catch (_) {
       // Local preference failure must not prevent browsing.
     }
-    if (!_closed && _request == null && _directoryRequest == null) {
+    if (!_closed &&
+        access?.isCancelled != true &&
+        _request == null &&
+        _directoryRequest == null) {
       await load(homepage);
     }
   }
@@ -179,6 +192,7 @@ final class MusicRecommendations extends ChangeNotifier {
     QqChartReader? prefetched,
   }) async {
     if (_closed ||
+        !_moduleEnabled ||
         !(musicHomepages.containsKey(value) ||
             musicCharts.containsKey(value) ||
             musicCollections.containsKey(value) ||
@@ -343,7 +357,11 @@ final class MusicRecommendations extends ChangeNotifier {
     String provider, {
     bool refresh = false,
   }) async {
-    if (_closed || !musicCatalogPlatforms.containsKey(provider)) return;
+    if (_closed ||
+        !_moduleEnabled ||
+        !musicCatalogPlatforms.containsKey(provider)) {
+      return;
+    }
     if (chartDirectoryLoading && chartPlatform == provider && !refresh) return;
     _directoryRequest?.cancel();
     _request?.cancel();
@@ -446,7 +464,9 @@ final class MusicRecommendations extends ChangeNotifier {
 
   Future<void> loadMore() async {
     final cursor = _next;
-    if (_closed || loading || cursor == null || !visible) return;
+    if (_closed || !_moduleEnabled || loading || cursor == null || !visible) {
+      return;
+    }
     final token = _request = CancellationToken();
     var readPage = _readPage;
     loading = true;
@@ -603,6 +623,14 @@ final class MusicRecommendations extends ChangeNotifier {
           if (!_closed && chart == value) notice = '推荐已更新，本机缓存未能保存。';
         });
     await _writes;
+  }
+
+  void suspendModule() {
+    _request?.cancel();
+    _directoryRequest?.cancel();
+    _request = _directoryRequest = null;
+    _initial = null;
+    loading = chartDirectoryLoading = playlistsLoading = false;
   }
 
   Future<void> close() async {

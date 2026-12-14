@@ -4,6 +4,8 @@ import '../../../../core/network/header_policy.dart';
 import '../../domain/book.dart';
 import '../../domain/book_search.dart';
 import '../../domain/legado_source.dart';
+import '../book_chapter_pages.dart';
+import '../book_download_retry.dart';
 import '../book_request_guard.dart';
 import '../book_resource_limits.dart';
 import 'legado_request.dart';
@@ -299,6 +301,8 @@ final class LegadoBookClient {
     Book book,
     CancellationToken token, {
     BookRequestGuard? requestGuard,
+    void Function(Uri, String)? onDetail,
+    int pageConcurrency = 4,
   }) async {
     final articles = source.format == BookFormat.feed;
     final first = articles
@@ -313,42 +317,58 @@ final class LegadoBookClient {
     final chapters = <String, BookChapter>{};
     final scheduled = <String>{first.targetKey};
     final queue = <LegadoRequest>[first];
-    for (var index = 0; index < queue.length; index++) {
-      final next = queue[index];
-      final page = index + 1;
-      final document = await _fetch(
-        source,
-        next,
-        token,
-        maxBytes: articles ? 2 * 1024 * 1024 : bookChapterCatalogPageBytes,
-        requestGuard: requestGuard,
-      );
-      final result = await _run(
-        LegadoJob(
-          source,
-          document.uri,
-          articles ? LegadoOperation.articles : LegadoOperation.toc,
-          input: document.text,
-          page: page,
-          book: book,
-        ),
-        token,
-        requestGuard: requestGuard,
-      );
-      for (final item in result.chapters) {
-        if (chapters.containsKey(item.id)) continue;
-        if (chapters.length == bookChapterCatalogLimit) {
-          throw const FormatException('目录超过 $bookChapterCatalogLimit 章，未完整加载');
+    var volume = '';
+    var index = 0;
+    while (index < queue.length) {
+      // Only pages with known addresses may be fetched in parallel. Parse
+      // them in order so the volume inherited from a previous page is stable.
+      final documents = await Future.wait([
+        for (final next in queue.skip(index).take(pageConcurrency.clamp(1, 8)))
+          _fetch(
+            source,
+            next,
+            token,
+            maxBytes: articles ? 2 * 1024 * 1024 : bookChapterCatalogPageBytes,
+            requestGuard: requestGuard,
+          ),
+      ]);
+      for (final document in documents) {
+        token.check();
+        final page = index + 1;
+        final html = document.text;
+        if (index == 0 && !articles) onDetail?.call(document.uri, html);
+        final result = await _run(
+          LegadoJob(
+            source,
+            document.uri,
+            articles ? LegadoOperation.articles : LegadoOperation.toc,
+            input: html,
+            page: page,
+            book: book,
+            volume: volume,
+          ),
+          token,
+          requestGuard: requestGuard,
+        );
+        volume = result.lastVolume ?? volume;
+        for (final item in result.chapters) {
+          if (chapters.containsKey(item.id)) continue;
+          if (chapters.length == bookTransferCatalogLimit) {
+            throw const FormatException(
+              '目录超过 $bookTransferCatalogLimit 章，未完整加载',
+            );
+          }
+          chapters[item.id] = item;
         }
-        chapters[item.id] = item;
-      }
-      for (final address in result.links) {
-        final request = _link(source, document.uri, address, page + 1);
-        if (request == null || !scheduled.add(request.targetKey)) continue;
-        if (queue.length >= bookChapterPageLimit) {
-          throw const FormatException('目录分页超过安全上限，未完整加载');
+        for (final address in result.links) {
+          final request = _link(source, document.uri, address, page + 1);
+          if (request == null || !scheduled.add(request.targetKey)) continue;
+          if (queue.length >= bookChapterPageLimit) {
+            throw const FormatException('目录分页超过安全上限，未完整加载');
+          }
+          queue.add(request);
         }
-        queue.add(request);
+        index++;
       }
     }
     return chapters.values.toList();
@@ -408,16 +428,15 @@ final class LegadoBookClient {
       throw const FormatException('订阅没有提供此篇正文规则');
     }
     var next = _stored(source, chapter.uri, chapter.request);
-    final visited = <String>{};
-    final parts = <String>[];
-    var length = 0;
-    for (var page = 1; page <= 10 && visited.add(next.targetKey); page++) {
-      final document = await _fetch(
-        source,
-        next,
-        token,
-        requestGuard: requestGuard,
-      );
+    final pages = BookChapterPages<LegadoRequest>();
+    while (true) {
+      final page = pages.begin(next.targetKey);
+      Future<Document> load() =>
+          _fetch(source, next, token, requestGuard: requestGuard);
+      final document = page > 1 && next.form == null && next.json == null
+          ? await retryBookPage(token, load)
+          : await load();
+      pages.received(next.uri, document);
       if (document.contentType?.toLowerCase().startsWith('image/') == true) {
         throw const FormatException('章节仅提供图片，文本阅读器无法打开');
       }
@@ -437,21 +456,18 @@ final class LegadoBookClient {
       if (result.content.isEmpty) {
         throw const FormatException('Legado 规则未提取到正文');
       }
-      if (!parts.contains(result.content)) {
-        length += result.content.length;
-        if (length > 500000) throw const FormatException('章节正文超过大小限制');
-        parts.add(result.content);
-      }
-      final more = result.links
-          .map((link) => _link(source, document.uri, link, page + 1))
-          .whereType<LegadoRequest>()
-          .where((link) => !visited.contains(link.targetKey))
-          .firstOrNull;
+      pages.append(result.content);
+      final more = pages.next(
+        result.links.map(
+          (link) =>
+              LegadoRequest.parse(source, document.uri, link, page: page + 1),
+        ),
+        (link) => link.targetKey,
+      );
       if (more == null) break;
-      if (page == 10) throw const FormatException('章节分页超过限制，正文未完整获取');
       next = more;
     }
-    return parts.join('\n\n');
+    return pages.text;
   }
 
   Future<List<Uri>> images(
@@ -656,6 +672,7 @@ final class LegadoBookClient {
         address: job.address,
         query: job.query,
         page: job.page,
+        volume: job.volume,
         discovery: job.discovery,
         book: job.book,
         chapter: job.chapter,

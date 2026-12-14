@@ -2,7 +2,7 @@ import 'content_classification.dart';
 
 /// Publisher-level evidence, never a blacklist of ambiguous display names.
 /// slapibf.com: category API reviewed 2026-10-28 (explicit adult taxonomy).
-/// shayuapi.com: bundled MaccmsResources/R18.json. See the acceptance report.
+/// shayuapi.com: historical MaccmsResources/R18.json. See the acceptance report.
 const _adultHosts = {'slapibf.com', 'shayuapi.com'};
 
 bool knownAdultHost(String host) {

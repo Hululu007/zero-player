@@ -61,6 +61,9 @@ final class PublicationDownload {
     this.rangeTarget,
     this.mapRedirect,
     this.takeResponse,
+    this.userAgent,
+    this.responseProblem,
+    this.preloginPage,
   });
   final Uri uri;
   final PublicationRequestGuard? scope;
@@ -75,14 +78,20 @@ final class PublicationDownload {
   final bool Function(Uri target)? rangeTarget;
   final Uri Function(Uri target)? mapRedirect;
   final HttpPayload Function(CancellationToken)? takeResponse;
+  final String? userAgent;
+  final PublicationProblem? Function(int status)? responseProblem;
+  final Uri? preloginPage;
 }
 
 PublicationDownload bindPublicationGuest(
   Uri address,
   Uri referer,
   String cookieDomain,
-  List<Cookie> cookies,
-) {
+  List<Cookie> cookies, {
+  String? userAgent,
+  int? rangeChunkBytes,
+  PublicationProblem? Function(int status)? responseProblem,
+}) {
   bool belongsToDownload(Uri target) => target.origin == address.origin;
   final session = GuestShareSession(belongsToDownload);
   session.receive(address, [
@@ -100,6 +109,9 @@ PublicationDownload bindPublicationGuest(
     address,
     referer: referer,
     guest: session.freeze(),
+    userAgent: userAgent,
+    rangeChunkBytes: rangeChunkBytes,
+    responseProblem: responseProblem,
     scope: (target) {
       if (!belongsToDownload(target)) {
         throw const PublicationFailure(PublicationProblem.unsupported);
@@ -151,6 +163,32 @@ final class PublicationHttp {
   final PublicationRequestGuard authorize;
   final bool allowLoopback;
 
+  Future<HttpPayload> openDownload(
+    PublicationDownload source,
+    CancellationToken token, {
+    Uri? uri,
+    String? range,
+    String? ifRange,
+  }) async {
+    final address = uri ?? source.uri;
+    final response = await open(
+      address,
+      token,
+      scope: source.scope,
+      guest: source.guest,
+      referer: source.referer,
+      range: range,
+      ifRange: ifRange,
+      rangeTarget: source.rangeTarget,
+      mapRedirect: source.mapRedirect,
+      userAgent: address.origin == source.uri.origin ? source.userAgent : null,
+    );
+    final problem = source.responseProblem?.call(response.response.statusCode);
+    if (problem == null) return response;
+    await discardPublicationResponse(response);
+    throw PublicationFailure(problem);
+  }
+
   Future<HttpPayload> open(
     Uri address,
     CancellationToken token, {
@@ -169,11 +207,15 @@ final class PublicationHttp {
     String? accept,
     String? bearer,
     Map<String, String> originHeaders = const {},
+    String? userAgent,
     bool acceptGzip = false,
     bool legacyQueryEncoding = false,
   }) async {
     if ((bearer != null || originHeaders.isNotEmpty) &&
         (redirect || address.scheme != 'https' || scope == null)) {
+      throw const PublicationFailure(PublicationProblem.unsupported);
+    }
+    if (userAgent != null && (address.scheme != 'https' || scope == null)) {
       throw const PublicationFailure(PublicationProblem.unsupported);
     }
     if (legacyQueryEncoding &&
@@ -205,6 +247,7 @@ final class PublicationHttp {
         policy: HeaderPolicy({
           target: {
             if (sameOrigin) ...originHeaders,
+            if (userAgent != null && sameOrigin) 'User-Agent': userAgent,
             if (accept != null && sameOrigin) 'Accept': accept,
             if (bearer != null && sameOrigin) 'Authorization': 'Bearer $bearer',
             if (acceptGzip && sameOrigin) 'Accept-Encoding': 'gzip',
@@ -219,7 +262,7 @@ final class PublicationHttp {
                   'export.thoth.pub',
                 }.contains(target.host))
               'User-Agent':
-                  'ZeroPlayer/0.8.0 (+https://github.com/yixunfei/zero-player)',
+                  'ZeroPlayer/0.9.0 (+https://github.com/yixunfei/zero-player)',
             if (referer != null) ...HeaderPolicy.publicReferer(referer, target),
             'Cookie': ?cookie,
             if (form != null)

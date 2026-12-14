@@ -1,0 +1,171 @@
+part of 'books_repository.dart';
+
+extension _BookRepositorySourceChanges on BooksRepository {
+  Future<void> _restoreDefaultSources(BookKind kind) async {
+    policy.supervision.require(SensitiveOperation.channels);
+    await ensureSourceRiskLoaded();
+    await _sourceEditor.restoreDefaults(kind, await _builtins);
+    await _refreshChangedSources();
+  }
+
+  Future<void> _saveSource(
+    BookSource source,
+    Map<String, Object?> updates, {
+    void Function()? validate,
+  }) async {
+    validate?.call();
+    policy.supervision.require(SensitiveOperation.channels);
+    await ensureSourceRiskLoaded();
+    final retainedEvidence = await _sourceEditor.save(
+      source,
+      updates,
+      builtin: _verifiedSources[source.id],
+      validate: validate,
+    );
+    if (retainedEvidence != null) {
+      _sourceAccess.rememberAssessment(retainedEvidence);
+    }
+    if (BookSourceEditor.changesConfiguration(updates)) {
+      await _refreshChangedSources();
+      if (updates.containsKey('group') || updates.containsKey('source')) {
+        policy.refresh();
+      }
+    }
+  }
+
+  Future<void> _setSourcesEnabled(
+    BookKind kind,
+    Set<String> ids,
+    bool enabled,
+  ) async {
+    final changed = await _sourceEditor.setEnabled(
+      () => sources(kind),
+      ids,
+      enabled,
+    );
+    if (changed) await _refreshChangedSources();
+  }
+
+  Future<void> _blockSource(BookSource source) async {
+    await ensureSourceRiskLoaded();
+    await _sourceEditor.block(source);
+    // Publish the committed restriction before rebuilding the full snapshot,
+    // so an active offline player pauses as soon as the blacklist changes.
+    _sourceAccess.block(source.id);
+    policy.refresh();
+    await refreshSourceRisks();
+    policy.refresh();
+  }
+
+  Future<bool> _blocked(String id) async =>
+      (await store.blockedSources()).containsKey(id);
+
+  Future<void> _unblockSource(String id) async {
+    await _sourceEditor.unblock(id);
+    _sourceAccess.invalidate();
+    await refreshSourceRisks();
+    policy.refresh();
+  }
+
+  void _requireSubscriptionAccess() {
+    policy.supervision.require(SensitiveOperation.channels);
+    if (policy.supervision.enabled || policy.supervision.corrupted) {
+      throw const ContentBlocked();
+    }
+  }
+
+  Future<({BookSourceImport parsed, BookImportChanges changes})> _subscribe(
+    String address,
+    CancellationToken token,
+  ) async {
+    _requireSubscriptionAccess();
+    final uri = bookSourceLink(address);
+    final id = bookSubscriptionId(uri);
+    if (!_refreshingSubscriptions.add(id)) {
+      throw const FormatException('此订阅正在刷新');
+    }
+    try {
+      final input = await BookSourceDocuments(client.network, (host) {
+        _requireSubscriptionAccess();
+        return policy.textAllowed(host) &&
+            !(policy.filterAdult && knownAdultHost(host));
+      }).load(uri, token);
+      token.check();
+      final parsed = await parseBookSourcesOffThread(input);
+      token.check();
+      if (parsed.sources.isEmpty) {
+        throw FormatException('没有可导入来源${parsed.issueSummary}');
+      }
+      final changes = await importSources(
+        parsed.sources,
+        subscription: uri,
+        token: token,
+      );
+      return (parsed: parsed, changes: changes);
+    } finally {
+      _refreshingSubscriptions.remove(id);
+    }
+  }
+
+  Future<BookImportChanges> _importSources(
+    List<BookSource> incoming, {
+    Uri? subscription,
+    CancellationToken? token,
+    bool fromCatalog = false,
+    String? catalogRevision,
+    bool? catalogAdultFilter,
+  }) async {
+    policy.supervision.require(SensitiveOperation.channels);
+    await ensureSourceRiskLoaded();
+    final result =
+        await BookSourceImporter(
+          store: store,
+          policy: policy,
+          sourceAllowed: sourceAllowed,
+          adultAssessed: _sourceAccess.adultAssessed,
+          assessAdult: (source) => riskStore.addEvidence(
+            source,
+            adult: true,
+            quarantine: false,
+            rootPageEvidence: false,
+          ),
+        ).importSources(
+          incoming,
+          builtins: await _builtins,
+          subscription: subscription,
+          token: token,
+          fromCatalog: fromCatalog,
+          catalogRevision: catalogRevision,
+          catalogAdultFilter: catalogAdultFilter,
+        );
+    for (final assessment in result.assessments) {
+      _sourceAccess.rememberAssessment(assessment);
+    }
+    final changes = result.changes;
+    if (changes.added > 0 || changes.updated > 0) {
+      _sourceAccess.invalidate(unload: true);
+      _sourceRiskChanges.value++;
+      await refreshSourceRisks();
+      _sourceRiskChanges.value++;
+      policy.refresh();
+    }
+    if (result.assessments.isNotEmpty || result.recoveredQuarantine) {
+      policy.refresh();
+    }
+    return changes;
+  }
+
+  Future<void> _removeSource(BookSource source) async {
+    policy.supervision.require(SensitiveOperation.channels);
+    await ensureSourceRiskLoaded();
+    final retainedEvidence = await _sourceEditor.remove(
+      source,
+      builtin: _verifiedSources[source.id],
+    );
+    if (retainedEvidence != null) {
+      _sourceAccess.rememberAssessment(retainedEvidence);
+    }
+    await _refreshChangedSources();
+    policy.refresh();
+  }
+}

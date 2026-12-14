@@ -7,15 +7,16 @@ final class MobileBottomNavigation extends StatelessWidget {
   const MobileBottomNavigation({
     super.key,
     required this.location,
+    required this.primaryOptions,
     required this.onNavigate,
     required this.onMore,
-    this.showPublications = true,
+    required this.readingOptions,
   });
   final String location;
   final ValueChanged<String> onNavigate;
   final VoidCallback onMore;
-  final bool showPublications;
-  static const _routes = ['/', '/live', '/music'];
+  final List<(String, String, IconData)> primaryOptions;
+  final List<(String, String, IconData)> readingOptions;
 
   Future<void> _openReading(BuildContext context) async {
     final route = await showModalBottomSheet<String>(
@@ -28,15 +29,14 @@ final class MobileBottomNavigation extends StatelessWidget {
           shrinkWrap: true,
           padding: EdgeInsets.zero,
           children: [
-            for (final (path, label, icon) in readingDestinations)
-              if (showPublications || path != publicationReadingPath)
-                ListTile(
-                  leading: Icon(icon),
-                  title: Text(label),
-                  selected: location == path,
-                  trailing: location == path ? const Icon(Icons.check) : null,
-                  onTap: () => Navigator.of(sheet).pop(path),
-                ),
+            for (final (path, label, icon) in readingOptions)
+              ListTile(
+                leading: Icon(icon),
+                title: Text(label),
+                selected: location == path,
+                trailing: location == path ? const Icon(Icons.check) : null,
+                onTap: () => Navigator.of(sheet).pop(path),
+              ),
           ],
         ),
       ),
@@ -46,28 +46,39 @@ final class MobileBottomNavigation extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final selected = isReadingDestination(location)
-        ? 3
-        : _routes.indexOf(location);
+    final width = MediaQuery.sizeOf(context).width;
+    final sidePadding = MediaQuery.paddingOf(context).horizontal;
+    final narrow = width - sidePadding < 360;
+    final visible = [
+      for (final option in primaryOptions)
+        if (!narrow || option.$1 != '/music') option,
+    ];
+    final hasReading = readingOptions.isNotEmpty;
+    final readingIndex = visible.length;
+    final moreIndex = readingIndex + (hasReading ? 1 : 0);
+    final selected = hasReading && isReadingDestination(location)
+        ? readingIndex
+        : visible.indexWhere((option) => option.$1 == location);
     return NavigationBar(
       key: const ValueKey('mobile-bottom-navigation'),
       height: 60,
-      selectedIndex: selected < 0 ? 4 : selected,
+      selectedIndex: selected < 0 ? moreIndex : selected,
       labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
-      onDestinationSelected: (index) => switch (index) {
-        3 => _openReading(context),
-        4 => onMore(),
-        _ => onNavigate(_routes[index]),
+      onDestinationSelected: (index) {
+        if (hasReading && index == readingIndex) {
+          _openReading(context);
+        } else if (index == moreIndex) {
+          onMore();
+        } else {
+          onNavigate(visible[index].$1);
+        }
       },
-      destinations: const [
-        NavigationDestination(icon: Icon(Icons.movie_outlined), label: '影院'),
-        NavigationDestination(icon: Icon(Icons.live_tv), label: '直播'),
-        NavigationDestination(
-          icon: Icon(Icons.library_music_outlined),
-          label: '音乐',
-        ),
-        NavigationDestination(icon: Icon(readingIcon), label: '阅读'),
-        NavigationDestination(icon: Icon(Icons.menu), label: '更多'),
+      destinations: [
+        for (final (_, label, icon) in visible)
+          NavigationDestination(icon: Icon(icon), label: label),
+        if (hasReading)
+          const NavigationDestination(icon: Icon(readingIcon), label: '阅读'),
+        const NavigationDestination(icon: Icon(Icons.menu), label: '更多'),
       ],
     );
   }

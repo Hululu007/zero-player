@@ -87,6 +87,7 @@ Future<void> _setUp() async {
   await services.supervision.load();
   await services.settings.load();
   await services.settings.update({
+    'appHome': '/',
     'recommendation': 'off',
     'backgroundProbe': false,
     'navigationGuideSeen': true,

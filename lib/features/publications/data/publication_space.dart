@@ -62,11 +62,16 @@ final class PublicationSpace {
     int size, {
     int used = 0,
     void Function()? authorize,
+    bool allowEviction = true,
   }) async {
     await store.initialize();
     await directory.create(recursive: true);
     if (!isPublicationDigest(owner) || used < 0 || size < used) {
       throw const FormatException('空间申请无效');
+    }
+    if (!allowEviction) {
+      await _allocate(owner, size, used, authorize, reportShortfall: true);
+      return;
     }
     if (await _allocate(owner, size, used, authorize)) return;
     await releases.recover();
@@ -265,7 +270,9 @@ final class PublicationSpace {
     final root = Directory(p.join(directory.path, 'tasks'));
     final tasks = {
       for (final row in await store.db.rows(
-        'SELECT id,owner,state,archive_kept FROM publication_tasks',
+        'SELECT id,owner,state,archive_kept,0 AS portable FROM publication_tasks '
+        'UNION ALL SELECT owner,NULL,\'complete\',1,1 '
+        'FROM publication_work_archives',
       ))
         row['id']: row,
     };
@@ -278,6 +285,10 @@ final class PublicationSpace {
         if (task?['owner'] != null) continue;
         final complete = task?['state'] == AcquisitionState.complete.name;
         final archive = File(p.join(entry.path, 'download.part'));
+        if (task?['portable'] == 1 && !await archive.exists()) {
+          final removing = File('${archive.path}.removing');
+          if (await removing.exists()) await removing.rename(archive.path);
+        }
         final keep =
             complete && task?['archive_kept'] == 1 && await archive.exists();
         if (task == null || (complete && !keep)) {
@@ -309,7 +320,7 @@ final class PublicationSpace {
       }
     }
     for (final task in tasks.values.where(
-      (item) => item['archive_kept'] == 1,
+      (item) => item['archive_kept'] == 1 && item['portable'] == 0,
     )) {
       final id = task['id'] as String;
       if (!accounted.contains(id) && task['owner'] == null) {

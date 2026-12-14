@@ -1,13 +1,17 @@
+import '../../settings/domain/task_pool.dart';
 import 'dart:async';
 import 'dart:convert';
 
 import '../../../core/network/cancellation_token.dart';
 import '../../../core/network/request_scheduler.dart';
+import '../../../core/network/task_workers.dart';
 import '../data/publication_catalogue.dart';
 import '../data/publication_http.dart';
+import '../data/publication_prelogin.dart';
 import '../data/publication_search_text.dart';
 import '../data/publication_sources.dart';
 import '../data/publication_store.dart';
+import '../data/publication_zlibrary_catalogue.dart';
 import '../domain/publication.dart';
 
 typedef PublicationSourceStatus = ({
@@ -31,10 +35,19 @@ typedef PublicationSearchUpdate = ({
 const _configuredSourceLimit = 13;
 
 final class PublicationDiscovery {
-  PublicationDiscovery(this.store, this.http, this.allowed);
+  PublicationDiscovery(
+    this.store,
+    this.http,
+    this.allowed, {
+    this.prelogin,
+    this.limitProvider,
+  });
+  final int Function(TaskPool)? limitProvider;
+  int limit(TaskPool pool) => limitProvider?.call(pool) ?? pool.initial;
   final PublicationStore store;
   final PublicationHttp http;
   final bool Function(String) allowed;
+  final PublicationPrelogin? prelogin;
   final _operations = <String, CancellationToken>{};
   final _checks = <String, Future<void>>{};
   final _searches = <CancellationToken>{};
@@ -370,7 +383,12 @@ final class PublicationDiscovery {
       }
 
       unawaited(
-        Future.wait(List.generate(plan.length.clamp(0, 6), (_) => worker()))
+        Future.wait(
+              List.generate(
+                plan.length.clamp(0, limit(TaskPool.publicationSearch)),
+                (_) => worker(),
+              ),
+            )
             .catchError((Object error, StackTrace stack) {
               updates.addError(error, stack);
               return <void>[];
@@ -525,53 +543,82 @@ final class PublicationDiscovery {
   bool _mayUse(PublicationSourceStatus item) =>
       item.enabled && !item.paused && manageable(item.source);
 
-  Future<void> checkDue() => _checkingDue ??= withRequestPriority(
-    RequestPriority.background,
-    _checkDue,
-  ).whenComplete(() => _checkingDue = null);
+  Future<void> checkDue({CancellationToken? cancellation}) =>
+      _checkingDue ??= withRequestPriority(
+        RequestPriority.background,
+        () => _checkDue(cancellation),
+      ).whenComplete(() => _checkingDue = null);
 
-  Future<void> _checkDue() async {
+  Future<void> _checkDue(CancellationToken? cancellation) async {
     final before = publicationNow() - const Duration(hours: 24).inMilliseconds;
-    await checkBatch([
-      for (final item in await sources())
-        if (item.enabled &&
-            !item.source.websiteOnly &&
-            manageable(item.source) &&
-            (item.checked ?? 0) < before)
-          item.source,
-    ], includeDisabled: false);
+    await checkBatch(
+      [
+        for (final item in await sources())
+          if (item.enabled &&
+              !item.source.websiteOnly &&
+              manageable(item.source) &&
+              (item.checked ?? 0) < before)
+            item.source,
+      ],
+      includeDisabled: false,
+      background: true,
+      cancellation: cancellation,
+    );
   }
 
   Future<void> checkBatch(
     Iterable<PublicationSource> sources, {
     bool includeDisabled = true,
+    bool background = false,
+    CancellationToken? cancellation,
   }) async {
     final selected = {
       for (final source in sources) source.id: source,
     }.values.toList();
     var next = 0;
     Future<void> worker() async {
-      while (!_closed && next < selected.length) {
-        await check(selected[next++], includeDisabled: includeDisabled);
+      while (!_closed &&
+          cancellation?.isCancelled != true &&
+          next < selected.length) {
+        await check(
+          selected[next++],
+          includeDisabled: includeDisabled,
+          cancellation: cancellation,
+        );
       }
     }
 
     await Future.wait(
-      List.generate(selected.length.clamp(0, 3), (_) => worker()),
+      List.generate(
+        selected.length.clamp(
+          0,
+          limit(
+            background
+                ? TaskPool.publicationAutoCheck
+                : TaskPool.publicationCheck,
+          ),
+        ),
+        (_) => worker(),
+      ),
     );
   }
 
   Future<void> check(
     PublicationSource requested, {
     bool includeDisabled = true,
+    CancellationToken? cancellation,
   }) => _checks.putIfAbsent(
     requested.id,
-    () => _check(requested, includeDisabled).whenComplete(() {
+    () => _check(requested, includeDisabled, cancellation).whenComplete(() {
       _checks.remove(requested.id);
     }),
   );
 
-  Future<void> _check(PublicationSource requested, bool includeDisabled) async {
+  Future<void> _check(
+    PublicationSource requested,
+    bool includeDisabled,
+    CancellationToken? cancellation,
+  ) async {
     if (!manageable(requested) || requested.websiteOnly) return;
     final current = await _sourceStatus(requested.id);
     if (current == null ||
@@ -581,7 +628,22 @@ final class PublicationDiscovery {
       return;
     }
     final source = current.source;
+    if (cancellation?.isCancelled == true) return;
     final token = _operations[source.id] = CancellationToken();
+    final detach = cancellation?.listen(token.cancel);
+    try {
+      await _performCheck(current, token);
+    } finally {
+      detach?.call();
+      _operations.remove(source.id);
+    }
+  }
+
+  Future<void> _performCheck(
+    PublicationSourceStatus current,
+    CancellationToken token,
+  ) async {
+    final source = current.source;
     PublicationProblem? failure;
     try {
       if (source.kind == PublicationSourceKind.snapshot) {
@@ -593,7 +655,6 @@ final class PublicationDiscovery {
         await _query(source, '', token, maxPages: 1);
       }
     } on RequestCancelled {
-      _operations.remove(source.id);
       return;
     } catch (error) {
       failure = _problem(error);
@@ -608,8 +669,6 @@ final class PublicationDiscovery {
       }
     } on RequestCancelled {
       return;
-    } finally {
-      _operations.remove(source.id);
     }
   }
 
@@ -712,20 +771,15 @@ final class PublicationDiscovery {
             },
           );
       if (!visited.add(uri)) break;
-      final String data;
-      try {
-        data = await http.text(
-          uri,
-          token,
-          scope: source.restrict,
-          deadline: publicationCatalogueDeadline,
-          allowGzip: true,
-        );
-      } on Exception catch (error) {
-        token.check();
-        if (found.isEmpty || !isPublicationNetworkFailure(error)) rethrow;
-        break;
-      }
+      // _searchSource retains the last progressive batch and reports the
+      // failure so the reader can retry this channel.
+      final data = await http.text(
+        uri,
+        token,
+        scope: source.restrict,
+        deadline: publicationCatalogueDeadline,
+        allowGzip: true,
+      );
       final rows = configuredPublicationRows(
         source,
         data,
@@ -752,17 +806,18 @@ final class PublicationDiscovery {
         }
         await onProgress?.call(found.values.toList());
         if (source.rule?.detail.isNotEmpty == true) {
-          await Future.wait(
-            batch.map((row) async {
-              final resolved = await withRequestPriority(
-                RequestPriority.background,
-                () => _resolveDetails(source, row, token),
-              );
-              if (identical(row, resolved)) return;
-              found[row.id] = resolved;
-              await onProgress?.call(found.values.toList());
-            }),
-          );
+          await runTaskWorkers(batch, this.limit(TaskPool.publicationDetails), (
+            row,
+          ) async {
+            token.check();
+            final resolved = await withRequestPriority(
+              RequestPriority.background,
+              () => _resolveDetails(source, row, token),
+            );
+            if (identical(row, resolved)) return;
+            found[row.id] = resolved;
+            await onProgress?.call(found.values.toList());
+          });
         }
       }
       if (found.length >= (source.rule == null ? 20 : 60) ||
@@ -930,11 +985,17 @@ final class PublicationDiscovery {
     final create = source.catalogue;
     return create == null
         ? null
-        : _catalogues.putIfAbsent(source.id, () => create(http));
+        : _catalogues.putIfAbsent(source.id, () {
+            final catalogue = create(http);
+            if (catalogue is ZlibraryCatalogue) catalogue.prelogin = prelogin;
+            return catalogue;
+          });
   }
 
   void _cancelSource(String id) {
-    _catalogues.remove(id);
+    if (_catalogues.remove(id) case final ZlibraryCatalogue catalogue) {
+      catalogue.signOut();
+    }
     _operations[id]?.cancel();
     _cancelSourceRequests(id);
   }
@@ -966,7 +1027,20 @@ final class PublicationDiscovery {
 
   void close() {
     _closed = true;
+    clearZlibrarySessions();
     _catalogues.clear();
     cancel();
+  }
+
+  void clearZlibrarySessions() {
+    for (final catalogue in _catalogues.values.whereType<ZlibraryCatalogue>()) {
+      catalogue.signOut();
+    }
+  }
+
+  void clearZlibraryPreloginSessions() {
+    for (final catalogue in _catalogues.values.whereType<ZlibraryCatalogue>()) {
+      catalogue.revokePrelogin();
+    }
   }
 }

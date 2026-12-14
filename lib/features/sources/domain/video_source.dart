@@ -6,6 +6,8 @@ import 'source_name.dart';
 String stableId(String value) => sha256.convert(utf8.encode(value)).toString();
 
 final class VideoSource {
+  static const supportedKinds = {'cms', 'kanju', 'macCmsHtml', 'webHome'};
+
   const VideoSource({
     required this.id,
     required this.name,

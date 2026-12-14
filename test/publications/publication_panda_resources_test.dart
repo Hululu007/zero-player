@@ -107,6 +107,12 @@ void main() {
     expect(page.hasNext, isTrue);
   });
 
+  _educationAndMagazinesTests();
+  _libraryIndexesTests();
+  _sourceResourceTests();
+}
+
+void _educationAndMagazinesTests() {
   test(
     'Smart Education preserves published IDs and accepts public image hosts only',
     () {
@@ -195,7 +201,9 @@ void main() {
     expect(article?.author, '胡适');
     expect(confirmAisixiangArticle(row, '<h3>其他文章</h3>'), isNull);
   });
+}
 
+void _libraryIndexesTests() {
   test('Huxiang accepts list and search IDs and scopes covers to the source', () {
     final page = parseHuxiangCatalogue(
       jsonEncode({
@@ -253,7 +261,9 @@ void main() {
       expect(book.hasDownload, isFalse);
     },
   );
+}
 
+void _sourceResourceTests() {
   test('CNPE retains public book metadata and the official cover route', () {
     const id = '955fd28ba9f94805ae52cc51f82226f1';
     final page = parseCnpereadingCatalogue(
@@ -336,6 +346,11 @@ void main() {
     );
   });
 
+  _openCourseAndHistoryTests();
+  _publicationListingsTests();
+}
+
+void _openCourseAndHistoryTests() {
   test('MIT OCW ties downloadable resources to the selected course', () {
     final page = parseMitOcwCatalogue(
       jsonEncode({
@@ -413,7 +428,9 @@ void main() {
       expect(page.books.expand((book) => book.candidates), isEmpty);
     },
   );
+}
 
+void _publicationListingsTests() {
   test(
     'Tinynews replaces indexed aliases only with verified canonical details',
     () {

@@ -4,15 +4,25 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:zero_player/app/app_services.dart';
+import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
 import 'package:zero_player/features/catalog/domain/catalog_item.dart';
 import 'package:zero_player/features/catalog/presentation/detail_page.dart';
 import 'package:zero_player/features/catalog/presentation/source_choices.dart';
+import 'package:zero_player/features/downloads/application/download_resolver.dart';
+import 'package:zero_player/features/downloads/domain/download_task.dart';
+import 'package:zero_player/features/playback/application/playback_request.dart';
 import 'package:zero_player/features/playback/presentation/line_selector.dart';
 import '../../test_support/http_test_server.dart';
 
 void main() {
+  testWidgets('detail resumes the exact label after reordering', _resumeDetail);
+  test(
+    'download refresh resolves the exact label after reordering',
+    _resolveEpisode,
+  );
   testWidgets(
     'detail reloads selected channel and movie without stale lines',
     _detailScope,
@@ -37,6 +47,86 @@ void main() {
     'auto recommendation waits for manual line confirmation',
     _manualChoice,
   );
+}
+
+Future<void> _resumeDetail(WidgetTester tester) async {
+  final f = (await tester.runAsync(_Fixture.start))!;
+  addTearDown(() => tester.runAsync(f.close));
+  final work = f.originalWork;
+  final line = work.lines.single;
+  await tester.runAsync(
+    () => f.services.history.save(
+      work,
+      line,
+      line.episodes.last,
+      const Duration(seconds: 20),
+      const Duration(minutes: 1),
+    ),
+  );
+  PlaybackRequest? playback;
+  final router = GoRouter(
+    routes: [
+      GoRoute(
+        path: '/',
+        builder: (_, _) => DetailPage(
+          services: f.services,
+          sourceId: work.sourceId,
+          remoteId: work.id,
+        ),
+      ),
+      GoRoute(
+        path: '/player',
+        builder: (_, state) {
+          playback = state.extra! as PlaybackRequest;
+          return const SizedBox();
+        },
+      ),
+    ],
+  );
+  addTearDown(router.dispose);
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [servicesProvider.overrideWithValue(f.services)],
+      child: MaterialApp.router(routerConfig: router),
+    ),
+  );
+  final play = find.text('播放 / 继续观看');
+  await _until(tester, () => play.evaluate().isNotEmpty);
+  await tester.tap(play);
+  await _until(tester, () => playback != null);
+  final request = playback!;
+  final episode = request.item.lines[request.line].episodes[request.episode];
+  expect(episode.label, 'EP-1');
+  expect(episode.uri.path, endsWith('/second.mp4'));
+  expect(request.position, const Duration(seconds: 20));
+  await tester.pumpWidget(const SizedBox());
+  await tester.runAsync(f.close);
+}
+
+Future<void> _resolveEpisode() async {
+  final f = await _Fixture.start();
+  addTearDown(f.close);
+  final work = f.originalWork;
+  final line = work.lines.single;
+  final downloads = f.services.downloads;
+  for (final (index, episode) in line.episodes.indexed) {
+    final id = await downloads.create(work, line, episode, {});
+    await downloads.status(id, DownloadStatus.paused);
+    final task = (await downloads.find(id))!;
+    expect(task.episodeKey, isNull);
+    final refreshed = await resolveDownload(
+      task,
+      downloads,
+      f.services.sources,
+      f.services.network,
+      CancellationToken(),
+    );
+    expect(
+      refreshed.uri.path,
+      endsWith(index == 0 ? '/first.mp4' : '/second.mp4'),
+    );
+    expect(refreshed.row['episode_label'], episode.label);
+  }
 }
 
 Future<void> _manualChoice(WidgetTester tester) async {
@@ -77,7 +167,7 @@ Future<void> _channelChoice(WidgetTester tester) async {
   addTearDown(() => tester.runAsync(fixture.close));
   fixture.holdApi = true;
   await tester.runAsync(
-    () => fixture.services.settings.update({'probeConcurrency': 1}),
+    () => fixture.services.settings.update({'cinemaPickerProbe': 1}),
   );
   CatalogItem? selected;
   final first = CatalogItem(sourceId: fixture.a, id: '1', title: '渠道选择甲');
@@ -96,6 +186,9 @@ Future<void> _channelChoice(WidgetTester tester) async {
   );
   int calls() =>
       (fixture.server.calls['/a'] ?? 0) + (fixture.server.calls['/b'] ?? 0);
+  await tester.pump();
+  expect(calls(), 0);
+  await tester.tap(find.text('检测渠道延迟'));
   await _until(tester, () => calls() == 1);
   await tester.tap(find.text('渠道选择甲'));
   await tester.pump();
@@ -355,6 +448,18 @@ class _Fixture {
     ],
   );
 
+  CatalogItem get originalWork => CatalogItem(
+    sourceId: a,
+    id: 'resume',
+    title: '甲-resume',
+    lines: [
+      PlayLine('乙渠道同名线路', [
+        Episode('EP1', server.baseUri.resolve('old1.mp4')),
+        Episode('EP-1', server.baseUri.resolve('old2.mp4')),
+      ]),
+    ],
+  );
+
   Future<void> serve(HttpRequest r) async {
     final path = r.uri.path;
     if (path == '/a' || path == '/b') {
@@ -372,12 +477,14 @@ class _Fixture {
               'vod_id': id, 'vod_name': '$name-$id',
               // Upstream line labels may resemble other channel names.
               'vod_play_from': r'乙渠道同名线路$$$内部备用',
-              'vod_play_url': [
-                r'正片$'
-                    '$url',
-                r'正片$'
-                    '$url',
-              ].join(r'$$$'),
+              'vod_play_url': id == 'resume'
+                  ? 'EP-1\$$url/second.mp4#EP1\$$url/first.mp4'
+                  : [
+                      r'正片$'
+                          '$url',
+                      r'正片$'
+                          '$url',
+                    ].join(r'$$$'),
             },
           ],
         }),

@@ -14,6 +14,9 @@ Future<T> traceRequests<T>(
   Future<T> Function() action,
 ) => runZoned(action, zoneValues: {_traceKey: target});
 
+Future<T> withoutRequestTrace<T>(Future<T> Function() action) =>
+    runZoned(action, zoneValues: {_traceKey: null});
+
 String safeDiagnosticUrl(Uri uri) => uri
     .removeFragment()
     .replace(

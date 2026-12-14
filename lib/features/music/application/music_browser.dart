@@ -1,3 +1,4 @@
+import '../../settings/domain/task_pool.dart';
 import 'package:flutter/foundation.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -10,10 +11,13 @@ import 'music_multi_search.dart';
 import '../data/public_music_sources.dart';
 import '../domain/music_track.dart';
 
+enum _Outcome { success, failed, blocked }
+
 final class MusicBrowser extends ChangeNotifier {
-  MusicBrowser(this.repository, {this.db});
+  MusicBrowser(this.repository, {this.db, this.moduleAccess});
   final MusicRepository repository;
   final AppDatabase? db;
+  final CancellationToken Function()? moduleAccess;
   Future<void>? _loaded;
   Future<void> _writes = Future.value();
   int _choiceRevision = 0;
@@ -33,9 +37,29 @@ final class MusicBrowser extends ChangeNotifier {
   int page = 1;
   bool loading = false;
   String? error;
-  String? sourceNotice;
-  int completedSources = 0;
-  int failedSources = 0;
+  final _outcomes = <String, _Outcome>{};
+  bool stopped = false;
+  int get completedSources => _outcomes.length;
+  int get failedSources =>
+      _outcomes.values.where((v) => v != _Outcome.success).length;
+  Set<String> get retryableSources => {
+    for (final entry in _outcomes.entries)
+      if (entry.value == _Outcome.failed) entry.key,
+  };
+  String? get sourceNotice {
+    if (provider != 'all' || (!loading && !stopped && _outcomes.isEmpty)) {
+      return null;
+    }
+    final failed = retryableSources;
+    final blocked = failedSources - failed.length;
+    return [
+      '已完成 $completedSources/${MusicMultiSearch.providers.length} 个渠道',
+      if (blocked > 0) '$blocked 个已过滤',
+      if (failed.isNotEmpty)
+        '暂不可用 · ${failed.map((id) => musicSources[id]).join('、')}',
+    ].join(' · ');
+  }
+
   String? preferenceNotice;
   MusicSearchResult result = const MusicSearchResult([]);
   Future<void> load() => _loaded ??= _restorePreferences();
@@ -132,34 +156,72 @@ final class MusicBrowser extends ChangeNotifier {
     }
   }
 
-  Future<void> search(String value, {int page = 1}) async {
-    if (_closed) return;
+  Future<void> search(String value, {int page = 1}) => _run(value, page: page);
+
+  void stopSearch() {
+    if (_closed || !loading) return;
+    suspendModule();
+    stopped = true;
+    notifyListeners();
+  }
+
+  Future<void> resumeSearch() async {
+    if (loading || !stopped) return;
+    if (provider != 'all') return search(query, page: page);
+    final pending = MusicMultiSearch.providers.toSet()
+      ..removeAll(_outcomes.keys);
+    await _run(query, page: page, only: pending);
+  }
+
+  Future<void> retryFailed() async {
+    if (loading || stopped || provider != 'all') return;
+    final failed = retryableSources;
+    if (failed.isNotEmpty) await _run(query, page: page, only: failed);
+  }
+
+  Future<void> _run(
+    String value, {
+    required int page,
+    Set<String>? only,
+  }) async {
+    if (_closed || moduleAccess?.call().isCancelled == true) return;
     _request?.cancel();
     final token = _request = CancellationToken();
     query = value.trim();
     this.page = page;
     loading = true;
     error = null;
-    sourceNotice = null;
-    completedSources = failedSources = 0;
-    result = const MusicSearchResult([]);
+    stopped = false;
+    if (only == null) {
+      _outcomes.clear();
+      result = const MusicSearchResult([]);
+    } else {
+      _outcomes.removeWhere((source, _) => only.contains(source));
+    }
     notifyListeners();
     try {
       await load();
       if (_closed || token.isCancelled) return;
       if (provider == 'all') {
         final normalized = repository.validateSearchQuery(query);
-        final tracks = <String, MusicTrack>{};
-        var hasNext = false;
-        await MusicMultiSearch(repository.search).run(
+        final tracks = {for (final track in result.tracks) track.key: track};
+        var hasNext = result.hasNext;
+        await MusicMultiSearch(
+          repository.search,
+          concurrency: repository.limit(TaskPool.musicSearch),
+        ).run(
           normalized,
           page: page,
           cancellation: token,
           favorites: favoriteProviders,
+          only: only,
           onResult: (source, response, failure) {
             if (_closed || token.isCancelled) return;
-            completedSources++;
-            if (failure != null) failedSources++;
+            _outcomes[source] = switch (failure) {
+              null => _Outcome.success,
+              ContentBlocked() => _Outcome.blocked,
+              _ => _Outcome.failed,
+            };
             if (response != null) {
               for (final track in response.tracks) {
                 tracks.putIfAbsent(track.key, () => track);
@@ -170,16 +232,13 @@ final class MusicBrowser extends ChangeNotifier {
               List.unmodifiable(tracks.values),
               hasNext: hasNext,
             );
-            sourceNotice =
-                '已完成 $completedSources/${MusicMultiSearch.providers.length} 个渠道'
-                '${failedSources > 0 ? ' · $failedSources 个不可用或被过滤' : ''}';
             notifyListeners();
           },
         );
         if (!_closed &&
             !token.isCancelled &&
             failedSources == MusicMultiSearch.providers.length) {
-          error = '所有音乐渠道暂不可用或已被过滤，可播放本地下载或重试。';
+          error = '所有音乐渠道暂不可用或已被过滤，仍可播放本地下载。';
         }
         return;
       }
@@ -201,10 +260,17 @@ final class MusicBrowser extends ChangeNotifier {
       };
     } finally {
       if (!_closed && !token.isCancelled) {
+        _request = null;
         loading = false;
         notifyListeners();
       }
     }
+  }
+
+  void suspendModule() {
+    _request?.cancel();
+    _request = null;
+    loading = false;
   }
 
   Future<void> close() async {

@@ -7,13 +7,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../app/module_search.dart';
+import '../../../app/reading_navigation.dart';
 import '../../../core/network/cancellation_token.dart';
 import '../../../core/platform/platform_services.dart';
+import '../../../core/platform/protected_book_export.dart';
 import '../../books/data/books_repository.dart';
+import '../../books/data/local_book.dart' show maxLocalBookBytes;
+import '../../books/domain/rich_document_access.dart';
 import '../../books/presentation/book_page_route.dart';
 import '../../books/presentation/rich_reader_page.dart';
 import '../application/publication_collections.dart';
 import '../application/publication_discovery.dart';
+import '../application/publication_library.dart';
 import '../application/publication_module.dart';
 import '../application/publication_output.dart';
 import '../application/publication_workflow.dart';
@@ -25,7 +31,9 @@ import '../data/publication_share.dart';
 import '../data/publication_share_provider.dart';
 import '../data/publication_sources.dart';
 import '../data/publication_website_target.dart';
+import '../data/publication_work_file.dart';
 import '../data/publication_zip.dart';
+import '../data/publication_zlibrary_catalogue.dart';
 import '../domain/acquisition_task.dart';
 import '../domain/publication.dart';
 import '../domain/publication_library.dart';
@@ -37,9 +45,14 @@ import 'publication_catalog_view.dart';
 import 'publication_channel_picker.dart';
 import 'publication_rule_editor.dart';
 import 'publication_dialogs.dart';
+import 'publication_edition_dialogs.dart';
 import 'publication_management_view.dart';
 import 'publication_sources_view.dart';
 import 'publication_website_panel.dart';
+import 'publication_zlibrary_login.dart';
+
+part 'publication_reader_flow.dart';
+part 'publication_acquisition_flow.dart';
 
 enum PublicationPageEntry {
   library(1),
@@ -92,6 +105,7 @@ class _PublicationsPageState extends State<PublicationsPage>
   late final StreamSubscription<void> _sourceChanges;
   late final StreamSubscription<void> _taskChanges;
   int _policyRevision = 0;
+  int _publicationRevision = 0;
   int _discoverySearchSerial = 0;
   late int _tabIndex = widget.entry?.tab ?? 0;
   int? _returnTab;
@@ -106,14 +120,17 @@ class _PublicationsPageState extends State<PublicationsPage>
   CancellationToken? _shareInspection;
   String? _activeLabel;
   PublicationModule get _module => widget.module;
+  bool get _publicationAvailable => mounted && _module.publicationsEnabled;
+  bool _publicationRequestCurrent(int revision) =>
+      _publicationAvailable && revision == _publicationRevision;
 
   @override
   void initState() {
     super.initState();
-    _module.workflow.enableAutomaticImport(_module.output);
     WidgetsBinding.instance.addObserver(this);
     _tabs.addListener(_tabChanged);
     _module.policy.addListener(_policyChanged);
+    _module.publicationAccessChanges.addListener(_publicationAccessChanged);
     _module.legacy.vault.addListener(_policyChanged);
     _sourceChanges = _module.store.db
         .changesFor(const {'publication_source_settings'})
@@ -161,10 +178,21 @@ class _PublicationsPageState extends State<PublicationsPage>
     if (_tabIndex == 3) _checkSources();
   }
 
-  void _openTab(int index) {
+  void _openTab(int index, {Duration? duration}) {
     if (_tabs.index == index) return;
     _returnTab = _tabs.index;
-    _tabs.animateTo(index);
+    _tabs.animateTo(index, duration: duration);
+  }
+
+  void _focusSearch() {
+    if (!widget.visible || !_loaded || _loadError != null) return;
+    _openTab(0, duration: Duration.zero);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.visible && _tabIndex == 0) {
+        _catalog.currentState?.focusSearch();
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   void _back() {
@@ -185,7 +213,7 @@ class _PublicationsPageState extends State<PublicationsPage>
 
   void _visibility() {
     _poll?.cancel();
-    if (!widget.visible || !_resumed) {
+    if (!_publicationAvailable || !widget.visible || !_resumed) {
       _shareInspection?.cancel();
       return;
     }
@@ -213,20 +241,28 @@ class _PublicationsPageState extends State<PublicationsPage>
   );
 
   void _checkSources() {
-    if (!mounted ||
+    if (!_publicationAvailable ||
         !_loaded ||
         !widget.visible ||
         !_resumed ||
         _tabIndex != 3) {
       return;
     }
-    unawaited(_module.discovery.checkDue().catchError((Object _) {}));
+    unawaited(
+      _module.policy.settings
+          .runAutomatic(
+            (s) => s.publicationsEnabled && s.publicationAutoCheckEnabled,
+            (token) => _module.discovery.checkDue(cancellation: token),
+          )
+          .catchError((Object _) {}),
+    );
   }
 
   Future<void> _refreshSources() async {
+    if (!_publicationAvailable) return;
     final read = ++_sourceRead;
     final sources = await _module.discovery.sources();
-    if (!mounted || read != _sourceRead) return;
+    if (!_publicationAvailable || read != _sourceRead) return;
     final previous = {for (final item in _sources) item.source.id: item};
     setState(() => _sources = sources);
     if (!_loaded || !widget.visible || !_resumed) return;
@@ -260,8 +296,37 @@ class _PublicationsPageState extends State<PublicationsPage>
     unawaited(_refresh());
   }
 
+  void _publicationAccessChanged() {
+    _publicationRevision++;
+    _policyRevision++;
+    _shareInspection?.cancel();
+    _passwords.clear();
+    _visibility();
+  }
+
+  Widget Function(Widget) _overlayGuard() {
+    final revision = _publicationRevision;
+    final module = _module;
+    return (child) => ListenableBuilder(
+      listenable: module.publicationAccessChanges,
+      child: child,
+      builder: (context, content) {
+        if (module.publicationsEnabled && revision == _publicationRevision) {
+          return content!;
+        }
+        final route = ModalRoute.of(context);
+        if (route != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (route.isActive) route.navigator?.removeRoute(route);
+          });
+        }
+        return const SizedBox.shrink();
+      },
+    );
+  }
+
   Future<void> _refresh({bool initial = false}) async {
-    if (_refreshing) return;
+    if (!_publicationAvailable || _refreshing) return;
     _refreshing = true;
     final revision = _policyRevision;
     try {
@@ -363,6 +428,7 @@ class _PublicationsPageState extends State<PublicationsPage>
   }
 
   void _enterChannel(String id) {
+    if (!_publicationAvailable) return;
     setState(() {
       _discoveryRequest = null;
       _channelRequest = (id, ++_discoverySearchSerial);
@@ -371,7 +437,7 @@ class _PublicationsPageState extends State<PublicationsPage>
   }
 
   Future<void> _run(Future<void> Function() action, {String? label}) async {
-    if (!mounted) return;
+    if (!_publicationAvailable) return;
     if (_active) {
       _notice(_activeLabel ?? '正在处理上一项操作');
       return;
@@ -382,6 +448,8 @@ class _PublicationsPageState extends State<PublicationsPage>
     });
     try {
       await action();
+    } on BookExportCancelled {
+      return;
     } on RequestCancelled {
       _notice('图书操作已中止');
     } catch (error) {
@@ -397,675 +465,7 @@ class _PublicationsPageState extends State<PublicationsPage>
     }
   }
 
-  Future<void> _buy(
-    PublicationEdition edition,
-    PublicationFormat format, {
-    List<PublicationEdition> alternatives = const [],
-  }) async {
-    final local = _localEdition(edition, format);
-    if (local != null) {
-      await _read(local);
-      return;
-    }
-    final task = await _module.workflow.acquireFromCatalog(
-      edition,
-      format,
-      _selectSourceFile,
-      alternatives: alternatives,
-    );
-    if (task != null) _taskAdded();
-  }
-
-  Future<void> _openResource(
-    PublicationEdition book,
-    PublicationResource resource,
-    bool external, {
-    List<PublicationResource>? options,
-  }) async {
-    final text = '${book.title} ${book.author} ${resource.link.host}';
-    _module.library.requireImport(text);
-    validatePublicationAddress(resource.link);
-    if (resource.link.scheme != 'https' ||
-        resource.link.port != 443 ||
-        !await _module.discovery.isEnabled(resource.source)) {
-      throw const PublicationFailure(PublicationProblem.blocked);
-    }
-    if (!mounted || !widget.visible) return;
-    if (resource.lookupRequired && !external) {
-      await _openCatalogueResources(book, resource);
-      return;
-    }
-    final format = resource.format;
-    if (resource.source == kgbookSource &&
-        format != null &&
-        resource.link == book.page &&
-        kgbookBookNumber(resource.link) != null &&
-        kgbookEditionId(resource.link) == book.id) {
-      final candidate = AcquisitionCandidate(
-        source: resource.source,
-        link: resource.link,
-        page: resource.link,
-        format: format,
-      );
-      await _buy(book.withCandidates([candidate]), format);
-      return;
-    }
-    if (external) {
-      await _openPublishedLink(resource, text);
-      return;
-    }
-    try {
-      await _downloadResource(book, resource);
-    } catch (error) {
-      if (!mounted ||
-          !widget.visible ||
-          error is RequestCancelled ||
-          (error is PublicationFailure &&
-              error.problem == PublicationProblem.blocked)) {
-        rethrow;
-      }
-      final alternatives = {
-        for (final item in options ?? book.resources)
-          if (!item.lookupRequired) item.link: item,
-      }.values.toList();
-      final selected = await choosePublicationValue(
-        context,
-        _message(error),
-        alternatives,
-        (item) => '打开${item.label}',
-        confirmSingle: true,
-      );
-      if (mounted && selected != null) {
-        await _openPublishedLink(
-          selected,
-          '${book.title} ${book.author} ${selected.link.host}',
-        );
-      }
-    }
-  }
-
-  PublicationSource? _enabledWebsiteSource(String id) => _sources
-      .where((item) => item.source.id == id && item.enabled && !item.paused)
-      .firstOrNull
-      ?.source;
-
-  PublicationWebsiteTarget? _websiteTask(AcquisitionTask task) =>
-      PublicationWebsiteTarget.forTask(
-        _enabledWebsiteSource(task.candidate.source),
-        task,
-      );
-
-  Uri? _kgbookBrowserPage(AcquisitionTask task) {
-    final candidate = task.candidate;
-    final page = candidate.page;
-    if (task.state != AcquisitionState.failed ||
-        !const {
-          PublicationProblem.emptyResponse,
-          PublicationProblem.timeout,
-          PublicationProblem.network,
-          PublicationProblem.invalid,
-          PublicationProblem.challenge,
-          PublicationProblem.guestLimit,
-        }.contains(task.problem) ||
-        candidate.source != kgbookSource ||
-        candidate.fileId != null ||
-        page == null ||
-        candidate.link != page ||
-        kgbookBookNumber(page) == null ||
-        kgbookEditionId(page) != task.edition.id) {
-      return null;
-    }
-    return page;
-  }
-
-  Future<void> _website(PublicationWebsiteTarget target) async {
-    if (!mounted || !widget.visible || !_resumed) return;
-    final downloaded = await showPublicationWebsite(
-      context,
-      _module.websites,
-      target,
-      _module.workflow.downloadFromWebsite,
-    );
-    if (mounted && downloaded) _openTab(2);
-  }
-
-  Future<void> _openCatalogueResources(
-    PublicationEdition book,
-    PublicationResource entry,
-  ) async {
-    final token = _shareInspection = CancellationToken();
-    setState(() => _activeLabel = '正在查找《${book.title}》的下载入口');
-    var heading = '选择下载入口';
-    List<PublicationResource> options;
-    try {
-      options = await withPublicationRequestDeadline(
-        token,
-        const Duration(seconds: 28),
-        (request) =>
-            _module.workflow.loadCatalogueResources(book, entry, request),
-      );
-      token.check();
-    } on RequestCancelled {
-      rethrow;
-    } on Exception catch (error) {
-      if (error is PublicationFailure &&
-          error.problem == PublicationProblem.blocked) {
-        rethrow;
-      }
-      heading = _message(error);
-      options = [
-        PublicationResource(
-          source: entry.source,
-          link: entry.link,
-          label: '原站详情',
-        ),
-      ];
-    } finally {
-      if (mounted && identical(_shareInspection, token)) {
-        setState(() => _shareInspection = null);
-      }
-    }
-    if (!mounted || !widget.visible) return;
-    final selected = await choosePublicationValue(
-      context,
-      heading,
-      options,
-      (item) => switch (item) {
-        PublicationResource(source: kgbookSource, format: _?) => item.label,
-        PublicationResource(canListFiles: true) => '查看${item.label}文件',
-        _ => '打开${item.label}',
-      },
-      confirmSingle: true,
-    );
-    if (selected != null && mounted && widget.visible) {
-      await _openResource(
-        book,
-        selected,
-        !selected.canListFiles,
-        options: options,
-      );
-    }
-  }
-
-  Future<void> _downloadResource(
-    PublicationEdition book,
-    PublicationResource resource,
-  ) async {
-    var code = resource.code;
-    final files = await _inspectShare(
-      resource.link,
-      (supplied, token) => _module.workflow.inspectCatalogueResource(
-        book,
-        resource,
-        supplied,
-        token,
-      ),
-      code,
-      (newCode) => code = newCode,
-    );
-    if (!mounted || files == null) return;
-    final file = await choosePublicationShareFile(context, files);
-    if (!mounted || file == null) return;
-    final access = await choosePublicationDownloadAccess(
-      context,
-      resource.link,
-    );
-    if (access == null || !mounted) return;
-    final candidate = AcquisitionCandidate(
-      source: resource.source,
-      link: resource.link,
-      format: file.format,
-      page: book.page,
-      bytes: file.bytes,
-      fileId: file.id,
-      sharedFileName: file.name,
-      publishedAccess: (
-        link: resource.link,
-        code: resource.code,
-        zipPassword: null,
-        pdfPassword: null,
-        needsConfirmation: false,
-      ),
-    );
-    await _module.workflow.add(
-      book.withCandidates([candidate]),
-      file.format,
-      shareCode: code,
-      baiduAccessToken: access.token,
-    );
-    _taskAdded();
-  }
-
-  Future<void> _openPublishedLink(
-    PublicationResource resource,
-    String text,
-  ) async {
-    validatePublicationAddress(resource.link);
-    _module.discovery.http.authorize(resource.link);
-    if (resource.link.scheme != 'https' ||
-        resource.link.port != 443 ||
-        !await _module.discovery.isEnabled(resource.source)) {
-      throw const PublicationFailure(PublicationProblem.blocked);
-    }
-    if (!mounted) return;
-    if (isBaiduPublicationShare(resource.link)) {
-      await showBaiduPublicationShare(context, resource.link, resource.code, (
-        url,
-      ) async {
-        if (!await _module.discovery.isEnabled(resource.source) || !mounted) {
-          return;
-        }
-        _module.library.requireImport(text);
-        if (url == null) {
-          await _importLocal();
-          return;
-        }
-        _module.discovery.http.authorize(url);
-        if (!await launchUrl(url, mode: LaunchMode.externalApplication)) {
-          _notice('无法打开百度网盘分享页');
-        }
-      });
-      return;
-    }
-    final code = resource.code;
-    final query = resource.link.queryParameters;
-    if (code != null && query['pwd'] != code && query['p'] != code) {
-      final action = await choosePublicationValue(
-        context,
-        resource.label,
-        const ['复制提取码并打开', '在系统浏览器打开'],
-        (value) => value,
-      );
-      if (action == null || !mounted) return;
-      _module.library.requireImport(text);
-      if (!await _module.discovery.isEnabled(resource.source)) return;
-      if (action == '复制提取码并打开') {
-        await Clipboard.setData(ClipboardData(text: code));
-      }
-    }
-    _module.library.requireImport(text);
-    _module.discovery.http.authorize(resource.link);
-    if (!await launchUrl(resource.link, mode: LaunchMode.externalApplication)) {
-      _notice('无法打开系统浏览器');
-    }
-  }
-
-  PublicationHolding? _localEdition(
-    PublicationEdition edition,
-    PublicationFormat format,
-  ) => _holdings
-      .where(
-        (item) =>
-            item.resident &&
-            (item.format == format ||
-                (format == PublicationFormat.azw && item.format.isKindle)) &&
-            edition.confirmsSameEdition(item.edition),
-      )
-      .firstOrNull;
-
-  Future<PublicationFileSelection?> _selectSourceFile(
-    AcquisitionCandidate candidate,
-  ) async {
-    final access = candidate.publishedAccess;
-    var code = access?.code;
-    if (access?.needsConfirmation == true) {
-      if (!mounted) return null;
-      code = await publicationPrompt(context, '确认分享提取码', password: true);
-      if (code == null) return null;
-    }
-    final files = await _inspectShare(
-      candidate.link,
-      (supplied, token) async {
-        final files = await _module.workflow.inspectSourceShare(
-          candidate,
-          supplied,
-          token,
-        );
-        return files.where(candidate.matchesSharedFile).toList(growable: false);
-      },
-      code,
-      (next) => code = next,
-    );
-    if (!mounted || files == null) return null;
-    final file = await choosePublicationShareFile(context, files);
-    return file == null ? null : (file: file, code: code);
-  }
-
-  Future<void> _importLocal() async {
-    _module.library.requireImport('');
-    final digest = _module.workflow.android
-        ? await _module.workflow.withAndroidDocument(_importSelectedDocument)
-        : await _pickDesktopDocument();
-    if (!mounted || digest == null) return;
-    _openTab(1);
-    _notice('图书已入库');
-  }
-
-  Future<String?> _pickDesktopDocument() async {
-    final item = await openFile(
-      acceptedTypeGroups: [
-        XTypeGroup(
-          label: '电子书和 ZIP',
-          extensions: PublicationFormat.values
-              .map((format) => format.name)
-              .toList(),
-          mimeTypes: PublicationFormat.values
-              .map((format) => format.mimeType)
-              .toList(),
-        ),
-      ],
-    );
-    if (!mounted || item == null) return null;
-    return _importSelectedDocument(
-      PublicationLocalDocument.external(File(item.path)),
-    );
-  }
-
-  Future<String?> _importSelectedDocument(
-    PublicationLocalDocument document,
-  ) async {
-    if (!mounted) return null;
-    PublicationZipEntry? entry;
-    String? key;
-    if (PublicationFormat.fromName(document.name) == PublicationFormat.zip) {
-      entry = await _chooseEntry(await PublicationZip.inspect(document.file));
-      if (!mounted || entry == null) return null;
-      if (entry.encrypted) {
-        key = await publicationPrompt(context, 'ZIP 密码', password: true);
-        if (key == null) return null;
-      }
-    }
-    return _withPdfPassword(
-      (password) => _module.workflow.importDocument(
-        document,
-        entry: entry,
-        zipPassword: key,
-        pdfPassword: password,
-      ),
-    );
-  }
-
-  Future<PublicationZipEntry?> _chooseEntry(List<PublicationZipEntry> items) =>
-      mounted
-      ? choosePublicationZipEntry(
-          context,
-          items,
-          _module.library.policy.textAllowed,
-        )
-      : Future.value();
-
-  Future<void> _share({AcquisitionTask? replacing}) async {
-    _module.library.requireImport('');
-    final raw = await publicationPrompt(
-      context,
-      '粘贴图书分享文本',
-      multiline: true,
-      limit: 16384,
-    );
-    if (!mounted || raw == null) return;
-    final selected = await choosePublicationValue(
-      context,
-      '选择领取链接',
-      publicationShareInputs(raw),
-      (item) => '${item.link.host}${item.link.path}',
-    );
-    if (!mounted || selected == null) return;
-    var code = selected.code;
-    if (selected.needsConfirmation) {
-      code = await publicationPrompt(context, '确认分享提取码', password: true);
-      if (code == null) return;
-    }
-    final files = await _inspectShare(
-      selected.link,
-      (code, token) => _module.shares.inspect(selected.link, code, token),
-      code,
-      (newCode) => code = newCode,
-    );
-    if (!mounted || files == null) return;
-    final options = replacing == null
-        ? files
-        : files
-              .where((file) => file.format == replacing.candidate.format)
-              .toList();
-    if (options.isEmpty) {
-      _notice(
-        replacing == null
-            ? '分享中没有可下载的电子书'
-            : '分享中没有 ${replacing.candidate.format.label} 文件',
-      );
-      return;
-    }
-    final file = await choosePublicationShareFile(context, options);
-    if (!mounted || file == null) return;
-    final access = await choosePublicationDownloadAccess(
-      context,
-      selected.link,
-    );
-    if (access == null || !mounted) return;
-    final pdf = file.format == PublicationFormat.zip
-        ? null
-        : selected.pdfPassword;
-    final String task;
-    if (replacing == null) {
-      task = await _module.workflow.addSharedFile(
-        selected.link,
-        file,
-        code: code,
-        baiduAccessToken: access.token,
-        pdfPassword: pdf,
-      );
-      if (mounted) _openTab(2);
-    } else {
-      task = replacing.id;
-      await _module.workflow.replaceTaskCandidate(
-        replacing,
-        AcquisitionCandidate(
-          source: 'manual',
-          link: selected.link,
-          page: selected.link,
-          format: file.format,
-          fileId: file.id,
-          bytes: file.bytes,
-          sharedFileName: file.name,
-        ),
-        code: code,
-        baiduAccessToken: access.token,
-        pdfPassword: pdf,
-      );
-      _passwords.remove(task);
-    }
-    if (mounted &&
-        file.format == PublicationFormat.zip &&
-        (selected.zipPassword != null || selected.pdfPassword != null)) {
-      _passwords[task] = (zip: selected.zipPassword, pdf: selected.pdfPassword);
-    }
-  }
-
-  Future<List<PublicationSharedFile>?> _inspectShare(
-    Uri link,
-    Future<List<PublicationSharedFile>> Function(String?, CancellationToken)
-    inspect,
-    String? code,
-    ValueChanged<String> onCode,
-  ) async {
-    var supplied = code;
-    while (mounted) {
-      final token = _shareInspection = CancellationToken();
-      setState(() => _activeLabel = '正在读取 ${link.host} 的分享文件');
-      try {
-        final files = await withPublicationRequestDeadline(
-          token,
-          const Duration(seconds: 32),
-          (request) => inspect(supplied, request),
-        );
-        token.check();
-        if (files.isEmpty) {
-          throw const FormatException('分享中没有可导入的电子书或 ZIP');
-        }
-        final allowed = files
-            .where((file) => _module.library.policy.textAllowed(file.name))
-            .toList();
-        if (allowed.isEmpty) {
-          throw const PublicationFailure(PublicationProblem.blocked);
-        }
-        return allowed;
-      } on PublicationFailure catch (error) {
-        if (!mounted) rethrow;
-        if (error.problem != PublicationProblem.shareCode) {
-          await showBaiduTokenGuideOnce(
-            context,
-            _module,
-            link,
-            error.problem,
-            visible: () => widget.visible && _resumed,
-          );
-          rethrow;
-        }
-        supplied = await publicationPrompt(context, '输入分享提取码', password: true);
-        if (supplied == null) return null;
-        onCode(supplied);
-      } finally {
-        if (mounted && identical(_shareInspection, token)) {
-          setState(() => _shareInspection = null);
-        }
-      }
-    }
-    return null;
-  }
-
-  Future<void> _finish(
-    AcquisitionTask task, {
-    bool retainArchive = false,
-  }) async {
-    final secrets = _passwords.remove(task.id);
-    final published = task.candidate.publishedAccess;
-    PublicationZipEntry? entry;
-    String? key;
-    if (task.candidate.format == PublicationFormat.zip) {
-      entry = await _chooseEntry(
-        await _module.workflow.downloadedEntries(task),
-      );
-      if (!mounted || entry == null) return;
-      if (entry.encrypted) {
-        key =
-            secrets?.zip ??
-            (task.problem == PublicationProblem.zipPassword
-                ? null
-                : published?.zipPassword) ??
-            await publicationPrompt(context, '输入 ZIP 密码', password: true);
-        if (key == null) return;
-      }
-    }
-    Future<bool> finish(String? password) async {
-      await _module.workflow.finish(
-        task,
-        entry: entry,
-        zipPassword: key,
-        pdfPassword: password,
-        retainArchive: retainArchive,
-      );
-      final latest = await _module.store.task(task.id);
-      if (latest?.result case final digest?) {
-        await _saveToDirectory(digest, password);
-      }
-      return true;
-    }
-
-    final pdf =
-        secrets?.pdf ??
-        (task.problem == PublicationProblem.pdfPassword
-            ? null
-            : published?.pdfPassword);
-    await _withPdfPassword(finish, initial: pdf);
-  }
-
-  Future<void> _saveToDirectory(String digest, String? password) async {
-    try {
-      await _module.output.autoSave(digest, password: password);
-    } on Exception catch (error) {
-      _notice('图书已入库。${_message(error)}');
-    }
-  }
-
-  Future<void> _importRetained(AcquisitionTask task) async {
-    final entry = await _chooseEntry(
-      await _module.workflow.downloadedEntries(task),
-    );
-    if (entry == null || !mounted) return;
-    final key = entry.encrypted
-        ? await publicationPrompt(context, '输入 ZIP 密码', password: true)
-        : null;
-    if (entry.encrypted && key == null) return;
-    final imported = await _withPdfPassword((password) async {
-      final digest = await _module.workflow.importRetainedArchive(
-        task,
-        entry,
-        zipPassword: key,
-        pdfPassword: password,
-      );
-      await _saveToDirectory(digest, password);
-      return digest;
-    });
-    if (imported != null) _notice('图书已入库');
-  }
-
-  Future<T?> _withPdfPassword<T>(
-    Future<T> Function(String?) operation, {
-    String? initial,
-  }) async {
-    var password = initial;
-    while (mounted) {
-      try {
-        return await operation(password);
-      } on PublicationFailure catch (error) {
-        if (error.problem != PublicationProblem.pdfPassword || !mounted) {
-          rethrow;
-        }
-        password = await publicationPrompt(
-          context,
-          '输入 PDF 文档密码',
-          password: true,
-        );
-        if (password == null) return null;
-      }
-    }
-    return null;
-  }
-
-  Future<void> _read(PublicationHolding item) => _withPdfPassword((
-    password,
-  ) async {
-    final document = await _module.library.open(
-      item,
-      CancellationToken(),
-      password: password,
-    );
-    try {
-      if (!mounted) return;
-      final access = _module.reading.access(
-        document.book,
-        publicationReaderChapters(document.book, document.admission.chapters),
-        document.allowed,
-        document.admission.hasText,
-        password,
-      );
-      final route = BookPageRoute<void>(
-        bothEdges: true,
-        builder: (_) => RichReaderPage(
-          repository: widget.books,
-          book: document.book,
-          file: document.file,
-          platform: widget.platform,
-          document: access,
-          preparedSections: document.admission.richSections,
-        ),
-      );
-      await Navigator.of(context, rootNavigator: true).push(route);
-      await route.completed;
-    } finally {
-      await _module.space.unlease(document.lease);
-    }
-  });
+  void _updateAcquisition(VoidCallback change) => setState(change);
 
   Future<void> _addLegacy() async {
     final items = await _module.library.legacyBooks();
@@ -1122,6 +522,27 @@ class _PublicationsPageState extends State<PublicationsPage>
         await _withPdfPassword(
           (password) => _module.output.exportBook(item, password: password),
         );
+      case 'readEdition':
+        await _readPublicationEditions(item);
+      case 'backupWork':
+        final saved = await _withPdfPassword((password) async {
+          await _module.output.exportWork(item, password: password);
+          return true;
+        });
+        if (saved == true && mounted) _notice('已保存作品包');
+      case 'exportWorkArchive':
+        await _module.output.exportStoredArchive(item);
+        _notice('已另存 ZIP 原包');
+      case 'removeWorkArchive':
+        if (await confirmPublicationDelete(
+              context,
+              '移除 ZIP 原包',
+              '包内已入库的图书和阅读记录会保留。',
+              wrap: _overlayGuard(),
+            ) &&
+            _publicationAvailable) {
+          await _module.library.removeWorkArchive(item);
+        }
       case 'save':
         if (!_hasDirectory && await _module.output.pickDirectory() == null) {
           return;
@@ -1203,22 +624,26 @@ class _PublicationsPageState extends State<PublicationsPage>
   }
 
   Future<void> _showBookLists() async {
+    if (!_publicationAvailable) return;
+    final wrap = _overlayGuard();
     final book = await Navigator.of(context, rootNavigator: true).push(
       BookPageRoute<PublicationEdition>(
         bothEdges: true,
-        builder: (_) => PublicationBookListsPage(
-          module: _module,
-          onPage: (uri) async {
-            try {
-              await _origin(uri);
-            } catch (error) {
-              _notice(_message(error));
-            }
-          },
+        builder: (_) => wrap(
+          PublicationBookListsPage(
+            module: _module,
+            onPage: (uri) async {
+              try {
+                await _origin(uri);
+              } catch (error) {
+                _notice(_message(error));
+              }
+            },
+          ),
         ),
       ),
     );
-    if (!mounted || book == null) return;
+    if (!_publicationAvailable || book == null) return;
     setState(() {
       _channelRequest = null;
       _discoveryRequest = (book, ++_discoverySearchSerial);
@@ -1289,7 +714,20 @@ class _PublicationsPageState extends State<PublicationsPage>
     switch (action) {
       case 'pause':
         await _module.workflow.pause(task);
+      case 'siteVerification':
+        if (task.problem == PublicationProblem.challenge) {
+          await _zlibraryVerification(
+            task.candidate.source,
+            title: '${task.edition.title} ${task.edition.author}',
+          );
+        }
       case 'retry':
+        if (task.problem == PublicationProblem.login &&
+            isZlibrarySource(task.candidate.source) &&
+            !await _zlibraryLogin(task.candidate.source)) {
+          return;
+        }
+        if (!mounted) return;
         if (requiresPublicationFileChoice(task.candidate)) {
           await _chooseTaskShare(task);
           return;
@@ -1305,8 +743,19 @@ class _PublicationsPageState extends State<PublicationsPage>
         await _finish(task, retainArchive: true);
       case 'readArchive':
         await _importRetained(task);
+      case 'exportArchive':
+        await _module.workflow.exportRetainedArchive(task, _module.output);
+        _notice('已另存下载原 ZIP');
+      case 'backupArchiveWork':
+        await _backupTaskArchive(task);
       case 'deleteArchive':
-        if (await confirmPublicationDelete(context, '删除原 ZIP', '已入库的图书会保留。')) {
+        if (await confirmPublicationDelete(
+              context,
+              '删除原 ZIP',
+              '已入库的图书会保留。',
+              wrap: _overlayGuard(),
+            ) &&
+            _publicationAvailable) {
           await _module.workflow.deleteRetainedArchive(task);
         }
       case 'remove':
@@ -1356,6 +805,18 @@ class _PublicationsPageState extends State<PublicationsPage>
           _notice('本地副本缺失，可从书库重新获取');
         }
     }
+  }
+
+  Future<void> _backupTaskArchive(AcquisitionTask task) async {
+    final saved = await _withPdfPassword((password) async {
+      await _module.workflow.exportRetainedWork(
+        task,
+        _module.output,
+        password: password,
+      );
+      return true;
+    });
+    if (saved == true) _notice('已保存 ZIP 作品包');
   }
 
   Future<void> _chooseTaskShare(AcquisitionTask task) async {
@@ -1408,6 +869,8 @@ class _PublicationsPageState extends State<PublicationsPage>
         await _module.discovery.check(item.source);
       case 'favorite':
         await _module.discovery.setFavorite(item.source, !item.favorite);
+      case 'siteLogin':
+        await _zlibraryLogin(item.source.id, manage: true);
       case 'page':
         final page = item.source.website ?? item.source.endpoint;
         _module.library.requireImport('${item.source.name} ${page.host}');
@@ -1430,7 +893,71 @@ class _PublicationsPageState extends State<PublicationsPage>
     }
   }
 
+  Future<bool> _zlibraryLogin(String id, {bool manage = false}) async {
+    try {
+      final source = await _module.discovery.enabledSource(id);
+      if (source == null || !isZlibrarySource(id)) {
+        throw const PublicationFailure(PublicationProblem.blocked);
+      }
+      final catalogue = _module.discovery.catalogueFor(source);
+      if (catalogue is! ZlibraryCatalogue) return false;
+      _module.library.requireImport('${source.name} ${catalogue.origin.host}');
+      _module.discovery.http.authorize(catalogue.origin);
+      if (!mounted || !widget.visible || !_resumed) return false;
+      if (!manage && catalogue.signedIn) return true;
+      return showPublicationZlibraryLogin(
+        context,
+        catalogue,
+        onVerification: () => unawaited(_zlibraryVerification(id)),
+      );
+    } on Exception catch (error) {
+      _notice(_message(error));
+      return false;
+    }
+  }
+
+  Future<void> _zlibraryVerification(
+    String id, {
+    String query = '',
+    String title = '',
+  }) async {
+    try {
+      final preferTab =
+          Platform.isAndroid &&
+          await supportsLaunchMode(LaunchMode.inAppBrowserView);
+      final source = await _module.discovery.enabledSource(id);
+      if (source == null || !isZlibrarySource(id)) {
+        throw const PublicationFailure(PublicationProblem.blocked);
+      }
+      final catalogue = _module.discovery.catalogueFor(source);
+      if (catalogue is! ZlibraryCatalogue) return;
+      final address = zlibraryWebsiteSearch(catalogue.origin, query);
+      _module.library.requireImport(
+        '$title $query ${source.name} ${address.host}',
+      );
+      _module.discovery.http.authorize(address);
+      if (!mounted || !widget.visible || !_resumed) return;
+      if (!await launchUrl(
+        address,
+        mode: preferTab
+            ? LaunchMode.inAppBrowserView
+            : LaunchMode.externalApplication,
+        webViewConfiguration: const WebViewConfiguration(
+          enableJavaScript: false,
+          enableDomStorage: false,
+        ),
+      )) {
+        _notice('无法打开网页验证');
+      } else {
+        _notice('验证状态保留在浏览器会话中');
+      }
+    } on Exception catch (error) {
+      _notice(_message(error));
+    }
+  }
+
   Future<void> _manageSources(Future<void> Function() action) async {
+    if (!_publicationAvailable) return;
     try {
       await action();
       if (mounted) await _refreshSources();
@@ -1446,11 +973,15 @@ class _PublicationsPageState extends State<PublicationsPage>
       });
 
   Future<void> _origin(Uri url) async {
-    final action = await choosePublicationValue(context, '来源链接', const [
-      '复制链接',
-      '在系统浏览器查看',
-    ], (value) => value);
-    if (action == null) return;
+    if (!_publicationAvailable) return;
+    final action = await choosePublicationValue(
+      context,
+      '来源链接',
+      const ['复制链接', '在系统浏览器查看'],
+      (value) => value,
+      wrap: _overlayGuard(),
+    );
+    if (action == null || !_publicationAvailable) return;
     _module.library.requireImport(url.host);
     if (action == '复制链接') {
       await Clipboard.setData(ClipboardData(text: url.toString()));
@@ -1564,6 +1095,8 @@ class _PublicationsPageState extends State<PublicationsPage>
       '${problem.label}\n${publicationSpaceDetails(info)}',
     PublicationFailure(:final problem) => problem.label,
     FormatException(:final message) => message.toString(),
+    BookExportCleanupFailure(:final message) => message,
+    BookExportInterrupted(:final message) => message,
     TimeoutException() => PublicationProblem.timeout.label,
     SocketException() || HttpException() => PublicationProblem.network.label,
     FileSystemException() || PlatformException() => '文件或目录暂不可用',
@@ -1580,7 +1113,74 @@ class _PublicationsPageState extends State<PublicationsPage>
     onPopInvokedWithResult: (popped, _) {
       if (!popped && widget.visible) _back();
     },
-    child: BookBackGesture(onBack: _back, child: _body()),
+    child: ModuleSearchTarget(
+      path: publicationReadingPath,
+      onSearch: _focusSearch,
+      child: BookBackGesture(onBack: _back, child: _body()),
+    ),
+  );
+
+  Widget _tabViews() => TabBarView(
+    controller: _tabs,
+    children: [
+      _discoverTab(),
+      PublicationShelfView(
+        entries: _holdings,
+        hiddenCount: _hiddenHoldings,
+        open: (item) => _run(() => _read(item)),
+        action: (item, action) => _run(() => _shelfAction(item, action)),
+        onLocal: () => _run(_importLocal),
+        onLegacy: () => _run(_addLegacy),
+        onUnlisted: () => _run(_unlistedCopies),
+        exportBackup: () => _run(_module.output.exportBackup),
+        restoreBackup: () => _run(_restoreBackup),
+        groups: _groups,
+        onGroups: () => _run(_manageGroups),
+        onLists: () => _run(_showBookLists),
+      ),
+      PublicationTasksView(
+        tasks: _tasks,
+        hiddenCount: _hiddenTasks,
+        websiteAvailable: (task) => _websiteTask(task) != null,
+        browserDownloadAvailable: (task) => _kgbookBrowserPage(task) != null,
+        action: (task, action) {
+          if (action == 'cancelImport') {
+            if (!_module.workflow.cancelImport(task)) {
+              unawaited(_refresh());
+            }
+            return;
+          }
+          unawaited(_run(() => _taskAction(task, action)));
+        },
+      ),
+      PublicationSourcesView(
+        sources: _sources,
+        onGroups: () => _run(_manageChannelGroups),
+        onBrowse: _enterChannel,
+        onAccounts: _module.discovery.allowed('')
+            ? () => _run(
+                () => showPublicationWebsiteAccounts(
+                  context,
+                  _module.websites,
+                  wrap: _overlayGuard(),
+                ),
+              )
+            : null,
+        manageable: _module.discovery.manageable,
+        action: (item, action) =>
+            _manageSources(() => _sourceAction(item, action)),
+        toggle: (item, enabled) => _toggleSources([item.source], enabled),
+        batchToggle: _toggleSources,
+        batchCheck: (sources) =>
+            _manageSources(() => _module.discovery.checkBatch(sources)),
+        onAdd: () => _run(() => _sourceConfig()),
+        onQuota: () => _run(_quota),
+        onDirectory: () => _run(_module.output.pickDirectory),
+        onClearDirectory: () => _run(_module.output.clearDirectory),
+        usage: _usage,
+        hasDirectory: _hasDirectory,
+      ),
+    ],
   );
 
   Widget _body() {
@@ -1649,73 +1249,7 @@ class _PublicationsPageState extends State<PublicationsPage>
                   ],
                 ),
             ],
-            Expanded(
-              child: TabBarView(
-                controller: _tabs,
-                children: [
-                  _discoverTab(),
-                  PublicationShelfView(
-                    entries: _holdings,
-                    hiddenCount: _hiddenHoldings,
-                    open: (item) => _run(() => _read(item)),
-                    action: (item, action) =>
-                        _run(() => _shelfAction(item, action)),
-                    onLocal: () => _run(_importLocal),
-                    onLegacy: () => _run(_addLegacy),
-                    onUnlisted: () => _run(_unlistedCopies),
-                    exportBackup: () => _run(_module.output.exportBackup),
-                    restoreBackup: () => _run(_restoreBackup),
-                    groups: _groups,
-                    onGroups: () => _run(_manageGroups),
-                    onLists: () => _run(_showBookLists),
-                  ),
-                  PublicationTasksView(
-                    tasks: _tasks,
-                    hiddenCount: _hiddenTasks,
-                    websiteAvailable: (task) => _websiteTask(task) != null,
-                    browserDownloadAvailable: (task) =>
-                        _kgbookBrowserPage(task) != null,
-                    action: (task, action) {
-                      if (action == 'cancelImport') {
-                        if (!_module.workflow.cancelImport(task)) {
-                          unawaited(_refresh());
-                        }
-                        return;
-                      }
-                      unawaited(_run(() => _taskAction(task, action)));
-                    },
-                  ),
-                  PublicationSourcesView(
-                    sources: _sources,
-                    onGroups: () => _run(_manageChannelGroups),
-                    onBrowse: _enterChannel,
-                    onAccounts: _module.discovery.allowed('')
-                        ? () => _run(
-                            () => showPublicationWebsiteAccounts(
-                              context,
-                              _module.websites,
-                            ),
-                          )
-                        : null,
-                    manageable: _module.discovery.manageable,
-                    action: (item, action) =>
-                        _manageSources(() => _sourceAction(item, action)),
-                    toggle: (item, enabled) =>
-                        _toggleSources([item.source], enabled),
-                    batchToggle: _toggleSources,
-                    batchCheck: (sources) => _manageSources(
-                      () => _module.discovery.checkBatch(sources),
-                    ),
-                    onAdd: () => _run(() => _sourceConfig()),
-                    onQuota: () => _run(_quota),
-                    onDirectory: () => _run(_module.output.pickDirectory),
-                    onClearDirectory: () => _run(_module.output.clearDirectory),
-                    usage: _usage,
-                    hasDirectory: _hasDirectory,
-                  ),
-                ],
-              ),
-            ),
+            Expanded(child: _tabViews()),
           ],
         ),
       ),
@@ -1723,19 +1257,23 @@ class _PublicationsPageState extends State<PublicationsPage>
   }
 
   Future<void> _readOnline(PublicationEdition book) async {
+    if (!_publicationAvailable) return;
     final page = book.page;
     if (page == null || publicationBookStackId(page) == null) return;
     _module.library.requireImport('${book.title} ${book.author}');
+    final wrap = _overlayGuard();
     await Navigator.of(context).push<void>(
       BookPageRoute<void>(
-        builder: (_) => PublicationBookStackPage(
-          module: _module,
-          title: book.title,
-          page: page,
-          openOriginal: (uri) => unawaited(
-            _origin(uri).catchError((Object error) {
-              if (mounted) _notice(_message(error));
-            }),
+        builder: (_) => wrap(
+          PublicationBookStackPage(
+            module: _module,
+            title: book.title,
+            page: page,
+            openOriginal: (uri) => unawaited(
+              _origin(uri).catchError((Object error) {
+                if (mounted) _notice(_message(error));
+              }),
+            ),
           ),
         ),
       ),
@@ -1753,6 +1291,9 @@ class _PublicationsPageState extends State<PublicationsPage>
     channelGroups: _channelGroups,
     onManageGroups: () => _run(_manageChannelGroups),
     onReadOnline: (book) => _run(() => _readOnline(book)),
+    onSiteLogin: _zlibraryLogin,
+    onSiteVerification: (id, query) =>
+        unawaited(_zlibraryVerification(id, query: query)),
     isLocal: (book, format) => _localEdition(book, format) != null,
     onLists: () => _run(_showBookLists),
     onAddToList: (book) => _run(() => _addToList(book)),
@@ -1775,6 +1316,7 @@ class _PublicationsPageState extends State<PublicationsPage>
     _shareInspection?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _module.policy.removeListener(_policyChanged);
+    _module.publicationAccessChanges.removeListener(_publicationAccessChanged);
     _module.legacy.vault.removeListener(_policyChanged);
     _poll?.cancel();
     unawaited(_sourceChanges.cancel());

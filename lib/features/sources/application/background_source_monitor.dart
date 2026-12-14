@@ -1,3 +1,4 @@
+import '../../settings/domain/task_pool.dart';
 import 'dart:async';
 import '../../../core/platform/foreground_workload.dart';
 import '../../settings/application/settings_controller.dart';
@@ -13,20 +14,24 @@ final class BackgroundSourceMonitor {
   Future<void>? _pending;
   bool _closed = false;
   bool _started = false;
+  int _revision = 0;
 
   void start() {
     if (_started || _closed) return;
     _started = true;
     settings.addListener(_settingsChanged);
     ForegroundWorkload.instance.addListener(_workloadChanged);
-    _timer = Timer.periodic(const Duration(minutes: 30), (_) => check());
-    check();
+    _settingsChanged();
   }
 
   void _settingsChanged() {
-    if (!settings.value.backgroundProbe) {
+    if (!settings.value.cinemaEnabled || !settings.value.backgroundProbe) {
+      _revision++;
+      _timer?.cancel();
+      _timer = null;
       probe.cancel();
     } else {
+      _timer ??= Timer.periodic(const Duration(minutes: 30), (_) => check());
       check();
     }
   }
@@ -39,20 +44,25 @@ final class BackgroundSourceMonitor {
 
   void check() {
     if (_closed ||
+        !settings.value.cinemaEnabled ||
         !settings.value.backgroundProbe ||
         _pending != null ||
         !ForegroundWorkload.instance.maintenanceAllowed) {
       return;
     }
-    _pending = _run()
-        .catchError((Object _) {})
-        .whenComplete(() => _pending = null);
+    final revision = _revision;
+    _pending = _run(revision).catchError((Object _) {}).whenComplete(() {
+      _pending = null;
+      if (revision != _revision && _timer != null) check();
+    });
   }
 
-  Future<void> _run() async {
+  Future<void> _run(int revision) async {
     final now = DateTime.now();
     final all = await probe.repository.all();
     if (_closed ||
+        revision != _revision ||
+        !settings.value.cinemaEnabled ||
         !settings.value.backgroundProbe ||
         !ForegroundWorkload.instance.maintenanceAllowed) {
       return;
@@ -71,7 +81,7 @@ final class BackgroundSourceMonitor {
         .toList();
     await probe.run(
       due,
-      concurrency: settings.value.probeConcurrency,
+      concurrency: settings.value.limit(TaskPool.cinemaBackgroundProbe),
       priority: RequestPriority.background,
       applyPolicy: true,
     );

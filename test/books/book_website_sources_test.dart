@@ -1,12 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/network/document_client.dart';
 import 'package:zero_player/core/network/media_http_client.dart';
-import 'package:zero_player/features/books/data/aoaostar_book_catalog.dart';
+import '../../test_support/archive_book_catalog.dart';
 import 'package:zero_player/features/books/data/book_builtin_domain_updates.dart';
 import 'package:zero_player/features/books/data/book_client.dart';
 import 'package:zero_player/features/books/data/book_manga_website.dart';
@@ -18,9 +17,9 @@ void main() {
 
   Future<List<BookSource>> sourceRules() async =>
       (jsonDecode(
-                await rootBundle.loadString(
+                await File(
                   'assets/catalogs/books/website-sources.json',
-                ),
+                ).readAsString(),
               )
               as List)
           .cast<Map>()
@@ -46,7 +45,7 @@ void main() {
   });
 
   test('only reviewed duplicate bundled profiles are consolidated', () async {
-    final catalog = await AoaoStarBookCatalog.load();
+    final catalog = await archiveBookCatalog();
     final rules = (await catalog.read()).sources;
     final duplicates = rules.where(
       (source) => supersededBundledBookSource(

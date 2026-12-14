@@ -5,6 +5,7 @@ import 'package:flutter/material.dart' hide SearchController;
 import 'package:go_router/go_router.dart';
 import 'package:flutter/services.dart';
 import '../../../app/app_services.dart';
+import '../../../app/module_search.dart';
 import '../../../app/widgets.dart';
 import '../../catalog/domain/catalog_item.dart';
 import '../application/search_controller.dart';
@@ -31,6 +32,7 @@ final class _SearchPageState extends State<SearchPage> {
   late final TextEditingController text;
   late Future<List<String>> history;
   final _inputFocus = FocusNode();
+  final _scroll = ScrollController();
   String? _preferredId;
   late Future<String?> _preferredName;
   bool _onlyPreferred = false;
@@ -123,11 +125,31 @@ final class _SearchPageState extends State<SearchPage> {
     controller.dispose();
     text.dispose();
     _inputFocus.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => PopScope(
+  Widget build(BuildContext context) => ModuleSearchTarget(
+    path: '/search',
+    onSearch: _focusSearch,
+    child: _body(context),
+  );
+
+  ScrollController? get _primaryScroll =>
+      PrimaryScrollController.shouldInherit(context, Axis.vertical)
+      ? PrimaryScrollController.maybeOf(context)
+      : null;
+
+  void _focusSearch() {
+    final scroll = _primaryScroll ?? _scroll;
+    focusModuleSearchField(
+      _inputFocus,
+      position: scroll.positions.singleOrNull,
+    );
+  }
+
+  Widget _body(BuildContext context) => PopScope(
     canPop: context.canPop(),
     onPopInvokedWithResult: (didPop, _) {
       if (!didPop) _back();
@@ -136,12 +158,14 @@ final class _SearchPageState extends State<SearchPage> {
       bindings: {
         const SingleActivator(LogicalKeyboardKey.escape): _cancelOrBack,
         const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): _back,
-        const SingleActivator(LogicalKeyboardKey.keyK, control: true):
-            _inputFocus.requestFocus,
+        if (ModuleSearchScope.maybeOf(context) == null)
+          const SingleActivator(LogicalKeyboardKey.keyK, control: true):
+              _focusSearch,
       },
       child: ListenableBuilder(
         listenable: controller,
         builder: (context, _) => CustomScrollView(
+          controller: _primaryScroll == null ? _scroll : null,
           key: const ValueKey('search-scroll'),
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           slivers: [

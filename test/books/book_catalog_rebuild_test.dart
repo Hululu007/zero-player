@@ -52,8 +52,12 @@ void main() {
   test(
     'complete text is resegmented using both rules and is still offline',
     () async {
-      await expectLater(buildCatalog(rules), throwsFormatException);
-      expect(await rebuild.catalog(book), isEmpty);
+      final partial = await buildCatalog(rules);
+      expect(partial.map((c) => c.title), ['原目录错误标题一', '第1章 新标题']);
+      expect(
+        await services.books.readText(book, partial.last, CancellationToken()),
+        '第1章 新标题\n第一段',
+      );
       await store.saveText(book, chapters.last, '第二段\nChapter 2 新标题\n结尾');
 
       final catalog = await buildCatalog(rules);
@@ -89,6 +93,78 @@ void main() {
       );
       await store.deleteText(book, chapters.first);
       expect(await rebuild.catalog(book), isEmpty);
+    },
+  );
+
+  test(
+    'missing and blank chapters stay out of the rebuilt offline index',
+    () async {
+      final gap = BookChapter('缺章', book.uri.replace(fragment: 'gap'));
+      final empty = BookChapter('空白', book.uri.replace(fragment: 'empty'));
+      await store.saveBook(
+        book,
+        chapters: [chapters.first, gap, empty, chapters.last],
+      );
+      await store.saveText(book, chapters.first, '开头');
+      await store.saveText(book, empty, '   ');
+      await store.saveText(book, chapters.last, '结尾');
+      var skipped = 0;
+      final result = await rebuild.rebuild(
+        (await store.entry(book))!,
+        rules,
+        CancellationToken(),
+        available: () => true,
+        onSkipped: (v) => skipped = v,
+      );
+      expect(skipped, 2);
+      expect(result.map((c) => c.title), chapters.map((c) => c.title));
+      expect(await rebuild.read(book, result.first, CancellationToken()), '开头');
+      expect(await rebuild.read(book, result.last, CancellationToken()), '结尾');
+      expect((await store.entry(book))!.chapters, hasLength(4));
+      await store.clearOffline(book);
+      await expectLater(buildCatalog(rules), throwsFormatException);
+    },
+  );
+
+  test(
+    'split and merged chapters round trip offsets through a new revision',
+    () async {
+      final partial = await buildCatalog(rules);
+      final token = CancellationToken();
+      Future<BookLocation?> mapped(List<BookChapter> catalog) async =>
+          rebuild.counterpart((await store.entry(book))!, catalog, token);
+      final firstText = (await store.text(book, chapters.first))!;
+      final offset = chapters.first.title.length + 2 + firstText.indexOf('一段');
+      await store.saveReadingPosition(book, chapters.first, .65, offset);
+      final split = (await mapped(partial))!;
+      expect(split.chapter.id, partial.last.id);
+      expect(split.offset, '第1章 新标题\n\n第'.length);
+      await store.saveReadingPosition(
+        book,
+        split.chapter,
+        split.fraction,
+        split.offset,
+      );
+      expect((await mapped(partial))!.offset, offset);
+
+      await store.saveText(book, chapters.last, '第二段\nChapter 2 新标题\n结尾');
+      final full = await buildCatalog(rules);
+      final recovered = (await store.entry(book))!;
+      expect(recovered.last, chapters.first.id);
+      expect(recovered.textOffset, offset);
+      expect((await mapped(full))!.chapter.id, full[1].id);
+      final secondOffset = chapters.last.title.length + 2 + 1;
+      await store.saveReadingPosition(book, chapters.last, .1, secondOffset);
+      final merged = (await mapped(full))!;
+      expect(merged.chapter.id, full[1].id);
+      expect(merged.offset, '第1章 新标题\n\n第一段\n\n第'.length);
+      final positions = (await rebuild.positions(book, merged.chapter, token))!;
+      final source = positions.original(merged.fraction, merged.offset)!;
+      expect(source.chapter.id, chapters.last.id);
+      expect(source.offset, secondOffset);
+      await store.saveText(book, chapters.first, '改变旧版本');
+      expect(await mapped(full), isNull);
+      expect((await store.entry(book))!.textOffset, secondOffset);
     },
   );
 

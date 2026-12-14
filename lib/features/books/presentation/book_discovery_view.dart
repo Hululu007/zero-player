@@ -1,9 +1,11 @@
 import 'dart:async';
+import '../../../core/channel_profile.dart';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../app/module_search.dart';
 import '../../../core/network/cancellation_token.dart';
 import '../../../core/network/document_client.dart';
 import '../../../core/network/source_certificate.dart';
@@ -63,10 +65,10 @@ final class BookDiscoveryView extends StatefulWidget {
   final String? initialSourceId;
 
   @override
-  State<BookDiscoveryView> createState() => _BookDiscoveryViewState();
+  State<BookDiscoveryView> createState() => BookDiscoveryViewState();
 }
 
-final class _BookDiscoveryViewState extends State<BookDiscoveryView> {
+final class BookDiscoveryViewState extends State<BookDiscoveryView> {
   final _search = TextEditingController();
   final _scroll = ScrollController();
   final _searchFocus = FocusNode();
@@ -145,7 +147,9 @@ final class _BookDiscoveryViewState extends State<BookDiscoveryView> {
       final direct = await widget.repository.store.read(_directKey);
       final aggregate =
           widget.kind == BookKind.text &&
-          await widget.repository.store.read(_aggregateKey) == true;
+          (await widget.repository.store.read(_aggregateKey) ??
+                  !fullChannels) ==
+              true;
       final group = await widget.repository.store.read(_groupKey);
       if (!mounted) return;
       if (value is List) _hidden = value.whereType<String>().toSet();
@@ -761,10 +765,14 @@ final class _BookDiscoveryViewState extends State<BookDiscoveryView> {
     unawaited(_load());
   }
 
-  void _openSearch() {
+  void focusSearch() {
     setState(() => _searchOpen = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _searchFocus.requestFocus();
+      if (!mounted || !widget.active) return;
+      focusModuleSearchField(
+        _searchFocus,
+        position: _scroll.hasClients ? _scroll.position : null,
+      );
     });
   }
 

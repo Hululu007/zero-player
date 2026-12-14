@@ -248,12 +248,9 @@ final class _DetailPageState extends State<DetailPage> {
         (line) => line.name == entry.line,
       );
       if (lineIndex >= 0) {
-        final matches = matchingEpisodes(
-          entry.episode,
-          item.lines[lineIndex].episodes,
-        );
-        if (matches.length == 1) {
-          _play(item, lineIndex, matches.single, position: entry.position);
+        final match = entry.matchEpisode(item.lines[lineIndex]);
+        if (match != null) {
+          _play(item, lineIndex, match, position: entry.position);
           return;
         }
       }

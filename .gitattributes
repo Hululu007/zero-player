@@ -4,6 +4,7 @@
 *.md text eol=lf
 *.yaml text eol=lf
 *.json text eol=lf
+/resources/channels/**/*.m3u text eol=lf
 # Dated audit evidence is referenced by byte-level SHA-256 in other reports.
 # Keep the original recorded bytes intact across staging and checkout.
 /test_support/book_source_audit/*-20261115.json -text whitespace=cr-at-eol

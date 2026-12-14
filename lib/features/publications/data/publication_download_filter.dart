@@ -23,20 +23,24 @@ enum PublicationDownloadFilter {
   final String label;
   final PublicationShareProvider? provider;
 
-  bool matches(PublicationEdition edition) {
-    if (this == all) return true;
-    return edition.candidates.any((item) => _matches(item.link, item.format)) ||
+  bool matches(PublicationEdition edition, {PublicationFormat? format}) {
+    if (this == all && format == null) return true;
+    bool accepts(Uri link, PublicationFormat? declared) {
+      final actual = declared ?? PublicationFormat.fromName(link.path);
+      if (format != null && !format.accepts(actual)) return false;
+      return this == all || _matches(link, actual);
+    }
+
+    return edition.candidates.any((item) => accepts(item.link, item.format)) ||
         edition.resources.any(
-          (item) => !item.lookupRequired && _matches(item.link, item.format),
+          (item) => !item.lookupRequired && accepts(item.link, item.format),
         );
   }
 
   bool _matches(Uri link, PublicationFormat? format) {
     final actual = PublicationShareProvider.of(link);
     return switch (this) {
-      direct =>
-        actual == PublicationShareProvider.direct &&
-            (format != null || PublicationFormat.fromName(link.path) != null),
+      direct => actual == PublicationShareProvider.direct && format != null,
       cloud => actual != PublicationShareProvider.direct,
       archive =>
         format == PublicationFormat.zip ||

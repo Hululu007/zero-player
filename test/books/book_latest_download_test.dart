@@ -294,7 +294,7 @@ void _capacityTests() {
       final f = await _Fixture.create();
       addTearDown(f.close);
       f.newer = List.generate(
-        bookChapterCatalogLimit + 1,
+        bookTransferCatalogLimit + 1,
         (i) => BookChapter(
           '第${i + 1}章',
           Uri.https('origin.example', '/chapter/${i + 1}'),

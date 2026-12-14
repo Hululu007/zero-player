@@ -5,8 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:zero_player/app/app_services.dart';
-import 'package:zero_player/app/installation_introduction.dart';
+import 'package:zero_player/app/installation_invitation.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
+import 'package:zero_player/features/settings/data/model_service_store.dart';
 import 'package:zero_player/features/settings/presentation/adult_filter_setting.dart';
 import 'package:zero_player/features/settings/presentation/content_filter_protection.dart';
 import 'package:zero_player/features/settings/presentation/backup_restore.dart';
@@ -34,6 +35,7 @@ void main() {
     await _root.delete(recursive: true);
   });
   _restoreCase();
+  _modelRestoreCase();
   testWidgets(
     'fresh startup configures supervision and keeps adult filter locked',
     (tester) async {
@@ -66,7 +68,7 @@ void main() {
     'native verifier rejects wrong password and persists first adult access',
     (tester) async {
       await _mount(tester, introduction: true);
-      await _tap(tester, find.text('暂不设置，开始使用'));
+      await _tap(tester, find.text('稍后设置'));
       await _until(tester, () => _services.installationAccess.introductionSeen);
       await _tap(tester, find.text('成人源与内容关键词过滤'));
       await _until(tester, () => find.text('首次关闭成人过滤').evaluate().isNotEmpty);
@@ -102,6 +104,64 @@ void main() {
     },
     skip: _adultPassword.isEmpty,
   );
+}
+
+void _modelRestoreCase() {
+  testWidgets('model restore keeps or replaces protected local settings', (
+    tester,
+  ) async {
+    final store = _services.modelServices;
+    await store.save(
+      label: '模型恢复样本',
+      protocol: ModelServiceProtocol.openAiCompatible,
+      endpoint: Uri.https('models.example', '/v1'),
+      model: 'sample',
+      secret: 'local-fixture-only',
+    );
+    final service = (await store.list()).single;
+    await _services.settings.update({'filterSkipSeconds': 30});
+    final preview = await _services.backup.preview(
+      await _services.backup.export(),
+    );
+    await _services.settings.update({'filterSkipSeconds': 45});
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () =>
+                  confirmBackupRestore(context, _services, preview),
+              child: const Text('从备份恢复'),
+            ),
+          ),
+        ),
+      ),
+    );
+    Future<void> choose(String action) async {
+      await _tap(tester, find.text('从备份恢复'));
+      expect(find.textContaining('清除本机模型密钥'), findsOneWidget);
+      await _tap(tester, find.text(action));
+    }
+
+    await choose('取消');
+    expect(_services.settings.value.filterSkipSeconds, 45);
+    await choose('保留本机模型并恢复');
+    await _until(tester, () => find.text('备份已恢复').evaluate().isNotEmpty);
+    expect(_services.settings.value.filterSkipSeconds, 30);
+    expect((await store.list()).single, service);
+    expect(await store.hasSecret(service), isTrue);
+    await choose('替换模型并恢复');
+    await _until(
+      tester,
+      () => find.textContaining('请到「模型服务」').evaluate().isNotEmpty,
+    );
+    final imported = (await store.list()).single;
+    expect(imported.label, service.label);
+    expect(imported.id, isNot(service.id));
+    expect(await store.hasSecret(imported), isFalse);
+    expect(await store.hasSecret(service), isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }
 
 void _restoreCase() {
@@ -178,6 +238,7 @@ Future<void> _mount(WidgetTester tester, {required bool introduction}) async {
     home: Scaffold(
       body: ListView(
         children: [
+          if (introduction) InstallationInvitation(services: _services),
           AdultFilterSetting(
             policy: _services.contentPolicy,
             access: _services.installationAccess,
@@ -187,11 +248,7 @@ Future<void> _mount(WidgetTester tester, {required bool introduction}) async {
       ),
     ),
   );
-  await tester.pumpWidget(
-    introduction
-        ? InstallationIntroduction(services: _services, child: settings)
-        : settings,
-  );
+  await tester.pumpWidget(settings);
   await tester.pump(const Duration(milliseconds: 150));
 }
 

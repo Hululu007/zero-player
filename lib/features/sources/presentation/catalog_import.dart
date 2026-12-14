@@ -56,7 +56,13 @@ Future<void> importCatalog(
     SensitiveOperation.channels,
     () async {
       if (liveOnly) {
-        await _importLiveCatalogs(context, services, chosen, selected.children);
+        await _importLiveCatalogs(
+          context,
+          services,
+          chosen,
+          selected.children,
+          file: file,
+        );
         return;
       }
       if (file) {
@@ -132,8 +138,9 @@ Future<void> _importLiveCatalogs(
   BuildContext context,
   AppServices services,
   CatalogPreview chosen,
-  List<CatalogReference> selected,
-) async {
+  List<CatalogReference> selected, {
+  required bool file,
+}) async {
   var failures = 0;
   final children = await services.subscriptions.selectedChildren(
     selected,
@@ -153,9 +160,13 @@ Future<void> _importLiveCatalogs(
       failures > 0 ? '未找到可导入的直播列表，部分子仓访问失败' : '所选配置没有可导入的直播列表',
     );
   }
-  await services.subscriptions.importLiveLists(lists.values.toList());
+  final count = await services.subscriptions.importLiveLists(
+    lists.values.toList(),
+    skipExisting: file,
+  );
   if (context.mounted) {
-    message(context, '已导入 ${lists.length} 个直播列表，$failures 个子仓读取失败');
+    final skipped = lists.length - count;
+    message(context, '已导入 $count 个直播列表，跳过 $skipped 个已有列表，$failures 个子仓读取失败');
   }
 }
 
@@ -290,11 +301,14 @@ Future<void> exportSources(
       .where(services.contentPolicy.sourceAllowed)
       .toList();
   final output = const JsonEncoder.withIndent('  ').convert({
+    'schema': 'zero-player/video-sources',
+    'version': 1,
     'sources': [
       for (final source in sources)
         {
           'name': source.name,
           'kind': source.kind,
+          'classification': source.classification,
           'url': source.endpoint
               .replace(query: '', userInfo: '', fragment: '')
               .toString(),
@@ -310,5 +324,25 @@ Future<void> exportSources(
   )) {
     return;
   }
-  await FileTransfer.saveText('zero-player-sources.json', output);
+  if (!context.mounted) return;
+  await runSensitive(
+    context,
+    services.supervision,
+    SensitiveOperation.export,
+    () async {
+      void verify() {
+        services.supervision.require(SensitiveOperation.export);
+        if (!sources.every(services.contentPolicy.sourceAllowed)) {
+          throw const FormatException('渠道权限已变化，请重新选择');
+        }
+      }
+
+      verify();
+      await FileTransfer.saveText(
+        'zero-player-sources.json',
+        output,
+        beforeWrite: verify,
+      );
+    },
+  );
 });

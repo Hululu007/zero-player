@@ -3,6 +3,7 @@ import '../../supervision/domain/content_classification.dart';
 
 import '../domain/source_catalog.dart';
 import '../domain/source_identity.dart';
+import '../domain/video_source.dart';
 import 'catalog_url.dart';
 import 'jsonc_decoder.dart';
 import 'live_catalog_parser.dart';
@@ -39,6 +40,22 @@ final class JsonSourceCatalogParser implements SourceCatalogParser {
     }
     final seen = <String>{};
     if (decoded is Map) {
+      final schema = decoded['schema'];
+      if (schema is String && schema.startsWith('zero-player/')) {
+        if (schema != 'zero-player/video-sources') {
+          throw const FormatException('请在对应的渠道页面导入此文件');
+        }
+        final sources = decoded['sources'];
+        if (decoded['version'] != 1 ||
+            sources is! List ||
+            decoded.containsKey('sites')) {
+          throw const FormatException('不支持此影视渠道文件版本');
+        }
+        const kinds = VideoSource.supportedKinds;
+        if (sources.any((s) => s is! Map || !kinds.contains(s['kind']))) {
+          throw const FormatException('不支持此影视渠道类型');
+        }
+      }
       final urls = decoded['urls'];
       final stores = decoded['storeHouse'];
       _references(

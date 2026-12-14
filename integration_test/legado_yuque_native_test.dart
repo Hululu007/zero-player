@@ -6,14 +6,14 @@ import 'package:integration_test/integration_test.dart';
 import 'package:zero_player/app/app_services.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
-import 'package:zero_player/features/books/data/aoaostar_book_catalog.dart';
+import '../test_support/archive_book_catalog.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'bundled Yuque book list opens a current public document',
+    'catalog Yuque book list opens a current public document',
     (tester) async {
       final root = await Directory.systemTemp.createTemp('zero-yuque-online-');
       final services = AppServices.scoped(root, AppDatabase.memory());
@@ -21,7 +21,7 @@ void main() {
         await services.settings.load();
         await services.supervision.load();
         await tester.pumpWidget(const SizedBox());
-        final catalog = await AoaoStarBookCatalog.load();
+        final catalog = await nativeRuleTestCatalog();
         final sources = await catalog.read();
         final source = sources.sources.firstWhere(
           (item) =>

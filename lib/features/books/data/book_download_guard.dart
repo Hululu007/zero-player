@@ -7,6 +7,11 @@ import 'book_source_risk_store.dart';
 import 'book_store.dart';
 
 typedef BookDownloadLease = ({int generation, int policy, int bookPolicy});
+typedef _PersistentRead = ({
+  Map<String, String> blocked,
+  Iterable<BookSourceAssessment> assessments,
+  Map<String, (BookSourceEntry, String, int?)> sources,
+});
 
 /// Checks both the requested work and the source that supplied its bytes.
 final class BookDownloadGuard {
@@ -158,18 +163,47 @@ final class BookDownloadGuard {
     if (!allowed(evidence)) throw const ContentBlocked();
   }
 
+  /// Shares the source and risk rows among proof checks in one read transaction.
+  Future<void> withReadValidation(
+    BookDownloadLease expected,
+    Future<void> Function(Future<void> Function(BookDownloadEvidence)) read,
+  ) async {
+    await ensureReady();
+    _requireLease(expected);
+    await store.db.transaction(() async {
+      final persisted = await _persistentRead();
+      _requireLease(expected);
+      var open = true;
+      try {
+        await read((evidence) async {
+          if (!open) throw StateError('The proof read transaction has ended');
+          await _validatePersistent(evidence, expected, persisted: persisted);
+        });
+      } finally {
+        open = false;
+      }
+    });
+    _requireLease(expected);
+    if (!ready()) throw const ContentBlocked();
+  }
+
+  Future<_PersistentRead> _persistentRead() async => (
+    blocked: await store.blockedSources(),
+    assessments: (await risks.all()).values,
+    sources: <String, (BookSourceEntry, String, int?)>{},
+  );
+
   Future<void> _validatePersistent(
     BookDownloadEvidence evidence,
     BookDownloadLease expected, {
     bool checkSnapshot = true,
+    _PersistentRead? persisted,
   }) async {
     _requireLease(expected);
     if (!ready() || (checkSnapshot && !allowed(evidence))) {
       throw const ContentBlocked();
     }
-    final blocked = await store.blockedSources();
-    final assessments = await risks.all();
-    final sources = <String, (BookSourceEntry, String, int?)>{};
+    final read = persisted ?? await _persistentRead();
     for (final side in [
       (
         evidence.target,
@@ -186,15 +220,15 @@ final class BookDownloadGuard {
     ]) {
       final (book, chapter, fingerprint, epoch) = side;
       final sourceId = book.sourceId;
-      var source = sources[sourceId];
+      var source = read.sources[sourceId];
       if (source == null) {
         final entry = await store.source(verified[sourceId], sourceId);
         if (entry == null ||
-            blocked.containsKey(sourceId) ||
+            read.blocked.containsKey(sourceId) ||
             !entryAllowed(entry)) {
           throw const ContentBlocked();
         }
-        source = sources[sourceId] = (
+        source = read.sources[sourceId] = (
           entry,
           bookDownloadSourceFingerprint(entry.source),
           await store.contentEpoch(sourceId),
@@ -206,7 +240,7 @@ final class BookDownloadGuard {
           currentEpoch != epoch ||
           !bookAllowed(book) ||
           !policy.textAllowed(chapter.title) ||
-          _persistedRestriction(entry.source, book, assessments.values)) {
+          _persistedRestriction(entry.source, book, read.assessments)) {
         throw const ContentBlocked();
       }
     }

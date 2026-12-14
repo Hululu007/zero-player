@@ -7,15 +7,25 @@ import 'package:flutter/material.dart';
 /// Touch devices can leave a book page from the leading edge, including when
 /// the reader is hiding the Android system bars.
 class BookPageRoute<T> extends MaterialPageRoute<T> {
-  BookPageRoute({required super.builder, this.bothEdges = false});
+  BookPageRoute({
+    required super.builder,
+    this.bothEdges = false,
+    this.edgeBack = true,
+  });
   final bool bothEdges;
+  final bool edgeBack;
 
   @override
-  Widget buildContent(BuildContext context) => BookBackGesture(
-    bothEdges: bothEdges,
-    onBack: () => unawaited(Navigator.maybePop(context)),
-    child: super.buildContent(context),
-  );
+  Widget buildContent(BuildContext context) {
+    final content = super.buildContent(context);
+    return edgeBack
+        ? BookBackGesture(
+            bothEdges: bothEdges,
+            onBack: () => unawaited(Navigator.maybePop(context)),
+            child: content,
+          )
+        : content;
+  }
 }
 
 class BookBackGesture extends StatelessWidget {

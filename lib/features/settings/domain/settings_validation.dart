@@ -1,22 +1,56 @@
+import 'book_parallelism.dart';
+import 'task_pool.dart';
 import 'app_fonts.dart';
 import '../../music/domain/music_match.dart';
 
+const automaticCheckSettings = <String>{
+  'backgroundProbe',
+  'bookSiteAutoCheck',
+  'radioAutoRefresh',
+  'liveAutoRefresh',
+  'subscriptionAutoRefresh',
+  'publicationAutoCheckEnabled',
+  'cinemaPickerAutoCheck',
+};
+
+const appHomePaths = <String>{
+  '/discover',
+  '/',
+  '/live',
+  '/radio',
+  '/music',
+  '/reading',
+  '/comics',
+  '/audiobooks',
+  '/publications',
+  '/cloud-resources',
+  '/local',
+};
+
+final _choices = <String, Set<String>>{
+  'appHome': appHomePaths,
+  'theme': {'cinema', 'dark', 'light', 'system'},
+  'mode': {'auto', 'television'},
+  'playerOrientation': {'system', 'landscape', 'auto'},
+  'recommendation': {'douban', 'off'},
+  'homeLayout': {'single', 'aggregate'},
+  'filterStrategy': {'conservative', 'aggressive', 'confirm'},
+  'musicSourceStrategy': musicSourceStrategies.keys.toSet(),
+};
+
+String stringSettingChoice(String key, Object? value, String fallback) =>
+    value is String && _choices[key]?.contains(value) == true
+    ? value
+    : fallback;
+
 void validateSetting(String key, Object? value) {
+  if (key == 'bookParallelism') return BookParallelism.validate(value);
   if (key == 'font') {
     if (!validAppFont(value)) throw const FormatException('设置选项无效');
     return;
   }
-  final choices = <String, Set<String>>{
-    'theme': {'cinema', 'dark', 'light', 'system'},
-    'mode': {'auto', 'television'},
-    'playerOrientation': {'system', 'landscape', 'auto'},
-    'recommendation': {'douban', 'off'},
-    'homeLayout': {'single', 'aggregate'},
-    'filterStrategy': {'conservative', 'aggressive', 'confirm'},
-    'musicSourceStrategy': musicSourceStrategies.keys.toSet(),
-  };
-  if (choices.containsKey(key)) {
-    if (!choices[key]!.contains(value)) throw const FormatException('设置选项无效');
+  if (_choices.containsKey(key)) {
+    if (!_choices[key]!.contains(value)) throw const FormatException('设置选项无效');
   } else if (key == 'manualLoadCount') {
     if (value is! int || value < 12 || value > 240) {
       throw const FormatException('加载数量无效');
@@ -25,14 +59,8 @@ void validateSetting(String key, Object? value) {
     if (value is! String || value.length > 128) {
       throw const FormatException('默认频道无效');
     }
-  } else if ({
-    'searchConcurrency',
-    'probeConcurrency',
-    'lineProbeConcurrency',
-    'downloadConcurrency',
-  }.contains(key)) {
-    final max = key == 'downloadConcurrency' ? 4 : 16;
-    if (value is! int || value < 1 || value > max) {
+  } else if (TaskPool.byKey[key] case final pool?) {
+    if (value is! int || value < 1 || value > pool.maximum) {
       throw const FormatException('并发设置无效');
     }
   } else if (key == 'filterSkipSeconds') {
@@ -65,10 +93,20 @@ void validateSetting(String key, Object? value) {
       throw const FormatException('容量设置无效');
     }
   } else if ({
-    'backgroundProbe',
-    'bookSiteAutoCheck',
+    ...automaticCheckSettings,
+    'publicationAutomaticImport',
+    'publicationsEnabled',
+    'cinemaEnabled',
+    'liveEnabled',
+    'radioEnabled',
+    'musicEnabled',
+    'cloudResourcesEnabled',
     'bookAggregateCertificateExceptions',
     'startFullscreen',
+    'localVideoEnabled',
+    'networkNovelsEnabled',
+    'networkComicsEnabled',
+    'networkAudiobooksEnabled',
     'navigationGuideSeen',
     'autoDownloadFallback',
     'multiSourceDownload',

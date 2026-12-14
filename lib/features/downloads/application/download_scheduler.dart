@@ -48,8 +48,10 @@ final class DownloadScheduler {
   final _activeSources = <String, String>{};
   final _quota = DownloadQuota();
   Future<void>? _draining;
+  Future<void>? _moduleSuspension;
   bool _closed = false;
   bool _pendingKick = false;
+  Completer<void>? _wake;
   bool foreground = true;
   final _lifecyclePaused = <String>{};
 
@@ -64,19 +66,55 @@ final class DownloadScheduler {
   Future<void> initialize() async {
     await repository.recover();
     await repository.cleanupPending(unpin: fetcher.store.unpin);
-    kick();
+    if (settings.value.cinemaEnabled) {
+      kick();
+    } else {
+      await suspendModule();
+    }
   }
+
+  Future<void> suspendModule() {
+    _lifecyclePaused.clear();
+    for (final token in _tokens.values) {
+      token.cancel();
+    }
+    return _moduleSuspension ??= _pauseModuleTasks().whenComplete(() {
+      _moduleSuspension = null;
+      kick();
+    });
+  }
+
+  Future<void> _pauseModuleTasks() async {
+    await _draining;
+    await repository.pauseModuleTasks();
+  }
+
+  Future<void> recheckHls(String id) => _control(id, () async {
+    await _moduleSuspension;
+    await _jobs[id];
+    if (_closed || !settings.value.cinemaEnabled) return;
+    final task = await repository.find(id);
+    if (task == null ||
+        task.status != DownloadStatus.complete ||
+        task.localPath?.endsWith('.m3u8') != true) {
+      return;
+    }
+    repository.requireAllowed(task);
+    await repository.requeueHls(id);
+    kick();
+  });
 
   Future<void> resume(String id) => _control(id, () => _resume(id));
 
   Future<void> _resume(String id, {bool lifecycle = false}) async {
     if (lifecycle && (!foreground || !_lifecyclePaused.contains(id))) return;
     _lifecyclePaused.remove(id);
-    if (_closed) return;
+    if (_closed || !settings.value.cinemaEnabled) return;
+    await _moduleSuspension;
     final token = _tokens[id];
     if (token != null && !token.isCancelled) return;
     await _jobs[id];
-    if (_closed) return;
+    if (_closed || !settings.value.cinemaEnabled) return;
     var task = await repository.find(id);
     if (task == null) return;
     repository.requireAllowed(task);
@@ -85,6 +123,7 @@ final class DownloadScheduler {
       await repository.resetMissingOutput(id);
       task = (await repository.find(id))!;
     }
+    if (!settings.value.cinemaEnabled) return;
     await repository.status(
       id,
       task.localPath != null && await repository.output(id) != null
@@ -122,9 +161,13 @@ final class DownloadScheduler {
   }
 
   void kick() {
-    if (_closed) return;
+    if (_closed || !settings.value.cinemaEnabled || _moduleSuspension != null) {
+      return;
+    }
     if (_draining != null) {
       _pendingKick = true;
+      _wake?.complete();
+      _wake = null;
       return;
     }
     _pendingKick = false;
@@ -156,7 +199,11 @@ final class DownloadScheduler {
     }
   }
 
-  bool get _canStart => !_closed && (foreground || !Platform.isAndroid);
+  bool get _canStart =>
+      !_closed &&
+      settings.value.cinemaEnabled &&
+      _moduleSuspension == null &&
+      (foreground || !Platform.isAndroid);
 
   Future<void> _drain() async {
     final initial = await repository.all();
@@ -171,6 +218,7 @@ final class DownloadScheduler {
     }
     _quota.initialize(usage);
     while (_canStart) {
+      _pendingKick = false;
       final all = await repository.all();
       final limit = settings.value.multiSourceDownload
           ? settings.value.downloadConcurrency
@@ -188,7 +236,13 @@ final class DownloadScheduler {
         });
       }
       if (_jobs.isEmpty) break;
-      await Future.any(_jobs.values.toList());
+      if (_pendingKick) continue;
+      final wake = _wake = Completer<void>();
+      try {
+        await Future.any([..._jobs.values, wake.future]);
+      } finally {
+        _wake = null;
+      }
     }
     await Future.wait(_jobs.values.toList());
   }
@@ -236,6 +290,7 @@ final class DownloadScheduler {
       }
       // Saving a completed cache can be retried without downloading again.
       if (task.localPath == null) await _attempt(task, token);
+      token.check();
       final completed = await repository.find(task.id);
       if (completed?.localPath != null &&
           exporter == null &&
@@ -256,6 +311,7 @@ final class DownloadScheduler {
           token,
         );
       } else if (completed?.localPath != null) {
+        token.check();
         await repository.complete(task.id, completed!.localPath!);
       }
     } catch (error) {
@@ -397,6 +453,7 @@ final class DownloadScheduler {
       token.cancel();
     }
     await _draining;
+    await _moduleSuspension;
     await Future.wait(_controls.values.toList());
   }
 }

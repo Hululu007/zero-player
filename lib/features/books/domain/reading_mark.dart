@@ -1,3 +1,5 @@
+import 'book_text_version.dart';
+
 enum ReadingMarkStyle {
   underline('直线'),
   wave('波浪线'),
@@ -9,6 +11,12 @@ enum ReadingMarkStyle {
 }
 
 typedef ReadingRange = ({int start, int end});
+typedef ReadingMarkOrigin = ({String scope, String chapter});
+
+String readingMarkDigest(String text, String chapter, {String? scope}) =>
+    versionTextDigest(
+      '${scope == null ? '' : '$scope\u0000'}$chapter\u0000$text',
+    );
 
 final class ReadingMark {
   const ReadingMark({
@@ -19,6 +27,7 @@ final class ReadingMark {
     this.style = ReadingMarkStyle.underline,
     this.color = 0,
     this.bookmark = false,
+    this.editionOrigin,
   });
 
   final String digest, quote;
@@ -27,23 +36,33 @@ final class ReadingMark {
   final ReadingMarkStyle style;
   final bool bookmark;
 
+  /// The saved display hash may predate this library's edition and chapter IDs.
+  final ReadingMarkOrigin? editionOrigin;
+
   (String, int, int, int) get identity =>
       (digest, section, range.start, range.end);
 
-  ReadingMark copyWith({ReadingMarkStyle? style, int? color, bool? bookmark}) =>
-      ReadingMark(
-        digest: digest,
-        section: section,
-        range: range,
-        quote: quote,
-        style: style ?? this.style,
-        color: color ?? this.color,
-        bookmark: bookmark ?? this.bookmark,
-      );
+  ReadingMark copyWith({
+    ReadingMarkStyle? style,
+    int? color,
+    bool? bookmark,
+    int? section,
+    ReadingMarkOrigin? editionOrigin,
+  }) => ReadingMark(
+    digest: digest,
+    section: section ?? this.section,
+    range: range,
+    quote: quote,
+    style: style ?? this.style,
+    color: color ?? this.color,
+    bookmark: bookmark ?? this.bookmark,
+    editionOrigin: editionOrigin ?? this.editionOrigin,
+  );
 
   bool matches(String text) =>
-      range.start >= 0 &&
-      range.end <= text.length &&
+      range.start < range.end &&
+      versionTextBoundary(text, range.start) &&
+      versionTextBoundary(text, range.end) &&
       text.substring(range.start, range.end) == quote;
 
   Map<String, Object?> toJson() => {
@@ -55,6 +74,8 @@ final class ReadingMark {
     'style': style.name,
     'color': color,
     'bookmark': bookmark,
+    if (editionOrigin case final origin?)
+      'editionOrigin': [origin.scope, origin.chapter],
   };
 
   static List<ReadingMark> decode(Object? value, {String? digest}) {
@@ -76,7 +97,7 @@ final class ReadingMark {
             'color': final int color,
             'bookmark': final bool bookmark,
           }
-          when RegExp(r'^[a-f0-9]{64}$').hasMatch(version) &&
+          when _hash.hasMatch(version) &&
               (digest == null || digest == version) &&
               section >= 0 &&
               section < 100000 &&
@@ -91,6 +112,13 @@ final class ReadingMark {
             .where((style) => style.name == kind)
             .firstOrNull;
         if (style != null && keys.add((version, section, start, end))) {
+          final origin = switch (row['editionOrigin']) {
+            null => null,
+            [final String scope, final String chapter]
+                when _hash.hasMatch(scope) && _hash.hasMatch(chapter) =>
+              (scope: scope, chapter: chapter),
+            _ => throw _invalid,
+          };
           marks.add(
             ReadingMark(
               digest: version,
@@ -100,13 +128,17 @@ final class ReadingMark {
               style: style,
               color: color,
               bookmark: bookmark,
+              editionOrigin: origin,
             ),
           );
           continue;
         }
       }
-      throw const FormatException('标注内容或版本无效');
+      throw _invalid;
     }
     return marks;
   }
+
+  static final _hash = RegExp(r'^[a-f0-9]{64}$');
+  static const _invalid = FormatException('标注内容或版本无效');
 }

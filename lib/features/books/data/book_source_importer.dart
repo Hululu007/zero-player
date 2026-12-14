@@ -55,7 +55,7 @@ final class BookSourceImporter {
     return store.db.atomic<BookSourceImportResult>(() async {
       batch.requireAccess();
       final plan = BookSourceImportPlan(
-        await store.sources(builtins),
+        await store.sources(builtins, includeRetired: true),
         blockedIds: (await store.blockedSources()).keys.toSet(),
         blockedAliases: await store.blockedAliases(),
         subscriptionId: subscriptionId,
@@ -152,6 +152,7 @@ final class _ImportBatch {
         _requireReplacement(source);
         await importer.store.saveSource(previous!.source, {
           'source': source.toJson(),
+          if (previous.retired) 'catalog': false,
           'enabled': false,
           'health': '',
           'checkedAt': null,

@@ -298,6 +298,7 @@ final class _Fixture {
       server.baseUri.resolve('api'),
     );
     await services.settings.update({
+      'appHome': '/',
       'homeChannel': id,
       'recommendation': 'off',
       'homeLayout': aggregate ? 'aggregate' : 'single',

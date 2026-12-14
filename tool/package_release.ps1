@@ -2,16 +2,19 @@ param(
     [switch]$WindowsOnly,
     [switch]$AndroidArm64Only,
     [switch]$DeviceTest,
+    [ValidateSet('green','full')][string]$ChannelProfile = 'green',
     [string]$Iscc = "$PSScriptRoot/../.tools/inno/ISCC.exe",
     [string]$VcRuntime = 'C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Redist/MSVC/14.44.35112/x64/Microsoft.VC143.CRT'
 )
 $ErrorActionPreference = 'Stop'
+if ($ChannelProfile -eq 'full' -and !$DeviceTest) { throw 'Full channels are local only. Use -DeviceTest -ChannelProfile full.' }
 if ($WindowsOnly -and $AndroidArm64Only) { throw 'Select one Android packaging mode.' }
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $versionLine = (Select-String -LiteralPath "$projectRoot/pubspec.yaml" -Pattern '^version:').Line
 $buildVersion = ($versionLine -replace '^version:\s*', '').Trim()
 $version = $buildVersion.Split('+')[0]
 $release = if ($DeviceTest) { Join-Path $projectRoot ("artifacts/device-test/$version-" + (Get-Date -Format 'yyyyMMdd-HHmmss')) } else { Join-Path $projectRoot "artifacts/release/$version" }
+if ($ChannelProfile -eq 'full') { $release += '-full' }
 $windowsBuild = Join-Path $projectRoot 'build/windows/x64/runner/Release'
 $stage = Join-Path $release 'windows'
 if (!(Test-Path -LiteralPath "$windowsBuild/zero_player.exe")) { throw 'Build Windows release first.' }
@@ -43,6 +46,22 @@ if (!$WindowsOnly) {
         & python "$projectRoot/tool/verify_apk.py" "$projectRoot/build/app/outputs/flutter-apk/app-release.apk" --abis arm64-v8a @sizeLimit --compressed-native --version $version --build-number ($buildVersion.Split('+')[1]) --application-id $expectedAppId
         if ($LASTEXITCODE -ne 0) { throw 'ARM64 APK validation failed.' }
     }
+}
+$channelInputs = @("$windowsBuild/data/flutter_assets")
+if (!$WindowsOnly) {
+    $channelInputs += @($androidFiles.Keys | ForEach-Object { "$projectRoot/build/app/outputs/flutter-apk/$_" })
+    if (!$AndroidArm64Only) { $channelInputs += $bundle }
+}
+& python "$projectRoot/tool/verify_channel_profile.py" $ChannelProfile @channelInputs
+if ($LASTEXITCODE -ne 0) { throw 'Unexpected bundled channel profile.' }
+if (!$DeviceTest) {
+    $packages = @()
+    if (!$WindowsOnly) {
+        $packages = @($androidFiles.Keys | ForEach-Object { "$projectRoot/build/app/outputs/flutter-apk/$_" })
+        if (!$AndroidArm64Only) { $packages += $bundle }
+    }
+    & python "$projectRoot/tool/package_source.py" --verify-release "$release/zero-player-$version-source.zip" $windowsBuild @packages
+    if ($LASTEXITCODE -ne 0) { throw 'Release inputs differ. Rebuild from the reviewed snapshot.' }
 }
 New-Item -ItemType Directory -Force $stage | Out-Null
 if ($DeviceTest) {

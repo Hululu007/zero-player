@@ -373,12 +373,25 @@ void _protectedSettings() {
       f.settings.update({'bookSiteAutoCheck': true}),
       throwsA(isA<Exception>()),
     );
-    expect(f.settings.value.backgroundProbe, isTrue);
+    for (final key in [
+      'radioAutoRefresh',
+      'liveAutoRefresh',
+      'subscriptionAutoRefresh',
+      'publicationAutoCheckEnabled',
+      'cinemaPickerAutoCheck',
+    ]) {
+      await expectLater(
+        f.settings.update({key: true}),
+        throwsA(isA<Exception>()),
+      );
+      expect(f.settings.value.toMap()[key], isFalse);
+    }
+    expect(f.settings.value.backgroundProbe, isFalse);
     expect(f.settings.value.bookSiteAutoCheck, isFalse);
     await f.authorized(
       SensitiveOperation.settings,
-      () => f.settings.update({'backgroundProbe': false}),
+      () => f.settings.update({'backgroundProbe': true}),
     );
-    expect(f.settings.value.backgroundProbe, isFalse);
+    expect(f.settings.value.backgroundProbe, isTrue);
   });
 }

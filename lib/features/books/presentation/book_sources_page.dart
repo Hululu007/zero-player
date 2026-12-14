@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
@@ -12,6 +11,7 @@ import '../../../core/network/document_client.dart';
 import '../../supervision/domain/adult_source_evidence.dart';
 import '../../supervision/presentation/sensitive_action.dart';
 import '../application/book_site_checks.dart';
+import '../../../core/channel_profile.dart';
 import '../data/aoaostar_book_catalog.dart';
 import '../data/book_import.dart';
 import '../data/book_policy_evidence.dart';
@@ -24,6 +24,8 @@ import '../data/books_repository.dart';
 import '../domain/book.dart';
 import '../domain/book_rule_clues.dart';
 import '../domain/book_site_audit_clues.dart';
+import '../domain/book_source_category.dart';
+import '../domain/book_source_risk.dart';
 import 'book_links.dart';
 
 part 'book_source_group_management.dart';
@@ -52,6 +54,11 @@ final class BookSourcesPage extends StatefulWidget {
 
 final class _BookSourcesPageState extends State<BookSourcesPage> {
   List<BookSourceEntry> _entries = [];
+  final _rowCache = BookSourceRowCache();
+  List<BookSourceEntry>? _filtered;
+  final _searchTerms = Expando<String>();
+  final _categories = Expando<BookSourceCategory>();
+  BookSourceCategory? _category;
   List<BookSourceGroup> _groups = [];
   String? _groupId;
   BookSourceGroups get _groupStore =>
@@ -70,9 +77,10 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
   late String _sitePolicySnapshot;
   Map<String, BookSiteCheck> _siteResults = {};
   bool _siteResultsUnavailable = false;
-  String? _siteProgress;
+  final _siteProgress = ValueNotifier<String?>(null);
   late final StreamSubscription<void> _sourceChanges;
   Timer? _sourceRefresh;
+  Future<void>? _refreshInFlight;
   late final VoidCallback _releaseMonitor;
   int _sourceRevision = 0;
   AppServices get _services => widget.services;
@@ -95,6 +103,7 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
   void dispose() {
     _token?.cancel();
     _sourceRefresh?.cancel();
+    _siteProgress.dispose();
     _scroll.dispose();
     _releaseMonitor();
     unawaited(_sourceChanges.cancel());
@@ -104,6 +113,7 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
   }
 
   void _policyChanged() {
+    if (!mounted) return;
     _sourceRevision++;
     final next = bookSitePolicySnapshot(_services.contentPolicy);
     if (next != _sitePolicySnapshot) _token?.cancel();
@@ -115,22 +125,20 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
       _entries.removeWhere(
         (entry) => !_services.books.sourceEntryAllowed(entry),
       );
-      if (policyChanged) {
-        _siteResults = {};
-        _selected.retainAll(_entries.map((entry) => entry.source.id));
-      }
+      if (policyChanged) _siteResults = {};
+      _refreshFilter();
     });
-    if (!_busy) _queueRefresh();
+    if (!_busy && _refreshInFlight == null) _queueRefresh();
   }
 
   void _dataChanged() {
     _sourceRevision++;
-    if (mounted && !_busy) _queueRefresh();
+    if (mounted && !_busy && _refreshInFlight == null) _queueRefresh();
   }
 
   void _queueRefresh() {
     if (_sourceRefresh != null) return;
-    _sourceRefresh = Timer(const Duration(milliseconds: 100), () {
+    _sourceRefresh = Timer(const Duration(milliseconds: 150), () {
       _sourceRefresh = null;
       if (mounted && !_busy) unawaited(_reloadSources());
     });
@@ -161,6 +169,8 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
       } else {
         await action();
       }
+    } on RequestCancelled {
+      _notice('操作已取消');
     } on FormatException catch (error) {
       _notice(error.message);
     } on RemoteFailure catch (error) {
@@ -168,47 +178,78 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
     } catch (_) {
       _notice('操作未完成，请重试');
     } finally {
-      try {
-        await _reloadSources();
-      } catch (_) {
-        _notice('无法读取来源清单');
-      }
+      // Invalidate an in-flight background snapshot even if the database
+      // notification hasn't been dispatched yet.
+      _sourceRevision++;
+      if (mounted) await _reloadSources();
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _reloadSources() async {
-    for (var attempt = 0; attempt < 4 && mounted; attempt++) {
-      final revision = _sourceRevision;
-      final policy = bookSitePolicySnapshot(_services.contentPolicy);
-      final entries = await _services.books.sources(widget.kind);
-      await widget.afterSourceReadForTesting?.call();
-      Map<String, BookSiteCheck>? siteResults;
-      try {
-        await widget.beforeSiteReadForTesting?.call();
-        siteResults = await _siteChecks.load(entries);
-      } catch (_) {
-        // Source and policy reads still have to complete and be revalidated.
-        // A failed metadata read is not evidence that a source was unchecked.
-        siteResults = null;
+  Future<void> _reloadSources() {
+    _sourceRefresh?.cancel();
+    _sourceRefresh = null;
+    return _refreshInFlight ??= _readSources().whenComplete(() {
+      _refreshInFlight = null;
+    });
+  }
+
+  Future<void> _readSources() async {
+    try {
+      for (var attempt = 0; attempt < 4 && mounted; attempt++) {
+        final revision = _sourceRevision;
+        final policy = bookSitePolicySnapshot(_services.contentPolicy);
+        final entries = await _services.books.sources(
+          widget.kind,
+          rowCache: _rowCache,
+        );
+        if (!mounted) return;
+        await widget.afterSourceReadForTesting?.call();
+        if (!mounted) return;
+        if (revision != _sourceRevision) continue;
+        Map<String, BookSiteCheck>? siteResults;
+        try {
+          await widget.beforeSiteReadForTesting?.call();
+          siteResults = await _siteChecks.load(entries);
+        } catch (_) {
+          // Source and policy reads still have to complete and be revalidated.
+          // A failed metadata read is not evidence that a source was unchecked.
+          siteResults = null;
+        }
+        if (!mounted) return;
+        if (revision != _sourceRevision) continue;
+        final latest = await _services.books.sources(
+          widget.kind,
+          rowCache: _rowCache,
+        );
+        final groups = await _groupStore.load();
+        if (!mounted) return;
+        if (revision != _sourceRevision ||
+            policy != bookSitePolicySnapshot(_services.contentPolicy) ||
+            !_sameEntries(entries, latest)) {
+          continue;
+        }
+        // No asynchronous work between the final policy check and setState.
+        final allowed = latest
+            .where(_services.books.sourceEntryAllowed)
+            .toList();
+        allowed.sort((a, b) {
+          if (a.enabled != b.enabled) return a.enabled ? -1 : 1;
+          if (a.favorite != b.favorite) return a.favorite ? -1 : 1;
+          return a.source.name.compareTo(b.source.name);
+        });
+        setState(() {
+          _entries = allowed;
+          _groups = groups;
+          _siteResults = siteResults ?? {};
+          _siteResultsUnavailable = siteResults == null;
+          _refreshFilter();
+        });
+        return;
       }
-      final latest = await _services.books.sources(widget.kind);
-      final groups = await _groupStore.load();
-      if (!mounted) return;
-      if (revision != _sourceRevision ||
-          policy != bookSitePolicySnapshot(_services.contentPolicy) ||
-          !_sameEntries(entries, latest)) {
-        continue;
-      }
-      // No asynchronous work between the final policy check and setState.
-      final allowed = latest.where(_services.books.sourceEntryAllowed).toList();
-      setState(() {
-        _entries = allowed;
-        _groups = groups;
-        _siteResults = siteResults ?? {};
-        _siteResultsUnavailable = siteResults == null;
-      });
-      return;
+      if (mounted) _queueRefresh();
+    } catch (_) {
+      _notice('无法读取来源清单');
     }
     if (mounted) {
       setState(() {
@@ -217,30 +258,28 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
         );
         _siteResults = {};
         _siteResultsUnavailable = true;
+        _refreshFilter();
       });
-      _queueRefresh();
     }
   }
 
   bool _sameEntries(List<BookSourceEntry> first, List<BookSourceEntry> second) {
     if (first.length != second.length) return false;
-    String signature(BookSourceEntry entry) => jsonEncode([
-      entry.source.toJson(),
-      entry.source.builtin,
-      entry.enabled,
-      entry.favorite,
-      entry.group,
-      entry.health,
-      entry.checkedAt,
-      entry.subscriptionId,
-      entry.fromCatalog,
-    ]);
-    final previous = {
-      for (final entry in first) entry.source.id: signature(entry),
-    };
-    return second.every(
-      (entry) => previous[entry.source.id] == signature(entry),
-    );
+    // Custom rules reuse a source only when its raw row is identical.
+    // Built-ins share the repository's immutable definitions.
+    final previous = {for (final entry in first) entry.source.id: entry};
+    return second.every((entry) {
+      final old = previous[entry.source.id];
+      return old != null &&
+          identical(old.source, entry.source) &&
+          old.enabled == entry.enabled &&
+          old.favorite == entry.favorite &&
+          old.group == entry.group &&
+          old.health == entry.health &&
+          old.checkedAt == entry.checkedAt &&
+          old.subscriptionId == entry.subscriptionId &&
+          old.fromCatalog == entry.fromCatalog;
+    });
   }
 
   Future<String?> _prompt(
@@ -285,15 +324,19 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
     );
     if (file == null || !mounted) return;
     final token = _token = CancellationToken();
-    final path = file.path;
-    final parsed = await readBookSourceFile(path);
-    token.check();
-    if (!mounted) return;
-    final result = await _services.books.importSources(
-      parsed.sources,
-      token: token,
-    );
-    _importNotice(parsed, result);
+    setState(() {});
+    try {
+      final parsed = await readBookSourceFile(file.path);
+      token.check();
+      if (!mounted) return;
+      final result = await _services.books.importSources(
+        parsed.sources,
+        token: token,
+      );
+      _importNotice(parsed, result);
+    } finally {
+      setStateIfMounted(() => _token = null);
+    }
   }, protected: true);
 
   Future<void> _exportRules() => _run(() async {
@@ -387,7 +430,7 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     title: Text(pack.name),
-                    subtitle: Text('${pack.count} 条原始记录'),
+                    subtitle: Text('${pack.count} 个渠道'),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => Navigator.pop(context, pack.id),
                   ),
@@ -426,7 +469,11 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
     final token = _token = CancellationToken();
     setStateIfMounted(() {});
     try {
-      final result = await _services.books.subscribe(address, token);
+      final result = await _services.books.subscribe(
+        address,
+        token,
+        kind: widget.kind,
+      );
       _importNotice(result.parsed, result.changes);
     } finally {
       setStateIfMounted(() => _token = null);
@@ -565,6 +612,7 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
     if (!mounted || query == null) return;
     await _run(() async {
       final token = _token = CancellationToken();
+      setStateIfMounted(() {});
       try {
         await _services.books.probe(source, query, token);
       } finally {
@@ -575,16 +623,18 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
 
   Future<void> _scanSites(List<BookSourceEntry> entries) => _run(() async {
     final token = _token = CancellationToken();
-    setStateIfMounted(() => _siteProgress = '网页抽查 0 / ${entries.length}');
+    setStateIfMounted(() => _siteProgress.value = '网页抽查 0 / ${entries.length}');
     try {
       final summary = await _services.bookSiteMonitor.whileManual(
         token,
         () => _siteChecks.run(
           entries,
           token,
-          onProgress: (checked, total) =>
-              setStateIfMounted(() => _siteProgress = '网页抽查 $checked / $total'),
+          onProgress: (checked, total) {
+            if (mounted) _siteProgress.value = '网页抽查 $checked / $total';
+          },
         ),
+        kind: widget.kind,
       );
       _notice(
         '网页抽查 ${summary.checked} 项，博彩强线索隔离 ${summary.quarantined} 项，'
@@ -597,18 +647,16 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
       if (identical(token, _token)) {
         setStateIfMounted(() {
           _token = null;
-          _siteProgress = null;
+          _siteProgress.value = null;
         });
       }
     }
   }, protected: true);
 
   Future<void> _scanVisibleSites() async {
-    final entries = _selecting
-        ? _entries
-              .where((entry) => _selected.contains(entry.source.id))
-              .toList()
-        : _visibleEntries();
+    final entries = _visibleEntries()
+        .where((entry) => !_selecting || _selected.contains(entry.source.id))
+        .toList();
     if (entries.isEmpty) {
       _notice('没有可检查的来源');
       return;
@@ -904,7 +952,7 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
     ),
   );
 
-  Widget _restoreControls() => Column(
+  Widget _restoreControls(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       Wrap(
@@ -945,7 +993,11 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
         builder: (context, _) => SwitchListTile(
           dense: true,
           title: const Text('书源自动网页抽查'),
-          subtitle: const Text('管理页面打开时暂停，关闭页面后恢复'),
+          subtitle: Text(
+            _services.settings.value.backgroundProbe
+                ? '管理页面打开时暂停，关闭页面后恢复'
+                : '还需在「网络与存储 → 自动刷新与检测」中开启后台检测源可用性。',
+          ),
           value: _services.settings.value.bookSiteAutoCheck,
           onChanged: (value) => _run(() async {
             await runSensitive(
@@ -984,6 +1036,8 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
           subtitle: Text('随包漫画仅开放新人漫画。自行导入的其他漫画仍需监管授权。'),
         ),
       const ExpansionTile(
+        key: PageStorageKey('source-check-help'),
+        expansionAnimationStyle: AnimationStyle.noAnimation,
         dense: true,
         title: Text('自动检测说明'),
         leading: Icon(Icons.help_outline),
@@ -999,37 +1053,57 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
     ],
   );
 
+  BookSourceCategory _categoryOf(BookSourceEntry entry) {
+    final source = entry.source;
+    if (_services.books.sourceAssessedAdult(source)) {
+      return BookSourceCategory.sensitive;
+    }
+    return _categories[entry] ??=
+        entry.group != source.group && adultBookLabels(source.name, entry.group)
+        ? BookSourceCategory.sensitive
+        : bookSourceCategory(source);
+  }
+
+  void _changeFilter(VoidCallback change) => setState(() {
+    change();
+    _refreshFilter();
+  });
+
+  void _refreshFilter() {
+    _filtered = null;
+    if (_selected.isNotEmpty) {
+      _selected.retainAll(_visibleEntries().map((entry) => entry.source.id));
+    }
+  }
+
   List<BookSourceEntry> _visibleEntries() {
+    if (_filtered != null) return _filtered!;
     final query = _query.trim().toLowerCase();
     final members = _groupId == null
         ? null
         : _group?.sourceIds ?? const <String>{};
-    final list =
-        _entries
-            .where(
-              (entry) =>
-                  (members?.contains(entry.source.id) ?? true) &&
-                  (!_favorites || entry.favorite) &&
-                  (!_dynamicRules || bookSourceHasDynamicCode(entry.source)) &&
-                  (!_pageScriptClues ||
-                      _siteResults[entry.source.id]
-                              ?.pendingScriptClues
-                              .isNotEmpty ==
-                          true) &&
-                  (!_historicalAmsi ||
-                      bookSourceHasHistoricalAmsiClue(entry.source)) &&
-                  (_enabled == null || entry.enabled == _enabled) &&
-                  '${entry.source.name} ${entry.group} ${entry.source.endpoint.host}'
-                      .toLowerCase()
-                      .contains(query),
-            )
-            .toList()
-          ..sort((a, b) {
-            if (a.enabled != b.enabled) return a.enabled ? -1 : 1;
-            if (a.favorite != b.favorite) return a.favorite ? -1 : 1;
-            return a.source.name.compareTo(b.source.name);
-          });
-    return list;
+    return _filtered = _entries
+        .where(
+          (entry) =>
+              (members?.contains(entry.source.id) ?? true) &&
+              (_category == null || _categoryOf(entry) == _category) &&
+              (!_favorites || entry.favorite) &&
+              (!_dynamicRules || bookSourceHasDynamicCode(entry.source)) &&
+              (!_pageScriptClues ||
+                  _siteResults[entry.source.id]
+                          ?.pendingScriptClues
+                          .isNotEmpty ==
+                      true) &&
+              (!_historicalAmsi ||
+                  bookSourceHasHistoricalAmsiClue(entry.source)) &&
+              (_enabled == null || entry.enabled == _enabled) &&
+              (query.isEmpty ||
+                  (_searchTerms[entry] ??=
+                          '${entry.source.name} ${entry.group} ${entry.source.endpoint.host}'
+                              .toLowerCase())
+                      .contains(query)),
+        )
+        .toList();
   }
 
   @override
@@ -1061,18 +1135,26 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
               child: Column(
                 children: [
                   if (_busy) const LinearProgressIndicator(minHeight: 2),
-                  if (_siteProgress != null)
-                    Text(
-                      _siteProgress!,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                  ValueListenableBuilder(
+                    valueListenable: _siteProgress,
+                    builder: (_, progress, _) => progress == null
+                        ? const SizedBox.shrink()
+                        : Text(
+                            progress,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                  ),
                   _filters(),
                   if (_selecting) _selectionTools(list),
                   ExpansionTile(
+                    key: const PageStorageKey('source-maintenance'),
+                    // Changing the header's height every animation frame
+                    // repeatedly lays out the variable-height sliver below.
+                    expansionAnimationStyle: AnimationStyle.noAnimation,
                     dense: true,
                     title: const Text('渠道维护'),
-                    children: [_restoreControls()],
+                    children: [Builder(builder: _restoreControls)],
                   ),
                 ],
               ),
@@ -1124,10 +1206,11 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
           _SourceAction.exportRules => _exportRules(),
         },
         itemBuilder: (_) => [
-          const PopupMenuItem(
-            value: _SourceAction.catalog,
-            child: Text('内置 Legado 书源包'),
-          ),
+          if (fullChannels && widget.kind != BookKind.comic)
+            const PopupMenuItem(
+              value: _SourceAction.catalog,
+              child: Text('内置 Legado 书源包'),
+            ),
           const PopupMenuItem(value: _SourceAction.file, child: Text('导入来源文件')),
           const PopupMenuItem(
             value: _SourceAction.link,
@@ -1161,13 +1244,13 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
           TextFormField(
             initialValue: _query,
             autofocus: true,
-            onChanged: (value) => setState(() => _query = value),
+            onChanged: (value) => _changeFilter(() => _query = value),
             decoration: InputDecoration(
               hintText: '筛选名称、分组或域名',
               prefixIcon: const Icon(Icons.search),
               suffixIcon: IconButton(
                 tooltip: '清除并收起搜索',
-                onPressed: () => setState(() {
+                onPressed: () => _changeFilter(() {
                   _query = '';
                   _showSearch = false;
                 }),
@@ -1187,7 +1270,7 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
             IconButton(
               tooltip: '仅收藏源',
               isSelected: _favorites,
-              onPressed: () => setState(() => _favorites = !_favorites),
+              onPressed: () => _changeFilter(() => _favorites = !_favorites),
               icon: const Icon(Icons.star_outline),
               selectedIcon: const Icon(Icons.star),
             ),
@@ -1196,6 +1279,7 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
               label: Text(_group?.name ?? '渠道分组'),
               onPressed: _busy ? null : _manageGroups,
             ),
+            if (widget.kind == BookKind.text) _categoryFilter(),
             FilterChip(
               avatar: _selecting ? null : const Icon(Icons.checklist),
               label: Text(_selecting ? '退出批量选择' : '批量选择'),
@@ -1222,22 +1306,24 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
               ChoiceChip(
                 label: Text(label),
                 selected: _enabled == value,
-                onSelected: (_) => setState(() => _enabled = value),
+                onSelected: (_) => _changeFilter(() => _enabled = value),
               ),
             FilterChip(
               label: const Text('动态求值'),
               selected: _dynamicRules,
-              onSelected: (value) => setState(() => _dynamicRules = value),
+              onSelected: (value) => _changeFilter(() => _dynamicRules = value),
             ),
             FilterChip(
               label: const Text('疑似网页脚本'),
               selected: _pageScriptClues,
-              onSelected: (value) => setState(() => _pageScriptClues = value),
+              onSelected: (value) =>
+                  _changeFilter(() => _pageScriptClues = value),
             ),
             FilterChip(
               label: const Text('历史检出'),
               selected: _historicalAmsi,
-              onSelected: (value) => setState(() => _historicalAmsi = value),
+              onSelected: (value) =>
+                  _changeFilter(() => _historicalAmsi = value),
             ),
           ],
         ),
@@ -1315,6 +1401,7 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
       );
     }
     final details = [
+      if (widget.kind == BookKind.text) _categoryOf(entry).label,
       if (source.kind == BookKind.comic &&
           !_services.books.comicAccess.allowed(source))
         '强制停用：需验证监管密码授权',

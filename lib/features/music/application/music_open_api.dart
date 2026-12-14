@@ -1,14 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import '../../../core/network/cancellation_token.dart';
 import '../../../core/network/loopback_request_policy.dart';
 import 'package:flutter/foundation.dart';
 import 'music_controller.dart';
 
 /// Opt-in loopback compatibility for LX status/lyrics/SSE; no control or URL proxy.
 final class MusicOpenApi extends ChangeNotifier {
-  MusicOpenApi(this.player);
+  MusicOpenApi(this.player, {this.moduleAccess});
   final MusicController player;
+  final CancellationToken Function()? moduleAccess;
   HttpServer? _server;
   Future<void>? _starting;
   final _clients = <HttpResponse, Set<String>>{};
@@ -66,9 +68,10 @@ final class MusicOpenApi extends ChangeNotifier {
   Future<void> start() =>
       _starting ??= _start().whenComplete(() => _starting = null);
   Future<void> _start() async {
-    if (_closed || _server != null) return;
+    final access = moduleAccess?.call();
+    if (_closed || _server != null || access?.isCancelled == true) return;
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    if (_closed) {
+    if (_closed || access?.isCancelled == true) {
       await server.close(force: true);
       return;
     }

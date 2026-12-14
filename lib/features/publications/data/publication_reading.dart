@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../../books/data/book_store.dart';
 import '../../books/domain/book.dart';
+import '../../books/domain/pdf_reading_anchor.dart';
 import '../../books/domain/rich_document_access.dart';
 import '../domain/publication.dart';
 import 'publication_store.dart';
@@ -16,17 +17,23 @@ final class PublicationReading {
     List<BookChapter> chapters,
     bool Function() allowed,
     bool searchable,
-    String? password,
-  ) => RichDocumentAccess(
+    String? password, {
+    RichReflowExport? exportReflow,
+    RichPdfExport? exportPdf,
+    RichDocumentQuestionSource? questionSource,
+  }) => RichDocumentAccess(
     chapters: chapters,
     isAllowed: allowed,
     searchable: searchable,
     password: password,
+    exportReflow: exportReflow,
+    exportPdf: exportPdf,
+    questionSource: questionSource,
     loadPosition: () => position(book, allowed),
     savePosition: (value) => _save(book, chapters, value, allowed),
     loadNotes: () => notes(book, chapters, allowed),
-    addNote: (index, fraction, excerpt, text) =>
-        _add(book, chapters, index, fraction, excerpt, text, allowed),
+    addNote: (location, excerpt, text) =>
+        _add(book, chapters, location, excerpt, text, allowed),
     deleteNote: (id) => _delete(book, id, allowed),
   );
 
@@ -68,6 +75,7 @@ final class PublicationReading {
           horizontal: position.horizontal,
           verticalPage: position.verticalPage,
           sourceOffset: position.sourceOffset,
+          pdfAnchor: position.pdfAnchor,
           offset: position.offset,
           fraction: position.fraction,
         );
@@ -121,6 +129,8 @@ final class PublicationReading {
               id: 'legacy:${raw['id']}',
               index: index,
               fraction: ((raw['position'] as num?) ?? 0).toDouble().clamp(0, 1),
+              sourceOffset: decodeRichSourceOffset(raw['offset']),
+              pdfAnchor: PdfReadingAnchor.decode(raw['pdfAnchor']),
               excerpt: publicationLabel(raw['quote'], max: 1200),
               text: publicationLabel(raw['note'], max: 4000),
             ),
@@ -136,6 +146,8 @@ final class PublicationReading {
             id: note['id'] as String,
             index: note['section'] as int,
             fraction: note['fraction'] as double,
+            sourceOffset: decodeRichSourceOffset(note['source_offset']),
+            pdfAnchor: decodePdfNoteAnchor(note['pdf_anchor']),
             excerpt: note['excerpt'] as String,
             text: note['text'] as String,
           ),
@@ -146,13 +158,13 @@ final class PublicationReading {
   Future<void> _add(
     Book book,
     List<BookChapter> chapters,
-    int index,
-    double fraction,
+    RichDocumentNoteLocation location,
     String excerpt,
     String text,
     bool Function() allowed,
   ) async {
     _require(allowed);
+    final (:index, :fraction, :sourceOffset, :pdfAnchor) = location;
     if (index < 0 || index >= chapters.length) {
       throw const PublicationFailure(PublicationProblem.invalid);
     }
@@ -170,6 +182,8 @@ final class PublicationReading {
           'chapter': chapter.id,
           'title': chapter.title,
           'position': fraction,
+          'offset': ?sourceOffset,
+          'pdfAnchor': ?pdfAnchor?.toJson(),
           'quote': quote,
           'note': note,
         });
@@ -186,7 +200,9 @@ final class PublicationReading {
               as int;
       if (total >= 1000) throw const FormatException('每本书最多保存 1000 条记录');
       await store.db.write(
-        'INSERT INTO publication_notes VALUES(?,?,?,?,?,?,?)',
+        'INSERT INTO publication_notes '
+        '(id,digest,section,fraction,excerpt,text,created,source_offset,pdf_anchor) '
+        'VALUES(?,?,?,?,?,?,?,?,?)',
         [
           id,
           book.uri.path,
@@ -195,6 +211,8 @@ final class PublicationReading {
           quote,
           note,
           publicationNow(),
+          sourceOffset,
+          pdfAnchor == null ? null : jsonEncode(pdfAnchor.toJson()),
         ],
       );
     }, tables: {'app_meta', 'publication_notes'});
@@ -242,6 +260,7 @@ Future<RichDocumentPosition?> legacyPublicationPosition(
     horizontal: false,
     verticalPage: 0,
     sourceOffset: null,
+    pdfAnchor: null,
     offset: 0.0,
     fraction: entry.position,
   );
@@ -252,6 +271,7 @@ Map<String, Object?> encodeRichPosition(RichDocumentPosition value) => {
   'horizontal': value.horizontal,
   'verticalPage': value.verticalPage,
   'sourceOffset': ?value.sourceOffset,
+  'pdfAnchor': ?value.pdfAnchor?.toJson(),
   'offset': value.offset,
   'fraction': value.fraction,
 };
@@ -260,10 +280,17 @@ RichDocumentPosition decodeRichPosition(Map value) => (
   index: (value['index'] as int? ?? 0).clamp(0, 3999),
   horizontal: value['horizontal'] == true,
   verticalPage: (value['verticalPage'] as int? ?? 0).clamp(0, 100000),
-  sourceOffset: switch (value['sourceOffset']) {
-    final int offset when offset >= 0 && offset <= 32 * 1024 * 1024 => offset,
-    _ => null,
-  },
+  sourceOffset: decodeRichSourceOffset(value['sourceOffset']),
+  pdfAnchor: PdfReadingAnchor.decode(value['pdfAnchor']),
   offset: (value['offset'] as num? ?? 0).toDouble().clamp(0, 10000000),
   fraction: (value['fraction'] as num? ?? 0).toDouble().clamp(0, 1),
 );
+
+PdfReadingAnchor? decodePdfNoteAnchor(Object? value) {
+  if (value is! String) return null;
+  try {
+    return PdfReadingAnchor.decode(jsonDecode(value));
+  } on FormatException {
+    return null;
+  }
+}

@@ -1,14 +1,38 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import '../../../core/network/cancellation_token.dart';
+import '../../../core/persistence/app_database.dart' show isSqliteDiskFull;
+import '../../../core/platform/protected_book_export.dart';
+import '../../../core/platform/publish_file.dart';
 import '../../supervision/application/content_policy.dart';
 import '../../supervision/domain/supervision_rules.dart';
 import '../domain/book.dart';
+import '../domain/book_original.dart';
+import '../domain/book_text_version.dart';
+import '../domain/book_work_archive.dart';
+import 'book_creative_drafts.dart';
+import 'book_resource_limits.dart';
 import 'book_store.dart';
+import 'book_vault.dart';
+import 'book_work_archive_file.dart';
+import 'book_work_archive_translations.dart';
 import 'local_book.dart';
+import 'local_book_work_file.dart';
+import 'pdf_text_revision.dart';
 import 'rich_book.dart';
+
+part 'local_book_originals.dart';
+part 'local_book_work_packages.dart';
+part 'local_book_text_revision.dart';
+part 'local_book_epub_revision.dart';
+part 'local_book_pdf_revision.dart';
+part 'local_book_work_archive.dart';
+part 'local_book_archive_editing.dart';
 
 typedef RemoveLinkedDocument =
     Future<bool> Function(Book, Future<void> Function(), bool);
@@ -55,14 +79,33 @@ final class LocalBookLibrary {
     }
   }
 
-  Future<Book> importLocal(File file) async {
+  Future<Book> importLocal(File file, {CancellationToken? cancellation}) async {
     final name = p.basename(file.path);
     final extension = p.extension(name).toLowerCase();
     if (!{'.txt', '.epub', '.pdf'}.contains(extension)) {
       throw const FormatException('仅支持 TXT、EPUB 和 PDF');
     }
     _requireImportAllowed();
-    final bytes = await readLocalBookBytes(file);
+    final bytes = await readLocalBookBytes(file, cancellation: cancellation);
+    return _importLocalBytes(
+      name,
+      extension,
+      bytes,
+      cancellation: cancellation,
+    );
+  }
+
+  Future<Book> _importLocalBytes(
+    String name,
+    String extension,
+    Uint8List bytes, {
+    LocalBookWorkFile? restore,
+    CancellationToken? cancellation,
+  }) async {
+    cancellation?.check();
+    _requireImportAllowed();
+    if (restore != null) await store.vault.ensureLoaded();
+    _checkTextSignature(extension, bytes);
     final parsed = switch (extension) {
       '.epub' => await parseEpubBookOffThread(name, bytes),
       '.pdf' => await parsePdfBook(name, bytes),
@@ -80,7 +123,12 @@ final class LocalBookLibrary {
       documentFormat: extension.substring(1),
     );
     void authorize() {
+      cancellation?.check();
       _requireImportAllowed();
+      if (restore != null) {
+        _checkWorkAccess(book);
+        _checkDraftPolicy(restore.drafts);
+      }
       if (!_bookAllowed(book) ||
           parsed.sections.any(
             (section) =>
@@ -101,10 +149,19 @@ final class LocalBookLibrary {
       book,
       contents,
       authorize,
+      originalName: name,
       file: extension == '.txt'
           ? null
           : documentFile(book, extension.substring(1)),
       bytes: bytes,
+      restore: restore == null
+          ? null
+          : (alreadyOnShelf) => _restoreWorkExtras(
+              book,
+              contents.keys,
+              restore,
+              alreadyOnShelf,
+            ),
     );
     return book;
   }
@@ -113,10 +170,28 @@ final class LocalBookLibrary {
     Book book,
     Map<BookChapter, String> contents,
     void Function() authorize, {
+    required String originalName,
     required File? file,
     required List<int> bytes,
+    Future<void> Function(bool alreadyOnShelf)? restore,
   }) async {
     Directory? staging;
+    File? published;
+    if (file != null && store.db.hasActiveTransaction) {
+      throw const FormatException('原件文件发布须在独立事务中执行');
+    }
+    final private = await store.isPrivateBook(book.id);
+    final session = private ? store.vault.captureSession() : null;
+    if (file != null && private) throw const ContentBlocked();
+    void validate() {
+      authorize();
+      if (private != store.vault.isPrivate(book.id)) {
+        throw const ContentBlocked();
+      }
+      if (session != null) store.vault.checkSession(session);
+    }
+
+    validate();
     try {
       if (file != null) {
         await documents.create(recursive: true);
@@ -126,17 +201,36 @@ final class LocalBookLibrary {
         ).writeAsBytes(bytes, flush: true);
       }
       await store.db.atomic(() async {
-        authorize();
+        validate();
+        store.db.beforeCommit(validate);
+        final alreadyOnShelf =
+            restore != null && await store.entry(book) != null;
         await store.saveTexts(book, contents);
         await store.saveBook(
           book,
           chapters: contents.keys.toList(),
           favorite: true,
         );
+        await _retainOriginal(book, originalName, bytes);
+        await restore?.call(alreadyOnShelf);
         if (file != null) {
-          await File(p.join(staging!.path, 'document')).rename(file.path);
+          validate();
+          if (await file.exists()) {
+            if (sha256.convert(await file.readAsBytes()).toString() !=
+                book.uri.path) {
+              throw const FormatException('已托管原件摘要冲突');
+            }
+          } else {
+            await publishFile(File(p.join(staging!.path, 'document')), file);
+            published = file;
+          }
         }
       }, tables: {'app_meta'});
+    } catch (_) {
+      if (published != null && await published!.exists()) {
+        await published!.delete();
+      }
+      rethrow;
     } finally {
       if (staging != null) {
         try {

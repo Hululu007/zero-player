@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../data/book_download_coordinator.dart';
 import '../data/book_store.dart';
 import '../data/books_repository.dart';
-import '../domain/book.dart';
 import '../domain/book_download_plan.dart';
 
 Widget bookBatchBar<T>({
@@ -53,8 +52,9 @@ Widget bookBatchBar<T>({
 Future<bool> retryBookDownload(
   BooksRepository books,
   BookDownloadCoordinator manager,
-  BookShelfEntry entry,
-) async {
+  BookShelfEntry entry, {
+  bool failedOnly = false,
+}) async {
   final book = entry.book;
   if (!books.bookAllowed(book) ||
       manager.active(book) != null ||
@@ -64,8 +64,9 @@ Future<bool> retryBookDownload(
   var plan = BookDownloadPlan.fromJson(
     await books.store.readBookValue(book, 'books_download:${book.id}'),
   );
-  final keepPlan = plan != null;
-  if (plan == null) {
+  final keepPlan = !failedOnly;
+  if (!failedOnly && plan == null) return false;
+  if (failedOnly) {
     final failure = await books.store.readBookValue(
       book,
       'books_download_failures:${book.id}',
@@ -81,11 +82,12 @@ Future<bool> retryBookDownload(
     plan = BookDownloadPlan(
       1,
       entry.chapters.length,
-      book.kind != BookKind.comic,
+      false,
+      retryCount: plan?.retryCount ?? BookDownloadPlan.defaultRetryCount,
       chapterIds: failed,
     );
   }
   if (!books.bookAllowed(book) || manager.active(book) != null) return false;
-  manager.start(book, entry.chapters, plan, keepPlan: keepPlan);
+  manager.start(book, entry.chapters, plan!, keepPlan: keepPlan);
   return true;
 }

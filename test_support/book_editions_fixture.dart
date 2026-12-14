@@ -19,6 +19,8 @@ final class BookEditionsFixture {
     int targetChapterCount = 3,
     int targetCatalogPages = 1,
     bool stallSlowCatalog = false,
+    bool waitForSlowStart = false,
+    String? directText,
     bool serveTargetChapters = false,
     int? denyTargetFrom,
     int denyTargetStatus = 403,
@@ -27,8 +29,10 @@ final class BookEditionsFixture {
   }) async {
     final f = BookEditionsFixture();
     f.http.targetChapterCount = targetChapterCount;
+    f.http.directText = directText;
     f.http.targetCatalogPages = targetCatalogPages;
     f.http.stallSlowCatalog = stallSlowCatalog;
+    f.http.waitForSlowStart = waitForSlowStart;
     f.http.serveTargetChapters = serveTargetChapters;
     f.http.denyTargetFrom = denyTargetFrom;
     f.http.denyTargetStatus = denyTargetStatus;
@@ -109,11 +113,17 @@ final class BookEditionsFixture {
 final class _Client implements HttpClient {
   final gate = Completer<void>();
   bool slowWaiting = false;
+  bool waitForSlowStart = false;
+  final slowStarted = Completer<void>();
   bool stallSlowCatalog = false;
   bool serveTargetChapters = false;
   int? denyTargetFrom;
   int denyTargetStatus = 403;
   int fastChapterCount = 5;
+  String? directText;
+  int directRequests = 0;
+  int fastSearches = 0;
+  final requests = <Uri>[];
   int targetChapterRequests = 0;
   final targetAttempts = <int, int>{};
   final targetTransientFailures = <int, List<int>>{};
@@ -121,6 +131,7 @@ final class _Client implements HttpClient {
   int targetCatalogPages = 1;
   @override
   Future<HttpClientRequest> openUrl(String method, Uri uri) async {
+    requests.add(uri);
     if (method != 'GET' ||
         !{
           'target.example',
@@ -155,11 +166,24 @@ final class _Request implements HttpClientRequest {
     if (uri.host == 'slow.example' &&
         (!client.stallSlowCatalog || uri.path == '/book')) {
       client.slowWaiting = true;
+      if (!client.slowStarted.isCompleted) client.slowStarted.complete();
       await Future.any([client.gate.future, _aborted.future]);
       if (_aborted.isCompleted) throw const RequestCancelled();
     }
+    if (client.waitForSlowStart &&
+        uri.host == 'fast.example' &&
+        uri.path == '/book') {
+      await client.slowStarted.future;
+    }
     if (uri.host == 'failed.example') return _Response('', 404);
+    if (uri.host == 'target.example' && uri.path == '/book.txt') {
+      client.directRequests++;
+      final response = _Response(client.directText!, 200);
+      response.headers.set('content-type', 'text/plain; charset=utf-8');
+      return response;
+    }
     if (uri.path.startsWith('/search/')) {
+      if (uri.host == 'fast.example') client.fastSearches++;
       return _Response(
         '<div class="book"><a href="/book" class="title">测试作品</a>'
         '<span class="author">作者</span></div>',
@@ -180,6 +204,7 @@ final class _Request implements HttpClientRequest {
           : 7;
       return _Response(
         '<h1 class="title">测试作品</h1><span class="author">作者</span>'
+        '${client.directText != null && uri.host == "target.example" ? '<a download href="/book.txt">下载 TXT</a>' : ""}'
         '${List.generate(count, (i) => '<a class="chapter" href="/chapter/$i">第${i + 1}章 标题$i</a>').join()}',
         200,
       );

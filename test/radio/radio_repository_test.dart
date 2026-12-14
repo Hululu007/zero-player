@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/network/document_client.dart';
@@ -47,7 +48,11 @@ void main() {
         DocumentClient(http),
         source: server.baseUri.resolve('radio.m3u'),
       );
-      final first = await repo.load();
+      final empty = await repo.load();
+      expect(empty.stations, isEmpty);
+      expect(empty.needsRefresh, isTrue);
+      expect(requests, 0);
+      final first = await repo.load(refresh: true);
       expect(first.stations.single.name, '中国之声');
       expect(first.stations.single.group, '音乐');
       expect(
@@ -55,7 +60,24 @@ void main() {
         server.baseUri.resolve('stream.mp3'),
       );
       await repo.load();
+      await repo.load(refreshDue: true);
       expect(requests, 1);
+      await db.write('UPDATE app_meta SET value=? WHERE key=?', [
+        jsonEncode({
+          'text': '#EXTM3U\n#EXTINF:-1,旧列表\nstream.mp3\n',
+          'base': repo.source.toString(),
+          'updatedAt': DateTime.now()
+              .subtract(const Duration(days: 2))
+              .millisecondsSinceEpoch,
+        }),
+        'radio_snapshot:${repo.source}',
+      ]);
+      final stale = await repo.load();
+      expect(stale.needsRefresh, isTrue);
+      expect(stale.stations.single.name, '旧列表');
+      expect(requests, 1);
+      expect((await repo.load(refreshDue: true)).stations.single.name, '中国之声');
+      expect(requests, 2);
       expect(await db.rows('SELECT * FROM live_lists'), isEmpty);
       broken = true;
       final old = await repo.load(refresh: true);
@@ -93,7 +115,8 @@ void main() {
         'radio_snapshot:${server.baseUri}',
         '{bad',
       ]);
-      expect((await repo.load()).stations.single.name, '电台');
+      expect((await repo.load()).stations, isEmpty);
+      expect((await repo.load(refreshDue: true)).stations.single.name, '电台');
     },
   );
 }

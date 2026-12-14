@@ -4,7 +4,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:zero_player/app/app_services.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
-import 'package:zero_player/features/books/data/aoaostar_book_catalog.dart';
+import '../test_support/archive_book_catalog.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 import 'package:zero_player/features/books/domain/legado_source_fingerprint.dart';
 
@@ -14,7 +14,7 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'bundled Bishang source discovers and reads one sampled chapter',
+    'catalog Bishang source discovers and reads one sampled chapter',
     (tester) async {
       final temporary = await VerifiedTempDirectory.create('zero-bishang-');
       final services = AppServices.scoped(
@@ -25,7 +25,7 @@ void main() {
         await services.settings.load();
         await services.supervision.load();
         await tester.pumpWidget(const SizedBox());
-        final parsed = await (await AoaoStarBookCatalog.load()).read();
+        final parsed = await (await nativeRuleTestCatalog()).read();
         final source = parsed.sources.firstWhere(
           (item) =>
               item.id ==

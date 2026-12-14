@@ -108,6 +108,12 @@ final class _BookEditionPanelState extends State<BookEditionPanel> {
         token,
         refresh: true,
         includeCurrent: widget.includeCurrent,
+        timeLimit: const Duration(seconds: 45),
+        onTimeLimit: () {
+          if (mounted && _token == token && !token.isCancelled) {
+            setState(() => _error = '部分渠道响应较慢，已保留核对完成的目录，可重新检测');
+          }
+        },
         onProgress: (update) {
           if (!mounted || token.isCancelled || _token != token) return;
           setState(() {

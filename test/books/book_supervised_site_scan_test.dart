@@ -120,6 +120,13 @@ void main() {
     },
   );
 
+  _cluePersistenceTests();
+  _manualAndSupervisedTests();
+  _trustedScanTests();
+  _sourceMutationTests();
+}
+
+void _cluePersistenceTests() {
   test(
     'weak clues stay unblocked and trusted due records prevent early repeats',
     () async {
@@ -177,7 +184,9 @@ void main() {
       expect(await f.services.books.riskStore.get(source.id), isNull);
     },
   );
+}
 
+void _manualAndSupervisedTests() {
   test(
     'manual and supervised checks share clue history without reviving cleared clues',
     () async {
@@ -255,7 +264,9 @@ void main() {
       expect(await f.services.books.riskStore.get(source.id), isNull);
     },
   );
+}
 
+void _trustedScanTests() {
   test(
     'only a trusted supervised sample can satisfy both revision records',
     () async {
@@ -374,6 +385,12 @@ void main() {
     },
   );
 
+  _supervisedFailuresTests();
+  _supervisedRetryTests();
+  _startupPolicyTests();
+}
+
+void _supervisedFailuresTests() {
   test(
     'supervised failures persist, back off and detect a recovered host',
     () async {
@@ -438,7 +455,9 @@ void main() {
       );
     },
   );
+}
 
+void _supervisedRetryTests() {
   test(
     'supervised monitor retries a clue with redirect and retains strong risk',
     () async {
@@ -518,7 +537,9 @@ void main() {
     expect(after.adult, isTrue);
     expect(after.version, previous.version);
   });
+}
 
+void _startupPolicyTests() {
   test(
     'supervision keyword rules exclude a built-in before any request',
     () async {
@@ -591,7 +612,9 @@ void main() {
     );
     expect(await f.services.books.riskStore.get(f.first.source.id), isNull);
   });
+}
 
+void _sourceMutationTests() {
   for (final change in ['single', 'bulk', 'group', 'remove', 'blacklist']) {
     test(
       '$change source configuration ABA cancels the sampled result',
@@ -681,6 +704,11 @@ void main() {
     },
   );
 
+  _policyCancellationTests();
+  _restoreAndShutdownTests();
+}
+
+void _policyCancellationTests() {
   test(
     'supervision and background setting changes cancel in-flight checks',
     () async {
@@ -767,7 +795,9 @@ void main() {
       );
     },
   );
+}
 
+void _restoreAndShutdownTests() {
   test(
     'backup restoration cancels a supervised check before writing',
     () async {
@@ -914,6 +944,10 @@ void _batchLeaseSupervisedTests() {
     },
   );
 
+  _manualBatchTests();
+}
+
+void _manualBatchTests() {
   test(
     'manual batch blocks supervised overlap; later trusted strong evidence is kept',
     () async {
@@ -1048,7 +1082,10 @@ final class _Fixture {
         await services.supervision.load();
         await services.settings.load();
         if (!services.supervision.enabled) {
-          await services.settings.update({'bookSiteAutoCheck': true});
+          await services.settings.update({
+            'backgroundProbe': true,
+            'bookSiteAutoCheck': true,
+          });
         }
         await services.books.sources(BookKind.text);
         return services;
