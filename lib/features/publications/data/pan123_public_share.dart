@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import '../../../core/network/cancellation_token.dart';
 import '../domain/publication.dart';
@@ -9,9 +10,10 @@ import 'publication_prelogin.dart';
 import 'publication_share_provider.dart';
 
 final class Pan123PublicShare {
-  Pan123PublicShare(this._http, {this.prelogin});
+  Pan123PublicShare(this._http, {this.prelogin, this.temporarySession});
 
   final PublicationHttp _http;
+  final String? Function()? temporarySession;
   final PublicationPrelogin? prelogin;
   static const _host = 'yun.123pan.com';
   static final _home = Uri.https(_host, '/');
@@ -231,43 +233,80 @@ final class Pan123PublicShare {
     CancellationToken token, {
     Map<String, Object?>? json,
   }) async {
-    final login = prelogin;
-    await login?.refresh();
-    final session = _session;
-    final revision = login?.revision;
-    final current = session != null && session.$1 == revision
-        ? session.$2
-        : null;
     try {
-      final result = await _shareRequest(
-        operation,
-        query,
-        token,
-        json,
-        current,
-      );
-      if (current != null && login?.revision != revision) {
-        throw const RequestCancelled();
-      }
-      return result;
+      return await _shareRequest(operation, query, token, json, null);
     } on PublicationFailure catch (error) {
-      if (login == null || error.problem != PublicationProblem.login) rethrow;
-      if (_session == session) _session = null;
+      if (error.problem != PublicationProblem.login) rethrow;
+      token.check();
+      final temporary = temporarySession?.call();
+      if (temporary != null) {
+        final data = await _shareRequest(
+          operation,
+          query,
+          token,
+          json,
+          temporary,
+        );
+        if (temporarySession?.call() != temporary) {
+          throw const RequestCancelled();
+        }
+        return data;
+      }
+      final login = prelogin;
+      if (login == null) rethrow;
+      await login.refresh();
       final revision = login.revision;
-      final bearer = await login.attempt(
-        PreloginSite.pan123,
-        _login,
-        token,
-        _signIn,
-      );
+      final cached = _session;
+      final bearer = cached != null && cached.$1 == revision
+          ? cached.$2
+          : await login.attempt(PreloginSite.pan123, _login, token, _signIn);
       if (bearer == null) rethrow;
       if (login.revision != revision) throw const RequestCancelled();
-      final result = await _shareRequest(operation, query, token, json, bearer);
-      if (login.revision != revision) throw const RequestCancelled();
-      _session = (revision, bearer);
-      return result;
+      try {
+        final result = await _shareRequest(
+          operation,
+          query,
+          token,
+          json,
+          bearer,
+        );
+        if (login.revision != revision) throw const RequestCancelled();
+        _session = (revision, bearer);
+        return result;
+      } on PublicationFailure catch (failure) {
+        if (failure.problem == PublicationProblem.login && _session == cached) {
+          _session = null;
+        }
+        rethrow;
+      }
     }
   }
+
+  Future<String> signIn(
+    String username,
+    String password,
+    CancellationToken token,
+  ) {
+    final account = username.trim();
+    if (account.isEmpty ||
+        account.length > 254 ||
+        RegExp(r'[\x00-\x1f\x7f]').hasMatch(account) ||
+        password.isEmpty ||
+        password.length > 256) {
+      throw const FormatException('请填写有效的账号和密码');
+    }
+    return _signIn((
+      page: _login,
+      username: account,
+      password: password,
+    ), token);
+  }
+
+  static final _random = Random.secure();
+  static final _loginId = List.generate(
+    16,
+    (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+  ).join();
 
   Future<Map> _shareRequest(
     String operation,
@@ -313,14 +352,14 @@ final class Pan123PublicShare {
     final result = await requestCloudShareJson(
       _http,
       _login,
-      Uri.https('yun.123pan.cn', '/'),
+      _login.resolve('/'),
       token,
       json: {
         'remember': false,
         'passport': credentials.username,
         'password': credentials.password,
       },
-      headers: _headers,
+      headers: {..._headers, 'App-Version': '132', 'LoginUuid': _loginId},
     );
     if (result case {
       'code': 0 || 200,

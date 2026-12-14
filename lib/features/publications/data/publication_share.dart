@@ -34,9 +34,13 @@ final class PublicationShareResolver {
        _lanzou = LanzouPublicShare(http),
        _quark = QuarkPublicShare(http),
        _mobile = MobilePublicShare(http),
-       _pan123 = Pan123PublicShare(http, prelogin: prelogin),
+       _pan123 = Pan123PublicShare(
+         http,
+         prelogin: prelogin,
+         temporarySession: () => cloudAccounts?.pan123,
+       ),
        _tianyi = TianyiPublicShare(http),
-       _uc = UcPublicShare(http);
+       _uc = UcPublicShare(http, session: () => cloudAccounts?.uc);
   final PublicationHttp http;
   final PublicationCatalogue? Function(PublicationSource)? catalogueFor;
   final CloudDriveAccounts? cloudAccounts;

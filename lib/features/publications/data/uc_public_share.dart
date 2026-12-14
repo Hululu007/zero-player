@@ -5,10 +5,12 @@ import 'dart:io';
 import '../../../core/network/cancellation_token.dart';
 import '../domain/publication.dart';
 import 'cloud_shared_file.dart';
+import 'cloud_web_session.dart';
 import 'publication_http.dart';
 
 final class UcPublicShare {
-  UcPublicShare(this.http);
+  UcPublicShare(this.http, {this.session});
+  final CloudWebSession? Function()? session;
 
   final PublicationHttp http;
   static final _shareOrigin = Uri.https('drive.uc.cn', '/');
@@ -131,11 +133,21 @@ final class UcPublicShare {
       throw const PublicationFailure(PublicationProblem.unsupported);
     }
     final share = _shareId(link);
-    final ticket = await _ticket(share, code, token);
+    final guest = GuestShareSession(
+      (target) => target.origin == 'https://pc-api.uc.cn',
+    );
+    final ticket = await _ticket(share, code, token, guest: guest);
     final parent = parts[0];
     final id = parts[1];
     for (var number = 1; number <= _maxPages; number++) {
-      final rows = await _page(share, ticket, parent, number, token);
+      final rows = await _page(
+        share,
+        ticket,
+        parent,
+        number,
+        token,
+        guest: guest,
+      );
       final row = rows.where((row) => row['fid'] == id).firstOrNull;
       if (row != null) {
         final file = _file(row, parent, id);
@@ -143,7 +155,34 @@ final class UcPublicShare {
         if (file == null || !matches(file) || fileToken == null) {
           throw const PublicationFailure(PublicationProblem.invalid);
         }
-        return _download(share, ticket, id, fileToken, token);
+        try {
+          return await _download(
+            share,
+            ticket,
+            id,
+            fileToken,
+            token,
+            guest: guest,
+          );
+        } on PublicationFailure catch (error) {
+          if (error.problem != PublicationProblem.login &&
+              error.problem != PublicationProblem.guestLimit) {
+            rethrow;
+          }
+          token.check();
+          final account = session?.call();
+          if (account == null) rethrow;
+          final download = await _download(
+            share,
+            ticket,
+            id,
+            fileToken,
+            token,
+            account: account,
+          );
+          if (session?.call() != account) throw const RequestCancelled();
+          return download;
+        }
       }
       if (rows.length < _pageSize) break;
     }
@@ -178,11 +217,13 @@ final class UcPublicShare {
   Future<String> _ticket(
     String share,
     String? code,
-    CancellationToken token,
-  ) async {
+    CancellationToken token, {
+    GuestShareSession? guest,
+  }) async {
     final (result, _) = await _request(
       'share/sharepage/token',
       token,
+      guest: guest,
       body: {
         'pwd_id': share,
         'passcode': code ?? '',
@@ -204,11 +245,13 @@ final class UcPublicShare {
     String ticket,
     String parent,
     int number,
-    CancellationToken token,
-  ) async {
+    CancellationToken token, {
+    GuestShareSession? guest,
+  }) async {
     final (result, _) = await _request(
       'transfer_share/detail',
       token,
+      guest: guest,
       query: {
         'entry': 'ft',
         'pwd_id': share,
@@ -240,11 +283,15 @@ final class UcPublicShare {
     String ticket,
     String id,
     String fileToken,
-    CancellationToken token,
-  ) async {
+    CancellationToken token, {
+    CloudWebSession? account,
+    GuestShareSession? guest,
+  }) async {
     final (result, cookies) = await _request(
       'file/download',
       token,
+      account: account,
+      guest: guest,
       query: {'entry': 'ft'},
       body: {
         'pwd_id': share,
@@ -267,12 +314,26 @@ final class UcPublicShare {
         address.hasFragment) {
       throw const PublicationFailure(PublicationProblem.unsupported);
     }
+    if (account != null) {
+      return PublicationDownload(
+        address,
+        referer: _shareOrigin,
+        guest: account.forOrigin(address),
+        scope: (target) {
+          if (target.origin != address.origin || target.userInfo.isNotEmpty) {
+            throw const PublicationFailure(PublicationProblem.unsupported);
+          }
+        },
+      );
+    }
     return bindPublicationGuest(address, _shareOrigin, 'uc.cn', cookies);
   }
 
   Future<(Map, List<Cookie>)> _request(
     String endpoint,
     CancellationToken token, {
+    CloudWebSession? account,
+    GuestShareSession? guest,
     Map<String, String> query = const {},
     Map<String, Object?>? body,
   }) async {
@@ -284,6 +345,7 @@ final class UcPublicShare {
     final response = await http.open(
       address,
       token,
+      guest: account?.forOrigin(address) ?? guest?.freeze(),
       json: body,
       referer: _shareOrigin,
       redirect: false,
@@ -313,7 +375,27 @@ final class UcPublicShare {
         result['status'] != 200) {
       throw _failure(result, status);
     }
-    return (result, response.response.cookies);
+    final cookies = response.response.cookies
+        .where(
+          (cookie) =>
+              cookie.name == '__pugs' &&
+              const {'uc.cn', '.uc.cn'}.contains(cookie.domain) &&
+              RegExp(r'^[^\x00-\x20\x7f;,]*$').hasMatch(cookie.value),
+        )
+        .toList();
+    guest?.receive(address, cookies);
+    if (endpoint == 'file/download' && cookies.isEmpty) {
+      final stored = guest?.forAddress(address)?.split('; ').first;
+      if (stored != null) {
+        cookies.add(
+          Cookie('__pugs', stored.substring('__pugs='.length))
+            ..domain = 'uc.cn'
+            ..path = '/'
+            ..secure = true,
+        );
+      }
+    }
+    return (result, cookies);
   }
 
   PublicationFailure _failure(Map data, int status) {

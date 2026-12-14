@@ -5,53 +5,12 @@ import 'dart:io';
 import '../../../core/network/cancellation_token.dart';
 import '../domain/publication.dart';
 import 'cloud_shared_file.dart';
+import 'cloud_web_session.dart';
 import 'publication_http.dart';
 
 typedef _QuarkPage = ({List<Map> rows, bool more});
 
-final class QuarkAccountSession {
-  QuarkAccountSession._(this._values);
-
-  final Map<String, String> _values;
-  static const _names = {'__pus', '__puus', '__uid'};
-  static final _cookieValue = RegExp(r'^[\x21-\x2b\x2d-\x3a\x3c-\x7e]+$');
-
-  factory QuarkAccountSession.parse(String cookie) {
-    const invalid = FormatException('请输入本人夸克网页会话的 Cookie，需包含 __pus 和 __puus');
-    if (cookie.length > 8192 || cookie.contains(RegExp(r'[\r\n]'))) {
-      throw invalid;
-    }
-    final values = <String, String>{};
-    for (final part in cookie.split(';')) {
-      final separator = part.indexOf('=');
-      if (separator < 1) continue;
-      final name = part.substring(0, separator).trim();
-      if (!_names.contains(name)) continue;
-      final value = part.substring(separator + 1).trim();
-      if (values.containsKey(name) ||
-          value.length > 4096 ||
-          !_cookieValue.hasMatch(value)) {
-        throw invalid;
-      }
-      values[name] = value;
-    }
-    if (!values.containsKey('__pus') || !values.containsKey('__puus')) {
-      throw invalid;
-    }
-    return QuarkAccountSession._(Map.unmodifiable(values));
-  }
-
-  GuestShareSession _forOrigin(Uri address) {
-    final session = GuestShareSession((uri) => uri.origin == address.origin);
-    session.receive(address, [
-      for (final entry in _values.entries)
-        Cookie(entry.key, entry.value)
-          ..path = '/'
-          ..secure = true,
-    ]);
-    return session.freeze();
-  }
-}
+typedef QuarkAccountSession = CloudWebSession;
 
 final class QuarkPublicShare {
   QuarkPublicShare(this.http);
@@ -192,7 +151,7 @@ final class QuarkPublicShare {
     return PublicationDownload(
       url,
       referer: _origin,
-      guest: account._forOrigin(url),
+      guest: account.forOrigin(url),
       userAgent: _downloadAgent,
       rangeChunkBytes: _downloadChunkBytes,
       responseProblem: _downloadProblem,
@@ -516,7 +475,7 @@ final class QuarkPublicShare {
       token,
       json: body,
       referer: _origin,
-      guest: account?._forOrigin(endpoint) ?? guest?.freeze(),
+      guest: account?.forOrigin(endpoint) ?? guest?.freeze(),
       userAgent: path == 'file/download' ? _downloadAgent : null,
       scope: (target) {
         if (target != endpoint) {

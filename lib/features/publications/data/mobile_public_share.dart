@@ -60,23 +60,23 @@ final class MobilePublicShare {
     });
     if (published case final String url) return _download(url);
     final base = {'linkID': share.id, 'passwd': share.code};
-    if (account == null) {
-      final result = await _request(
-        'getContentInfoFromOutLink',
-        {
-          'getContentInfoFromOutLinkReq': {
-            ...base,
-            'contentId': fileId,
-            'account': '',
-          },
+    final guest = await _request(
+      'getContentInfoFromOutLink',
+      {
+        'getContentInfoFromOutLinkReq': {
+          ...base,
+          'contentId': fileId,
+          'account': '',
         },
-        token,
-        allowLoginRequired: true,
-      );
-      if (result case {'data': {'contentInfo': final Map info}}) {
-        final direct = info['cdnDownloadUrl'] ?? info['cdnDownLoadUrl'];
-        if (direct is String && direct.isNotEmpty) return _download(direct);
-      }
+      },
+      token,
+      allowLoginRequired: true,
+    );
+    if (guest case {'data': {'contentInfo': final Map info}}) {
+      final direct = info['cdnDownloadUrl'] ?? info['cdnDownLoadUrl'];
+      if (direct is String && direct.isNotEmpty) return _download(direct);
+    }
+    if (account == null) {
       throw const PublicationFailure(PublicationProblem.login);
     }
     final result = await _request(

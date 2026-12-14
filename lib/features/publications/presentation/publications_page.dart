@@ -39,6 +39,7 @@ import '../domain/publication.dart';
 import '../domain/publication_library.dart';
 import '../domain/share_text.dart';
 import 'baidu_token_guide.dart';
+import 'cloud_drive_accounts_dialog.dart';
 import 'publication_book_lists_page.dart';
 import 'publication_bookstack_page.dart';
 import 'publication_catalog_view.dart';
@@ -725,6 +726,12 @@ class _PublicationsPageState extends State<PublicationsPage>
         if (task.problem == PublicationProblem.login &&
             isZlibrarySource(task.candidate.source) &&
             !await _zlibraryLogin(task.candidate.source)) {
+          return;
+        }
+        if (!mounted) return;
+        if (canRetryCloudLogin(task.candidate.link, task.problem) &&
+            _canUseCloudLogin &&
+            !await _loginForShare(task.candidate.link)) {
           return;
         }
         if (!mounted) return;

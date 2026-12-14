@@ -124,6 +124,8 @@ final class PublicationAcquisitions {
     }
   }
 
+  bool owns(String id) => _active.containsKey(id) || _pending.containsKey(id);
+
   bool get busy => _active.isNotEmpty || _pending.isNotEmpty;
 
   Future<void> resumeWebsite(

@@ -22,6 +22,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import java.io.File
 
 class MainActivity : FlutterActivity() {
+    private val cloudLogin = CloudLoginBridge(this)
     private val videoPicker by lazy { VideoFilePicker(this) }
     private val bookPicker by lazy { BookFilePicker(this) }
     private val videoDirectories by lazy { VideoDirectoryBridge(this) }
@@ -59,6 +60,8 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         BookTransferRecovery.prepare(this)
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "zero_player/cloud_login")
+            .setMethodCallHandler(cloudLogin)
         speechBackground?.close()
         speechBackground = AndroidSpeechBackgroundBridge(
             this,
@@ -278,6 +281,7 @@ class MainActivity : FlutterActivity() {
             speechBackground = null
             speechPlayback?.close()
             speechPlayback = null
+            cloudLogin.cancel()
             videoPicker.close()
             bookPicker.close()
             videoDirectories.close()
@@ -291,6 +295,7 @@ class MainActivity : FlutterActivity() {
 
     @Deprecated("Uses the activity result bridge for Flutter file export")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (cloudLogin.complete(requestCode, resultCode, data)) return
         super.onActivityResult(requestCode, resultCode, data)
         if (videoPicker.onResult(requestCode, resultCode, data)) return
         if (bookPicker.onResult(requestCode, resultCode, data)) return

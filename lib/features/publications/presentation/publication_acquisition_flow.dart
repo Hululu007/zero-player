@@ -1,6 +1,54 @@
 part of 'publications_page.dart';
 
 extension _PublicationAcquisitionFlow on _PublicationsPageState {
+  bool get _canUseCloudLogin =>
+      _publicationAvailable &&
+      _module.cloudsEnabled &&
+      !_module.policy.supervision.enabled &&
+      !_module.policy.supervision.corrupted;
+
+  Future<bool> _loginForShare(Uri link) async {
+    if (!_canUseCloudLogin) return false;
+    final access = _module.cloudAccess.value;
+    final guard = _overlayGuard();
+    void authorize() {
+      access.check();
+      if (!mounted ||
+          !_publicationAvailable ||
+          _module.policy.supervision.enabled ||
+          _module.policy.supervision.corrupted) {
+        throw const RequestCancelled();
+      }
+      _module.requireCloudAccess('网盘账号管理');
+    }
+
+    final added = await showCloudDriveAccounts(
+      context,
+      _module.cloudAccounts,
+      authorize,
+      _module.cloudPrelogin,
+      target: PublicationShareProvider.of(link),
+      wrap: (child) => guard(
+        ListenableBuilder(
+          listenable: _module.cloudAccess,
+          builder: (context, _) {
+            if (!access.isCancelled) return child;
+            final route = ModalRoute.of(context);
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (route != null && route.isActive) {
+                route.navigator?.removeRoute(route);
+              }
+            });
+            return const SizedBox.shrink();
+          },
+        ),
+      ),
+    );
+    if (!mounted || added != true) return false;
+    authorize();
+    return true;
+  }
+
   Future<void> _buy(
     PublicationEdition edition,
     PublicationFormat format, {
@@ -588,6 +636,7 @@ extension _PublicationAcquisitionFlow on _PublicationsPageState {
     ValueChanged<String> onCode,
   ) async {
     var supplied = code;
+    var prompted = false;
     while (mounted) {
       final token = _shareInspection = CancellationToken();
       _updateAcquisition(() => _activeLabel = '正在读取 ${link.host} 的分享文件');
@@ -610,6 +659,16 @@ extension _PublicationAcquisitionFlow on _PublicationsPageState {
         return allowed;
       } on PublicationFailure catch (error) {
         if (!mounted) rethrow;
+        if (!prompted &&
+            error.problem == PublicationProblem.login &&
+            PublicationShareProvider.of(link) ==
+                PublicationShareProvider.pan123 &&
+            _canUseCloudLogin) {
+          prompted = true;
+          if (!await _loginForShare(link)) return null;
+          token.check();
+          continue;
+        }
         if (error.problem != PublicationProblem.shareCode) {
           await showBaiduTokenGuideOnce(
             context,

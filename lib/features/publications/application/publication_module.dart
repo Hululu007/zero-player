@@ -307,7 +307,6 @@ final class PublicationModule {
     _revokePublicationAccess();
     workflow.revoke();
     _revokeCloudAccess();
-    cloudAccounts.clear();
   }
 
   void _revokePublicationAccess() {
@@ -322,6 +321,7 @@ final class PublicationModule {
   }
 
   void _revokeCloudAccess() {
+    cloudAccounts.clear();
     _cloudAccess.value.cancel();
     _cloudAccess.value = CancellationToken();
     cloudResources.cancel();
@@ -352,7 +352,6 @@ final class PublicationModule {
     _publicationAccess.dispose();
     _revokePublicationAccess();
     _revokeCloudAccess();
-    cloudAccounts.clear();
     _cloudAccess.dispose();
     discovery.close();
     recommendations.clear();

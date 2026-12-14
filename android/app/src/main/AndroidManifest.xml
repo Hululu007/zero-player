@@ -27,6 +27,14 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
         <activity
+            android:name=".CloudLoginActivity"
+            android:exported="false"
+            android:process=":cloud_login"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|smallestScreenSize|uiMode"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
             android:name=".MainActivity"
             android:enableOnBackInvokedCallback="true"
             android:supportsPictureInPicture="true"

@@ -35,17 +35,40 @@ Future<void> _disableCloud(WidgetTester tester) async {
     await fixture.settle(tester);
     await tester.tap(find.text('网盘账号'));
     await fixture.settle(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.widgetWithText(ListTile, '123 云盘'),
+        matching: find.text('登录'),
+      ),
+    );
+    await fixture.settle(tester);
+    expect(find.text('登录 123 云盘'), findsOneWidget);
+    expect(
+      tester
+          .widgetList<TextField>(
+            find.descendant(
+              of: find.widgetWithText(AlertDialog, '登录 123 云盘'),
+              matching: find.byType(TextField),
+            ),
+          )
+          .where((field) => field.obscureText),
+      hasLength(1),
+    );
+    await tester.tap(find.text('取消'));
+    await fixture.settle(tester);
     await tester.tap(find.text('添加访问令牌'));
     await fixture.settle(tester);
     expect(find.text('输入百度网盘访问令牌'), findsOneWidget);
 
     final module = fixture.services.publications;
+    module.cloudAccounts.useUc('__pus=fixture; __puus=fixture');
     final previous = module.cloudAccess.value;
     await tester.runAsync(
       () => fixture.services.settings.update({'cloudResourcesEnabled': false}),
     );
     await fixture.settle(tester);
     expect(previous.isCancelled, isTrue);
+    expect(module.cloudAccounts.uc, isNull);
     expect(router.state.uri.path, '/discover');
     expect(find.byType(AlertDialog), findsNothing);
     expect(find.widgetWithText(ListTile, '网盘资源'), findsNothing);

@@ -14,6 +14,7 @@ import '../../books/domain/book_original.dart';
 import '../data/publication_catalogue.dart';
 import '../data/publication_documents.dart';
 import '../data/publication_share.dart';
+import '../data/publication_share_provider.dart';
 import '../data/publication_space.dart';
 import '../data/publication_store.dart';
 import '../data/publication_transfer.dart';
@@ -585,7 +586,9 @@ final class PublicationWorkflow {
   }
 
   Future<void> pause(AcquisitionTask task) async {
-    if (android && !_needsForegroundAccount(task)) {
+    if (android &&
+        !runner.owns(task.id) &&
+        !task.candidates.any((c) => isZlibrarySource(c.source))) {
       try {
         await channel.invokeMethod<void>('pause', {
           'id': task.id,
@@ -604,8 +607,20 @@ final class PublicationWorkflow {
     }
   }
 
-  bool _needsForegroundAccount(AcquisitionTask task) =>
-      task.candidates.any((candidate) => isZlibrarySource(candidate.source));
+  bool _needsForegroundAccount(AcquisitionTask task) {
+    final accounts = runner.resolver.cloudAccounts;
+    return task.candidates.any(
+      (candidate) =>
+          isZlibrarySource(candidate.source) ||
+          switch (PublicationShareProvider.of(candidate.link)) {
+            PublicationShareProvider.pan123 => accounts?.pan123 != null,
+            PublicationShareProvider.uc => accounts?.uc != null,
+            PublicationShareProvider.mobile139 => accounts?.mobile != null,
+            PublicationShareProvider.tianyi => accounts?.tianyi != null,
+            _ => false,
+          },
+    );
+  }
 
   Future<void> removeTask(AcquisitionTask task) async {
     if (_imports.containsKey(task.id) || _archivesInUse.contains(task.id)) {

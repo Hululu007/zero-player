@@ -189,10 +189,20 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
         baiduPublicationSharePage(share.link, share.code),
       );
     }
-    final listing = await _module.cloudResources.inspectTree(
-      share.link,
-      share.code,
-    );
+    Future<CloudShareListing> inspect() =>
+        _module.cloudResources.inspectTree(share.link, share.code);
+    late final CloudShareListing listing;
+    try {
+      listing = await inspect();
+    } on PublicationFailure catch (error) {
+      if (error.problem != PublicationProblem.login ||
+          PublicationShareProvider.of(share.link) !=
+              PublicationShareProvider.pan123 ||
+          !await _accountDialog(PublicationShareProvider.pan123)) {
+        rethrow;
+      }
+      listing = await inspect();
+    }
     if (!_active) return;
     final sameShare = _share?.link == share.link;
     final selected = {if (sameShare) ..._selected.map(_fileKey)};
@@ -228,20 +238,27 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
   }
 
   Future<void> _manageAccounts() async {
+    await _accountDialog();
+  }
+
+  Future<bool> _accountDialog([PublicationShareProvider? target]) async {
     void authorize() {
       _access.check();
+      if (!_canManageAccounts) throw const RequestCancelled();
       _module.requireCloudAccess('网盘账号管理');
     }
 
-    if (!_canManageAccounts) return;
-    await showCloudDriveAccounts(
+    if (!_canManageAccounts) return false;
+    final added = await showCloudDriveAccounts(
       context,
       _module.cloudAccounts,
       authorize,
       _module.cloudPrelogin,
+      target: target,
       wrap: _guardOverlay,
     );
     if (_active) setState(() {});
+    return _canManageAccounts && added == true;
   }
 
   Future<void> _saveAccountFile({bool quark = false}) async {
@@ -321,7 +338,7 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
   Future<({String? token})?> _downloadAccess(Uri link) async {
     if (PublicationShareProvider.of(link) == PublicationShareProvider.tianyi &&
         _module.cloudAccounts.tianyi == null) {
-      await _manageAccounts();
+      await _accountDialog(PublicationShareProvider.tianyi);
       if (!mounted || !_active || _module.cloudAccounts.tianyi == null) {
         return null;
       }
@@ -331,21 +348,49 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
     return choosePublicationDownloadAccess(context, link, wrap: _guardOverlay);
   }
 
-  Future<void> _addToLibrary(PublicationSharedFile file) =>
-      _run('正在创建图书下载任务', () async {
-        final share = _share;
-        if (share == null || widget.onOpenTasks == null) return;
-        final access = await _downloadAccess(share.link);
-        if (access == null || !_active || widget.onOpenTasks == null) return;
-        await _module.workflow.addSharedFile(
-          share.link,
-          file,
-          code: share.code,
-          baiduAccessToken: access.token,
-          entryAccess: _access,
-        );
-        if (_active) widget.onOpenTasks?.call();
-      });
+  Future<void> _addToLibrary(List<CloudShareItem> items) => _run(
+    '正在创建图书下载任务',
+    () async {
+      final share = _share;
+      if (share == null || widget.onOpenTasks == null || items.isEmpty) return;
+      final access = await _downloadAccess(share.link);
+      if (access == null || !_active || widget.onOpenTasks == null) return;
+      var queued = 0;
+      for (final item in items) {
+        if (!_active || widget.onOpenTasks == null) return;
+        final file = sharedPublication(item.file);
+        if (file == null) continue;
+        try {
+          for (final folder in item.folders) {
+            _module.requireCloudAccess(folder);
+          }
+          _module.requireCloudAccess(file.name);
+          await _module.workflow.addSharedFile(
+            share.link,
+            file,
+            code: share.code,
+            baiduAccessToken: access.token,
+            entryAccess: _access,
+          );
+        } on Exception catch (error) {
+          if (!_active) return;
+          setState(() {
+            _selected.addAll(items.skip(queued));
+            _message =
+                '已提交 $queued / ${items.length} 本。\n${_errorMessage(error)}';
+          });
+          return;
+        }
+        if (!_active) return;
+        queued++;
+        setState(() {
+          _selected.remove(item);
+          _operation = '已提交 $queued / ${items.length} 本';
+        });
+      }
+      if (_active && queued > 0) widget.onOpenTasks?.call();
+    },
+  );
 
   Future<void> _save(List<CloudShareItem> items) => _run('选择目录并检查空间', () async {
     final share = _share;
@@ -360,6 +405,10 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
       share.code,
       items,
       _progress,
+      login: (problem) async {
+        if (!_active || !canRetryCloudLogin(share.link, problem)) return false;
+        return _accountDialog(PublicationShareProvider.of(share.link));
+      },
       baiduAccessToken: access.token,
     );
     if (!mounted || !_active || result == null) return;
@@ -803,6 +852,9 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
     List<CloudShareItem> selected, {
     required bool canDownload,
   }) {
+    final books = selected
+        .where((item) => sharedPublication(item.file) != null)
+        .toList();
     final all = inside.isNotEmpty && inside.every(_selected.contains);
     return Wrap(
       spacing: 8,
@@ -851,6 +903,12 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
             icon: const Icon(Icons.download_outlined),
             label: Text('下载所选（${selected.length}）'),
           ),
+          if (widget.onOpenTasks != null && books.isNotEmpty)
+            FilledButton.tonalIcon(
+              onPressed: _canDownload ? () => _addToLibrary(books) : null,
+              icon: const Icon(Icons.library_add_outlined),
+              label: Text('下载并入库（${books.length} 本）'),
+            ),
           TextButton(
             onPressed: _busy ? null : () => setState(_selected.clear),
             child: const Text('清空选择'),
@@ -1033,13 +1091,6 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
 
   Widget _fileTile(CloudShareItem item) {
     final file = item.file;
-    final provider = PublicationShareProvider.of(_share?.link ?? Uri());
-    final canAddToLibrary =
-        widget.onOpenTasks != null &&
-        (!_module.workflow.android ||
-            (provider != PublicationShareProvider.tianyi &&
-                (provider != PublicationShareProvider.mobile139 ||
-                    _module.cloudAccounts.mobile == null)));
     return ListTile(
       contentPadding: EdgeInsets.zero,
       leading: Checkbox(
@@ -1052,11 +1103,11 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (sharedPublication(file) case final book? when canAddToLibrary)
+          if (sharedPublication(file) != null && widget.onOpenTasks != null)
             IconButton(
               tooltip: '下载并加入书库',
               icon: const Icon(Icons.library_add_outlined),
-              onPressed: _canDownload ? () => _addToLibrary(book) : null,
+              onPressed: _canDownload ? () => _addToLibrary([item]) : null,
             ),
           IconButton(
             tooltip: '选择目录并下载',

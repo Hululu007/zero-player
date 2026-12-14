@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:file_selector_platform_interface/file_selector_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:zero_player/features/publications/application/cloud_resource_download.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/network/media_http_client.dart';
 import 'package:zero_player/features/publications/data/cloud_drive_accounts.dart';
@@ -318,6 +320,330 @@ void main() {
     );
   });
 
+  test('123 temporary login is scoped, guest-first and revocable', () {
+    final link = Uri.https('www.123pan.cn', '/s/abcdefgh.html');
+    final auth = <String?>[];
+    final accounts = CloudDriveAccounts();
+    return withPublicationCatalogue(
+      (_) async {
+        final transport = MediaHttpClient();
+        try {
+          final http = PublicationHttp(transport, authorize: (_) {});
+          final shares = PublicationShareResolver(
+            http,
+            cloudAccounts: accounts,
+          );
+          await accounts.signIn123(
+            http,
+            'test',
+            'password',
+            CancellationToken(),
+            () {},
+          );
+          final item = (name: 'a.pdf', id: '0:5', bytes: 8);
+          final result = await shares.resolveResource(
+            link,
+            item,
+            null,
+            CancellationToken(),
+          );
+          expect(result.uri.host, 'cdn.123pan.cn');
+          expect(auth, [null, 'Bearer fixture-auth-token']);
+          accounts.clear();
+          await expectLater(
+            shares.resolveResource(link, item, null, CancellationToken()),
+            _problem(PublicationProblem.login),
+          );
+          expect(auth.last, isNull);
+          await expectLater(
+            accounts.signIn123(
+              http,
+              'test',
+              'password',
+              CancellationToken()..cancel(),
+              () {},
+            ),
+            throwsA(isA<RequestCancelled>()),
+          );
+          expect(accounts.pan123, isNull);
+        } finally {
+          transport.close();
+        }
+      },
+      host: 'yun.123pan.com',
+      extraHosts: {'user.123pan.cn'},
+      respond: (request) async {
+        final value = request.headers.value('authorization');
+        if (request.uri.path == '/api/user/sign_in') {
+          expect(value, isNull);
+          expect(request.headers.value('origin'), 'https://user.123pan.cn');
+          expect(request.headers.value('app-version'), '132');
+          expect(
+            request.headers.value('loginuuid'),
+            matches(RegExp(r'^[0-9a-f]{32}$')),
+          );
+          return _respond(request, {
+            'code': 200,
+            'data': {'token': 'fixture-auth-token'},
+          });
+        }
+        if (request.uri.path.endsWith('/get')) {
+          expect(value, isNull);
+          return _respond(request, {
+            'code': 0,
+            'data': {
+              'Next': '-1',
+              'InfoList': [
+                {
+                  'Type': 0,
+                  'FileId': 5,
+                  'FileName': 'a.pdf',
+                  'Size': 8,
+                  'Etag': 'tag',
+                  'S3KeyFlag': 'key',
+                },
+              ],
+            },
+          });
+        }
+        auth.add(value);
+        if (value == null) return _respond(request, {'code': 401}, status: 401);
+        return _respond(request, {
+          'code': 0,
+          'data': {'DownloadURL': 'https://cdn.123pan.cn/document'},
+        });
+      },
+    );
+  });
+
+  test(
+    'UC keeps the guest ticket from the listing without using a configured account',
+    () {
+      return _withShares(
+        (shares, accounts) async {
+          accounts.useUc('__pus=example; __puus=fixture');
+          final file = await shares.resolveResource(
+            Uri.https('drive.uc.cn', '/s/example'),
+            (name: 'a.pdf', id: '0:f1', bytes: 8),
+            null,
+            CancellationToken(),
+          );
+          expect(file.guest!.forAddress(file.uri), '__pugs=guest');
+        },
+        host: 'pc-api.uc.cn',
+        respond: (request) async {
+          Future<void> ok(Object data) =>
+              _respond(request, {'data': data, 'status': 200, 'code': 0});
+          final cookie = request.headers.value('cookie');
+          switch (request.uri.pathSegments.last) {
+            case 'token':
+              expect(cookie, isNull);
+              request.response.cookies.add(
+                Cookie('__pugs', 'guest')
+                  ..domain = 'uc.cn'
+                  ..path = '/'
+                  ..secure = true,
+              );
+              return ok({'stoken': 'guest'});
+            case 'detail':
+              expect(cookie, '__pugs=guest');
+              return ok({
+                'list': [
+                  {
+                    'fid': 'f1',
+                    'file_name': 'a.pdf',
+                    'size': 8,
+                    'dir': false,
+                    'share_fid_token': 'share-file',
+                  },
+                ],
+              });
+            case 'download':
+              expect(cookie, '__pugs=guest');
+              return ok([
+                {
+                  'fid': 'f1',
+                  'download_url': 'https://dl-uf-zb.pds.uc.cn/download',
+                },
+              ]);
+            default:
+              throw StateError('Unexpected UC request');
+          }
+        },
+      );
+    },
+  );
+
+  test(
+    'UC uses a scoped session only after guest refusal, never on the listing',
+    () {
+      final link = Uri.https('drive.uc.cn', '/s/example');
+      final attempts = <String?>[];
+      return _withShares(
+        (shares, accounts) async {
+          accounts.useUc('__pus=example; __puus=fixture; other=private');
+          final result = await shares.resolveResource(
+            link,
+            (name: 'a.pdf', id: '0:f1', bytes: 8),
+            null,
+            CancellationToken(),
+          );
+          expect(attempts, [null, '__pus=example; __puus=fixture']);
+          expect(result.guest!.forAddress(result.uri), attempts.last);
+          expect(
+            result.guest!.forAddress(Uri.https('drive.uc.cn', '/')),
+            isNull,
+          );
+          expect(
+            () => accounts.uc!.forOrigin(Uri.https('drive-pc.quark.cn', '/')),
+            _problem(PublicationProblem.unsupported),
+          );
+          expect(
+            () => accounts.useUc('__puus=incomplete'),
+            throwsFormatException,
+          );
+          accounts.clear();
+          expect(accounts.uc, isNull);
+        },
+        host: 'pc-api.uc.cn',
+        respond: (request) async {
+          final cookie = request.headers.value('cookie');
+          Future<void> ok(Object data) =>
+              _respond(request, {'data': data, 'status': 200, 'code': 0});
+          switch (request.uri.pathSegments.last) {
+            case 'token':
+              expect(cookie, isNull);
+              return ok({'stoken': 'guest'});
+            case 'detail':
+              expect(cookie, isNull);
+              return ok({
+                'list': [
+                  {
+                    'fid': 'f1',
+                    'file_name': 'a.pdf',
+                    'size': 8,
+                    'dir': false,
+                    'share_fid_token': 'share-file',
+                  },
+                ],
+              });
+            case 'download':
+              attempts.add(cookie);
+              if (cookie == null) {
+                return _respond(request, {'code': 31001}, status: 401);
+              }
+              return ok([
+                {
+                  'fid': 'f1',
+                  'download_url': 'https://dl-uf-zb.pds.uc.cn/download',
+                },
+              ]);
+            default:
+              throw StateError('Unexpected UC request');
+          }
+        },
+      );
+    },
+  );
+
+  test(
+    'a batch resumes at the refused file in the same destination after login',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('cloud-login-');
+      addTearDown(() => directory.delete(recursive: true));
+      final previous = FileSelectorPlatform.instance;
+      final picker = _Picker(directory.path);
+      FileSelectorPlatform.instance = picker;
+      addTearDown(() => FileSelectorPlatform.instance = previous);
+      final accounts = CloudDriveAccounts();
+      final link = Uri.parse('https://yun.139.com/shareweb/#/w/i/abcdefgh');
+      final files = <String>[];
+      var logins = 0;
+      await withPublicationCatalogue(
+        (_) async {
+          final network = MediaHttpClient();
+          addTearDown(network.close);
+          final shares = PublicationShareResolver(
+            PublicationHttp(network, authorize: (_) {}),
+            cloudAccounts: accounts,
+          );
+          final listing = await shares.inspectTree(
+            link,
+            null,
+            CancellationToken(),
+          );
+          final result = await CloudResourceDownload(shares, (_) {}).saveBatch(
+            link,
+            null,
+            listing.files,
+            (_) {},
+            login: (problem) async {
+              expect(problem, PublicationProblem.login);
+              logins++;
+              accounts.useMobile(
+                '13000000000',
+                'Basic c2FtcGxlLWF1dGhvcml6YXRpb24=',
+              );
+              return true;
+            },
+          );
+          expect(result!.failure, isNull);
+          expect(result.savedPaths, hasLength(2));
+          expect(picker.calls, 1);
+          expect(logins, 1);
+          expect(files, ['/first', '/second']);
+          for (final path in result.savedPaths) {
+            expect(await File(path).readAsString(), 'data');
+          }
+        },
+        host: 'share-kd-njs.yun.139.com',
+        extraHosts: {'cdn.yun.139.com'},
+        respond: (request) async {
+          final last = request.uri.pathSegments.last;
+          if (last != 'dlFromOutLinkV3') {
+            expect(request.headers.value('authorization'), isNull);
+          }
+          switch (last) {
+            case 'getOutLinkInfoV6':
+              return _respond(request, {
+                'resultCode': '0',
+                'data': {
+                  'nodNum': 2,
+                  'coLst': [
+                    {
+                      'coID': 'a',
+                      'coName': 'first.txt',
+                      'coSize': 4,
+                      'cdnDownLoadUrl': 'https://cdn.yun.139.com/first',
+                    },
+                    {'coID': 'b', 'coName': 'second.txt', 'coSize': 4},
+                  ],
+                },
+              });
+            case 'getContentInfoFromOutLink':
+              return _respond(request, {'resultCode': '200000401'});
+            case 'dlFromOutLinkV3':
+              expect(request.headers.value('authorization'), isNotNull);
+              return _respond(request, {
+                'resultCode': '0',
+                'data': {
+                  'extInfo': {
+                    'cdnDownloadUrl': 'https://cdn.yun.139.com/second',
+                  },
+                },
+              });
+            default:
+              files.add(request.uri.path);
+              request.response
+                ..contentLength = 4
+                ..write('data');
+              await request.response.close();
+          }
+        },
+      );
+    },
+  );
+
   test('Baidu access tokens are replaceable and cleared with the session', () {
     final accounts = CloudDriveAccounts();
     expect(accounts.baiduToken, isNull);
@@ -368,3 +694,17 @@ Future<void> _respond(HttpRequest request, Map body, {int status = 200}) async {
 Matcher _problem(PublicationProblem value) => throwsA(
   isA<PublicationFailure>().having((error) => error.problem, 'problem', value),
 );
+
+final class _Picker extends FileSelectorPlatform {
+  _Picker(this.path);
+  final String path;
+  int calls = 0;
+  @override
+  Future<String?> getDirectoryPath({
+    String? initialDirectory,
+    String? confirmButtonText,
+  }) async {
+    calls++;
+    return path;
+  }
+}

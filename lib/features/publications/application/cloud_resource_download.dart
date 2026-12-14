@@ -193,6 +193,7 @@ final class CloudResourceDownload {
     List<CloudShareItem> items,
     void Function(CloudBatchProgress) onProgress, {
     String? baiduAccessToken,
+    Future<bool> Function(PublicationProblem)? login,
   }) => _run((token) async {
     if (items.isEmpty) return null;
     authorize(link.toString());
@@ -204,6 +205,7 @@ final class CloudResourceDownload {
     final saved = <CloudShareItem>[];
     final savedPaths = <String>[];
     Object? failure;
+    var prompted = false;
     try {
       for (final (index, item) in items.indexed) {
         token.check();
@@ -226,13 +228,31 @@ final class CloudResourceDownload {
             received: received,
             total: total,
           )),
-          () => shares.resolveResource(
-            link,
-            item.file,
-            code,
-            token,
-            baiduAccessToken: baiduAccessToken,
-          ),
+          () async {
+            Future<PublicationDownload> resolve() => shares.resolveResource(
+              link,
+              item.file,
+              code,
+              token,
+              baiduAccessToken: baiduAccessToken,
+            );
+            try {
+              return await resolve();
+            } on PublicationFailure catch (error) {
+              token.check();
+              if (prompted ||
+                  login == null ||
+                  (error.problem != PublicationProblem.login &&
+                      error.problem != PublicationProblem.guestLimit)) {
+                rethrow;
+              }
+              prompted = true;
+              if (!await login(error.problem)) rethrow;
+              token.check();
+              authorize(link.toString());
+              return resolve();
+            }
+          },
           resumeScope: _resumeScope(link, code, baiduAccessToken, item),
         );
         saved.add(item);
