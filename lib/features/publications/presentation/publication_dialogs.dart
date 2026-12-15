@@ -210,17 +210,17 @@ Future<({String? token})?> choosePublicationDownloadAccess(
 Future<void> retryPublicationDownload(
   BuildContext context,
   PublicationWorkflow workflow,
-  AcquisitionTask task,
-) async {
+  AcquisitionTask task, {
+  String? shareCode,
+}) async {
   final needsCode = task.problem == PublicationProblem.shareCode;
   final code = needsCode
       ? await publicationPrompt(context, '输入分享提取码', password: true)
-      : null;
+      : shareCode;
   if (!context.mounted || (needsCode && code == null)) return;
-  final access = await choosePublicationDownloadAccess(
-    context,
-    task.candidate.link,
-  );
+  final access = isBaiduTokenRefusal(task.candidate.link, task.problem)
+      ? await choosePublicationDownloadAccess(context, task.candidate.link)
+      : (token: null);
   if (access == null || !context.mounted) return;
   await workflow.start(
     task.id,

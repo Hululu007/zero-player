@@ -88,7 +88,7 @@ void main() {
             editions: [
               PublicationEdition(
                 id: 'sample',
-                title: '示例书',
+                title: '红楼梦',
                 page: page,
                 resources: resources,
               ),
@@ -113,6 +113,7 @@ void main() {
     await show([lookup]);
     await tester.tap(find.text('查看下载入口'));
     await show([external, guest]);
+    expect(find.text('打开夸克网盘'), findsNothing);
     await tester.tap(find.text('查看夸克网盘文件'));
     expect(calls, [(lookup, false), (guest, false)]);
   });

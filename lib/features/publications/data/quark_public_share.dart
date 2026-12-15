@@ -13,7 +13,31 @@ typedef _QuarkPage = ({List<Map> rows, bool more});
 typedef QuarkAccountSession = CloudWebSession;
 
 final class QuarkPublicShare {
-  QuarkPublicShare(this.http);
+  QuarkPublicShare(this.http, {this.session});
+  final QuarkAccountSession? Function()? session;
+
+  // Each attempt starts with a fresh share ticket. Never mix visitor and
+  // account credentials, or request a transfer into the user's drive.
+  Future<T> _guestFirst<T>(
+    CancellationToken token,
+    Future<T> Function(QuarkAccountSession?) attempt, {
+    bool allowAccount = true,
+  }) async {
+    final account = allowAccount ? session?.call() : null;
+    try {
+      return await attempt(null);
+    } on PublicationFailure catch (failure) {
+      token.check();
+      if (account == null ||
+          (failure.problem != PublicationProblem.login &&
+              failure.problem != PublicationProblem.guestLimit)) {
+        rethrow;
+      }
+      account.checkActive();
+      return attempt(account);
+    }
+  }
+
   final PublicationHttp http;
   static final _origin = Uri.https('pan.quark.cn', '/');
   static final _api = Uri.https('drive-pc.quark.cn', '/1/clouddrive/');
@@ -138,7 +162,13 @@ final class QuarkPublicShare {
         publicationLabel(row['file_name']) != file.name) {
       throw const PublicationFailure(PublicationProblem.invalid);
     }
-    final raw = row['download_url'];
+    return _accountDownload(row['download_url'], account);
+  }
+
+  PublicationDownload _accountDownload(
+    Object? raw,
+    QuarkAccountSession account,
+  ) {
     final url = raw is String && raw.length <= 8192 ? Uri.tryParse(raw) : null;
     if (url == null ||
         url.scheme != 'https' ||
@@ -202,69 +232,108 @@ final class QuarkPublicShare {
     void Function()? onLimit,
     bool preview = false,
   }) async {
-    final id = _shareId(link);
-    final ticket = await _ticket(id, code, token);
-    final folders = Queue.of([('0', 1, const <String>[])]);
-    final seen = {'0'};
-    final files = <T>[];
-    final seenFiles = <String>{};
-    for (
-      var requests = 0;
-      requests < (preview ? 8 : _directoryBudget) && folders.isNotEmpty;
-      requests++
-    ) {
-      final (parent, index, path) = folders.removeFirst();
-      final page = await _page(id, ticket, parent, index, token);
-      for (final row in page.rows) {
-        final fid = row['fid'];
-        if (fid is! String || !_fid.hasMatch(fid)) continue;
-        if (row['dir'] == true) {
-          if (seen.contains(fid)) continue;
-          final folder = publicationLabel(row['file_name']);
-          if (seen.length >= _directoryBudget) {
-            onLimit?.call();
-            continue;
+    return _guestFirst(token, (account) async {
+      final id = _shareId(link);
+      final guest = account == null
+          ? GuestShareSession((uri) => uri.origin == _api.origin)
+          : null;
+      final ticket = await _ticket(
+        id,
+        code,
+        token,
+        guest: guest,
+        account: account,
+      );
+      final folders = Queue.of([('0', 1, const <String>[])]);
+      final seen = {'0'};
+      final files = <T>[];
+      final seenFiles = <String>{};
+      for (
+        var requests = 0;
+        requests < (preview ? 8 : _directoryBudget) && folders.isNotEmpty;
+        requests++
+      ) {
+        final (parent, index, path) = folders.removeFirst();
+        final page = await _page(
+          id,
+          ticket,
+          parent,
+          index,
+          token,
+          guest: guest,
+          account: account,
+        );
+        for (final row in page.rows) {
+          final fid = row['fid'];
+          if (fid is! String || !_fid.hasMatch(fid)) continue;
+          if (row['dir'] == true) {
+            if (seen.contains(fid)) continue;
+            final folder = publicationLabel(row['file_name']);
+            if (seen.length >= _directoryBudget) {
+              onLimit?.call();
+              continue;
+            }
+            seen.add(fid);
+            folders.add((fid, 1, [...path, folder.isEmpty ? fid : folder]));
+          } else if (_file(row, parent, fid) case final info?) {
+            if (!seenFiles.add(info.id!)) continue;
+            final file = select(info, path);
+            if (file == null) continue;
+            files.add(file);
+            if (files.length >= (preview ? 6 : 600)) {
+              onLimit?.call();
+              return files;
+            }
           }
-          seen.add(fid);
-          folders.add((fid, 1, [...path, folder.isEmpty ? fid : folder]));
-        } else if (_file(row, parent, fid) case final info?) {
-          if (!seenFiles.add(info.id!)) continue;
-          final file = select(info, path);
-          if (file == null) continue;
-          files.add(file);
-          if (files.length >= (preview ? 6 : 600)) {
+        }
+        if (page.more) {
+          if (index < _maxPagesPerFolder) {
+            folders.add((parent, index + 1, path));
+          } else {
             onLimit?.call();
-            return files;
           }
         }
       }
-      if (page.more) {
-        if (index < _maxPagesPerFolder) {
-          folders.add((parent, index + 1, path));
-        } else {
-          onLimit?.call();
-        }
-      }
-    }
-    if (folders.isNotEmpty) onLimit?.call();
-    return files;
+      if (folders.isNotEmpty) onLimit?.call();
+      return files;
+    }, allowAccount: !preview);
   }
 
   Future<PublicationDownload> resolve(
     AcquisitionCandidate candidate,
     String? code,
-    CancellationToken token,
-  ) => _resolve(candidate.link, candidate.fileId, code, token, (file) {
-    final book = sharedPublication(file);
-    return book != null && candidate.matchesSharedFile(book);
-  });
+    CancellationToken token, {
+    bool retryWithAccount = false,
+  }) {
+    Future<PublicationDownload> attempt(QuarkAccountSession? account) =>
+        _resolve(candidate.link, candidate.fileId, code, token, (file) {
+          final book = sharedPublication(file);
+          return book != null && candidate.matchesSharedFile(book);
+        }, account);
+    if (session?.call() case final account? when retryWithAccount) {
+      return attempt(account);
+    }
+    return _guestFirst(token, attempt);
+  }
 
   Future<PublicationDownload> resolveResource(
     Uri link,
     CloudSharedFile file,
     String? code,
-    CancellationToken token,
-  ) => _resolve(link, file.id, code, token, (current) => current == file);
+    CancellationToken token, {
+    bool allowAccount = false,
+  }) => _guestFirst(
+    token,
+    (account) => _resolve(
+      link,
+      file.id,
+      code,
+      token,
+      (current) => current == file,
+      account,
+    ),
+    allowAccount: allowAccount,
+  );
 
   Future<PublicationDownload> _resolve(
     Uri link,
@@ -272,6 +341,7 @@ final class QuarkPublicShare {
     String? code,
     CancellationToken token,
     bool Function(CloudSharedFile) matches,
+    QuarkAccountSession? account,
   ) async {
     final parts = fileId?.split(':');
     if (parts == null ||
@@ -280,12 +350,28 @@ final class QuarkPublicShare {
       throw const PublicationFailure(PublicationProblem.unsupported);
     }
     final id = _shareId(link);
-    final guest = GuestShareSession((uri) => uri.origin == _api.origin);
-    final ticket = await _ticket(id, code, token, guest: guest);
+    final guest = account == null
+        ? GuestShareSession((uri) => uri.origin == _api.origin)
+        : null;
+    final ticket = await _ticket(
+      id,
+      code,
+      token,
+      guest: guest,
+      account: account,
+    );
     final parent = parts[0];
     final fid = parts[1];
     for (var index = 1; index <= _maxPagesPerFolder; index++) {
-      final page = await _page(id, ticket, parent, index, token, guest: guest);
+      final page = await _page(
+        id,
+        ticket,
+        parent,
+        index,
+        token,
+        guest: guest,
+        account: account,
+      );
       final row = page.rows.where((row) => row['fid'] == fid).firstOrNull;
       if (row != null) {
         final file = _file(row, parent, fid);
@@ -296,7 +382,15 @@ final class QuarkPublicShare {
             !_isTicket(fileTicket)) {
           throw const PublicationFailure(PublicationProblem.invalid);
         }
-        return _download(id, ticket, fid, fileTicket as String, token, guest);
+        return _download(
+          id,
+          ticket,
+          fid,
+          fileTicket as String,
+          token,
+          guest,
+          account,
+        );
       }
       if (!page.more) break;
     }
@@ -331,11 +425,13 @@ final class QuarkPublicShare {
     String? code,
     CancellationToken token, {
     GuestShareSession? guest,
+    QuarkAccountSession? account,
   }) async {
     final (result, _) = await _request(
       'share/sharepage/token',
       token,
       guest: guest,
+      account: account,
       body: {
         'pwd_id': id,
         'passcode': code ?? '',
@@ -361,11 +457,13 @@ final class QuarkPublicShare {
     int index,
     CancellationToken token, {
     GuestShareSession? guest,
+    QuarkAccountSession? account,
   }) async {
     final (result, _) = await _request(
       'share/sharepage/detail',
       token,
       guest: guest,
+      account: account,
       query: {
         'pwd_id': id,
         'stoken': ticket,
@@ -396,12 +494,14 @@ final class QuarkPublicShare {
     String fid,
     String fileTicket,
     CancellationToken token,
-    GuestShareSession guest,
+    GuestShareSession? guest,
+    QuarkAccountSession? account,
   ) async {
     final (result, cookies) = await _request(
       'file/download',
       token,
       guest: guest,
+      account: account,
       query: {'sys': 'win32', 've': _downloadVersion},
       body: {
         'pwd_id': id,
@@ -416,6 +516,12 @@ final class QuarkPublicShare {
     final row = files is List && files.length == 1 ? files.first : null;
     final raw = row is Map && row['fid'] == fid ? row['download_url'] : null;
     final url = raw is String && raw.length <= 8192 ? Uri.tryParse(raw) : null;
+    if (account != null) {
+      account.checkActive();
+      if (url != null && !_cdn.hasMatch(url.host)) {
+        return _accountDownload(raw, account);
+      }
+    }
     if (url == null ||
         url.scheme != 'https' ||
         url.port != 443 ||
@@ -426,7 +532,7 @@ final class QuarkPublicShare {
     }
     final issued = _guestCookies(cookies);
     final stored = guest
-        .forAddress(_api.resolve('file/download'))
+        ?.forAddress(_api.resolve('file/download'))
         ?.split('; ')
         .first;
     return bindPublicationGuest(
@@ -442,6 +548,7 @@ final class QuarkPublicShare {
             ..path = '/'
             ..secure = true,
       ],
+      allowAnonymous: true,
       userAgent: _downloadAgent,
       rangeChunkBytes: _downloadChunkBytes,
       responseProblem: _downloadProblem,
@@ -491,6 +598,10 @@ final class QuarkPublicShare {
     final status = response.response.statusCode;
     final mime = response.response.headers.contentType?.mimeType;
     // The API also uses HTTP 400 to carry structured guest-limit failures.
+    if (status == HttpStatus.preconditionFailed) {
+      await discardPublicationResponse(response);
+      throw const PublicationFailure(PublicationProblem.login);
+    }
     final guestFailure =
         status == HttpStatus.badRequest && mime == 'application/json';
     if (status == HttpStatus.ok && mime == 'text/html') {
@@ -514,6 +625,7 @@ final class QuarkPublicShare {
     if (result is! Map) {
       throw const PublicationFailure(PublicationProblem.invalid);
     }
+    account?.checkActive();
     if (guestFailure || result['code'] != 0 || result['status'] != 200) {
       throw _failure(result);
     }
@@ -526,7 +638,7 @@ final class QuarkPublicShare {
     final message = publicationLabel(result['message']).toLowerCase();
     final problem = switch ((result['code'], result['status'])) {
       (23018, _) => PublicationProblem.guestLimit,
-      (31001, _) || (_, 401) => PublicationProblem.login,
+      (31001, _) || (_, 401) || (_, 412) => PublicationProblem.login,
       // Protected shares use business status 404 for both code errors.
       (41007 || 41008, _) => PublicationProblem.shareCode,
       (_, 404 || 410) => PublicationProblem.missing,

@@ -531,6 +531,19 @@ final class PublicationAcquisitions {
   }) async {
     final automatic = website == null ? websitePrelogin : null;
     var automaticAttempted = false;
+    final previous = task.failures.lastOrNull;
+    final quark =
+        PublicationShareProvider.of(candidate.link) ==
+        PublicationShareProvider.quark;
+    var retryQuarkWithAccount =
+        quark &&
+        previous?.candidate == task.selected &&
+        candidate.id == task.candidate.id &&
+        const {
+          PublicationProblem.login,
+          PublicationProblem.guestLimit,
+        }.contains(previous?.problem) &&
+        resolver.cloudAccounts?.quark != null;
     for (var attempt = 0; ; attempt++) {
       PublicationDownload? resolved;
       var canSignIn = false;
@@ -542,6 +555,7 @@ final class PublicationAcquisitions {
                 code,
                 token,
                 baiduAccessToken: baiduAccessToken,
+                retryQuarkWithAccount: retryQuarkWithAccount,
               )
             : website(candidate, source, token));
         if (automatic != null && automatic.eligible(candidate.link, resolved)) {
@@ -574,6 +588,21 @@ final class PublicationAcquisitions {
             check();
             continue;
           }
+        }
+        // A visitor link can be issued successfully and rejected by the CDN.
+        if (quark &&
+            website == null &&
+            resolved != null &&
+            resolver.cloudAccounts?.quark != null &&
+            error is PublicationFailure &&
+            const {
+              PublicationProblem.login,
+              PublicationProblem.guestLimit,
+            }.contains(error.problem)) {
+          if (retryQuarkWithAccount) rethrow;
+          retryQuarkWithAccount = true;
+          check();
+          continue;
         }
         final refresh =
             website == null &&

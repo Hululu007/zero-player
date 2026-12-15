@@ -88,6 +88,7 @@ PublicationDownload bindPublicationGuest(
   Uri referer,
   String cookieDomain,
   List<Cookie> cookies, {
+  bool allowAnonymous = false,
   String? userAgent,
   int? rangeChunkBytes,
   PublicationProblem? Function(int status)? responseProblem,
@@ -102,7 +103,7 @@ PublicationDownload bindPublicationGuest(
           RegExp(r'^[^\x00-\x20\x7f;,]+$').hasMatch(cookie.value))
         cookie,
   ]);
-  if (session.forAddress(address) == null) {
+  if (!allowAnonymous && session.forAddress(address) == null) {
     throw const PublicationFailure(PublicationProblem.login);
   }
   return PublicationDownload(

@@ -18,6 +18,125 @@ const _cdn = 'dl-pc-fixture.pds.quark.cn';
 const _file = {'fid': 'owned', 'file_name': '文件.txt', 'dir': false, 'size': 4};
 
 void main() {
+  for (final refusal in ['none', 'detail', 'download', 'changed']) {
+    test('Publication Quark guest first and bounded login retry: $refusal', () {
+      final link = Uri.https('pan.quark.cn', '/s/redbook');
+      const visitorHost = 'dl-guest-test.drive.quark.cn';
+      const name = '红楼梦.epub';
+      final calls = <String>[];
+      final accounts = CloudDriveAccounts()..useQuark('__pus=one; __puus=test');
+      final token = CancellationToken();
+      return withPublicationCatalogue(
+        (_) async {
+          final network = MediaHttpClient();
+          addTearDown(network.close);
+          final http = PublicationHttp(network, authorize: (_) {});
+          final shares = PublicationShareResolver(
+            http,
+            cloudAccounts: accounts,
+          );
+          final selected = (await shares.inspect(link, null, token)).single;
+          expect(selected.name, name);
+          final candidate = AcquisitionCandidate(
+            source: 'manual',
+            link: link,
+            format: PublicationFormat.epub,
+          ).withSharedFile(selected);
+          final resolving = shares.resolve(candidate, null, null, token);
+          if (refusal == 'changed') {
+            await expectLater(
+              resolving,
+              throwsA(
+                isA<PublicationFailure>().having(
+                  (e) => e.problem,
+                  'problem',
+                  PublicationProblem.invalid,
+                ),
+              ),
+            );
+            expect(calls, ['guest', 'guest', 'account']);
+            return;
+          }
+          final download = await resolving;
+          final response = await http.openDownload(download, token);
+          expect(await utf8.decoder.bind(response.body).join(), 'book');
+          expect(calls, switch (refusal) {
+            'none' => ['guest', 'guest'],
+            'detail' => ['guest', 'account', 'guest', 'account'],
+            _ => ['guest', 'guest', 'account'],
+          });
+          expect(
+            () => download.scope!(Uri.https('example.org', '/book')),
+            throwsA(isA<PublicationFailure>()),
+          );
+          if (refusal != 'none') {
+            accounts.clearQuark();
+            expect(download.guest!.forAddress(download.uri), isNull);
+          }
+        },
+        host: _api,
+        extraHosts: const {visitorHost, _cdn},
+        respond: (request) async {
+          final response = request.response;
+          final auth = request.headers.value('cookie') != null;
+          if (auth) {
+            expect(request.headers.value('cookie'), '__pus=one; __puus=test');
+          }
+          final mode = auth ? 'account' : 'guest';
+          final op = request.uri.pathSegments.last;
+          if (!auth &&
+              (op == refusal || (refusal == 'changed' && op == 'download'))) {
+            response
+              ..statusCode = 400
+              ..headers.contentType = ContentType.json
+              ..write(jsonEncode({'code': 23018, 'status': 400}));
+          } else {
+            switch (op) {
+              case 'token':
+                calls.add(mode);
+                _json(response, {'stoken': mode});
+              case 'detail':
+                expect(request.uri.queryParameters['stoken'], mode);
+                _json(response, {
+                  'list': [
+                    {
+                      'fid': 'novel',
+                      'file_name': name,
+                      'size': auth && refusal == 'changed' ? 8 : 4,
+                      'share_fid_token': 'selected',
+                    },
+                  ],
+                });
+              case 'download':
+                final body = jsonDecode(
+                  await utf8.decoder.bind(request).join(),
+                );
+                expect(body['pwd_id'], 'redbook');
+                expect(body['stoken'], mode);
+                expect(body['fids'], ['novel']);
+                expect(body['fids_token'], ['selected']);
+                _json(response, [
+                  {
+                    'fid': 'novel',
+                    'download_url': Uri.https(
+                      auth ? _cdn : visitorHost,
+                      '/book',
+                    ).toString(),
+                  },
+                ]);
+              case 'book':
+                expect(auth, refusal != 'none');
+                response.write('book');
+              default:
+                fail('Unexpected route: $op');
+            }
+          }
+          await response.close();
+        },
+      );
+    });
+  }
+
   test('Quark reuses a provider-issued guest cookie when resolving a link', () {
     const cdn = 'dl-guest-fixture.drive.quark.cn';
     return withPublicationCatalogue(

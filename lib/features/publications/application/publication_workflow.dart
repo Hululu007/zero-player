@@ -615,6 +615,7 @@ final class PublicationWorkflow {
           switch (PublicationShareProvider.of(candidate.link)) {
             PublicationShareProvider.pan123 => accounts?.pan123 != null,
             PublicationShareProvider.uc => accounts?.uc != null,
+            PublicationShareProvider.quark => accounts?.quark != null,
             PublicationShareProvider.mobile139 => accounts?.mobile != null,
             PublicationShareProvider.tianyi => accounts?.tianyi != null,
             _ => false,

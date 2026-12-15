@@ -66,7 +66,7 @@ void main() {
   });
 
   testWidgets(
-    'guest-limited downloads expose the browser action in the task row',
+    'guest-limited Quark downloads offer login on the original task',
     (tester) async {
       final task = AcquisitionTask(
         id: 'visitor-limit',
@@ -100,9 +100,9 @@ void main() {
         find.textContaining(PublicationProblem.guestLimit.label),
         findsOneWidget,
       );
-      expect(find.text('重试'), findsOneWidget);
-      await tester.tap(find.text('打开网盘'));
-      expect(actions, ['browser']);
+      expect(find.text('打开网盘'), findsNothing);
+      await tester.tap(find.text('登录并重试'));
+      expect(actions, ['retry']);
     },
   );
 

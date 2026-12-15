@@ -120,6 +120,7 @@ class _PublicationsPageState extends State<PublicationsPage>
   bool _resumed = true;
   CancellationToken? _shareInspection;
   String? _activeLabel;
+  ({String id, Uri? link, String? code})? _pendingCloudTask;
   PublicationModule get _module => widget.module;
   bool get _publicationAvailable => mounted && _module.publicationsEnabled;
   bool _publicationRequestCurrent(int revision) =>
@@ -175,6 +176,7 @@ class _PublicationsPageState extends State<PublicationsPage>
 
   void _tabChanged() {
     if (_tabIndex == _tabs.index) return;
+    if (_tabs.index != 2) _pendingCloudTask = null;
     setState(() => _tabIndex = _tabs.index);
     if (_tabIndex == 3) _checkSources();
   }
@@ -215,6 +217,7 @@ class _PublicationsPageState extends State<PublicationsPage>
   void _visibility() {
     _poll?.cancel();
     if (!_publicationAvailable || !widget.visible || !_resumed) {
+      if (!_publicationAvailable || !widget.visible) _pendingCloudTask = null;
       _shareInspection?.cancel();
       return;
     }
@@ -281,6 +284,7 @@ class _PublicationsPageState extends State<PublicationsPage>
   }
 
   void _policyChanged() {
+    _pendingCloudTask = null;
     _shareInspection?.cancel();
     _passwords.clear();
     if (!mounted) return;
@@ -373,6 +377,7 @@ class _PublicationsPageState extends State<PublicationsPage>
         _loadError = null;
       });
       if (initial) _checkSources();
+      _offerCloudLogin(tasks);
       scheduleBaiduTaskTokenGuide(
         context,
         _module,
@@ -711,7 +716,11 @@ class _PublicationsPageState extends State<PublicationsPage>
     _notice('已删除本地副本');
   }
 
-  Future<void> _taskAction(AcquisitionTask task, String action) async {
+  Future<void> _taskAction(
+    AcquisitionTask task,
+    String action, {
+    String? shareCode,
+  }) async {
     switch (action) {
       case 'pause':
         await _module.workflow.pause(task);
@@ -739,7 +748,12 @@ class _PublicationsPageState extends State<PublicationsPage>
           await _chooseTaskShare(task);
           return;
         }
-        await retryPublicationDownload(context, _module.workflow, task);
+        await retryPublicationDownload(
+          context,
+          _module.workflow,
+          task,
+          shareCode: shareCode,
+        );
       case 'chooseFile':
         await _chooseTaskShare(task);
       case 'replace':
@@ -854,17 +868,12 @@ class _PublicationsPageState extends State<PublicationsPage>
     if (!mounted || selected == null) return;
     final selection = await _selectSourceFile(selected);
     if (!mounted || selection == null) return;
-    final access = await choosePublicationDownloadAccess(
-      context,
-      selected.link,
-    );
-    if (!mounted || access == null) return;
     await _module.workflow.replaceTaskCandidate(
       task,
       selected.withSharedFile(selection.file),
       code: selection.code,
-      baiduAccessToken: access.token,
     );
+    if (mounted) _watchCloudTask(task.id, selected.link, selection.code);
   }
 
   Future<void> _sourceAction(
@@ -1084,10 +1093,53 @@ class _PublicationsPageState extends State<PublicationsPage>
     await restore(File(backup.path));
   }
 
-  void _taskAdded() => _notice(
-    '图书下载任务已创建',
-    action: SnackBarAction(label: '查看任务', onPressed: () => _openTab(2)),
-  );
+  void _taskAdded(String id, Uri? link, String? code) {
+    _watchCloudTask(id, link, code);
+    _notice(
+      '图书下载任务已创建',
+      action: SnackBarAction(label: '查看任务', onPressed: () => _openTab(2)),
+    );
+  }
+
+  void _watchCloudTask(String id, Uri? link, String? code) {
+    _pendingCloudTask = (id: id, link: link, code: code);
+  }
+
+  // Prompt only for the download the user just requested, never for a
+  // historical failure discovered by polling or on a later app launch.
+  void _offerCloudLogin(List<AcquisitionTask> tasks) {
+    final pending = _pendingCloudTask;
+    if (pending == null || _active || !_resumed) return;
+    final task = tasks.where((item) => item.id == pending.id).firstOrNull;
+    if (task == null) {
+      _pendingCloudTask = null;
+      return;
+    }
+    if (task.state == AcquisitionState.resolving ||
+        task.state == AcquisitionState.downloading ||
+        (task.state == AcquisitionState.waiting && task.problem == null)) {
+      return;
+    }
+    _pendingCloudTask = null;
+    if (task.state != AcquisitionState.failed ||
+        !canRetryCloudLogin(task.candidate.link, task.problem) ||
+        !_canUseCloudLogin) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_canUseCloudLogin ||
+          !widget.visible ||
+          !_resumed ||
+          _active ||
+          ModalRoute.of(context)?.isCurrent != true ||
+          !TickerMode.valuesOf(context).enabled) {
+        return;
+      }
+      _openTab(2);
+      final code = pending.link == task.candidate.link ? pending.code : null;
+      unawaited(_run(() => _taskAction(task, 'retry', shareCode: code)));
+    });
+  }
 
   void _notice(String message, {SnackBarAction? action}) {
     if (mounted) {

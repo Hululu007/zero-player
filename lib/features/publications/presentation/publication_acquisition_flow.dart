@@ -59,21 +59,24 @@ extension _PublicationAcquisitionFlow on _PublicationsPageState {
       await _read(local);
       return;
     }
-    final task = await _module.workflow.acquireFromCatalog(
-      edition,
-      format,
-      _selectSourceFile,
-      alternatives: alternatives,
-    );
-    if (task != null) _taskAdded();
+    Uri? link;
+    String? code;
+    final task = await _module.workflow.acquireFromCatalog(edition, format, (
+      candidate,
+    ) async {
+      final selection = await _selectSourceFile(candidate);
+      link = candidate.link;
+      code = selection?.code;
+      return selection;
+    }, alternatives: alternatives);
+    if (task != null && mounted) _taskAdded(task, link, code);
   }
 
   Future<void> _openResource(
     PublicationEdition book,
     PublicationResource resource,
-    bool external, {
-    List<PublicationResource>? options,
-  }) async {
+    bool external,
+  ) async {
     final text = '${book.title} ${book.author} ${resource.link.host}';
     _module.library.requireImport(text);
     validatePublicationAddress(resource.link);
@@ -106,34 +109,8 @@ extension _PublicationAcquisitionFlow on _PublicationsPageState {
       await _openPublishedLink(resource, text);
       return;
     }
-    try {
-      await _downloadResource(book, resource);
-    } catch (error) {
-      if (!mounted ||
-          !widget.visible ||
-          error is RequestCancelled ||
-          (error is PublicationFailure &&
-              error.problem == PublicationProblem.blocked)) {
-        rethrow;
-      }
-      final alternatives = {
-        for (final item in options ?? book.resources)
-          if (!item.lookupRequired) item.link: item,
-      }.values.toList();
-      final selected = await choosePublicationValue(
-        context,
-        _message(error),
-        alternatives,
-        (item) => '打开${item.label}',
-        confirmSingle: true,
-      );
-      if (mounted && selected != null) {
-        await _openPublishedLink(
-          selected,
-          '${book.title} ${book.author} ${selected.link.host}',
-        );
-      }
-    }
+    // A failed in-app inspection must not turn into a browser hand-off.
+    await _downloadResource(book, resource);
   }
 
   PublicationSource? _enabledWebsiteSource(String id) => _sources
@@ -231,12 +208,7 @@ extension _PublicationAcquisitionFlow on _PublicationsPageState {
       confirmSingle: true,
     );
     if (selected != null && mounted && widget.visible) {
-      await _openResource(
-        book,
-        selected,
-        !selected.canListFiles,
-        options: options,
-      );
+      await _openResource(book, selected, !selected.canListFiles);
     }
   }
 
@@ -259,11 +231,6 @@ extension _PublicationAcquisitionFlow on _PublicationsPageState {
     if (!mounted || files == null) return;
     final file = await choosePublicationShareFile(context, files);
     if (!mounted || file == null) return;
-    final access = await choosePublicationDownloadAccess(
-      context,
-      resource.link,
-    );
-    if (access == null || !mounted) return;
     final candidate = AcquisitionCandidate(
       source: resource.source,
       link: resource.link,
@@ -280,13 +247,12 @@ extension _PublicationAcquisitionFlow on _PublicationsPageState {
         needsConfirmation: false,
       ),
     );
-    await _module.workflow.add(
+    final task = await _module.workflow.add(
       book.withCandidates([candidate]),
       file.format,
       shareCode: code,
-      baiduAccessToken: access.token,
     );
-    _taskAdded();
+    if (mounted) _taskAdded(task, resource.link, code);
   }
 
   Future<void> _openPublishedLink(
@@ -584,11 +550,6 @@ extension _PublicationAcquisitionFlow on _PublicationsPageState {
     }
     final file = await choosePublicationShareFile(context, options);
     if (!mounted || file == null) return;
-    final access = await choosePublicationDownloadAccess(
-      context,
-      selected.link,
-    );
-    if (access == null || !mounted) return;
     final pdf = file.format == PublicationFormat.zip
         ? null
         : selected.pdfPassword;
@@ -598,10 +559,12 @@ extension _PublicationAcquisitionFlow on _PublicationsPageState {
         selected.link,
         file,
         code: code,
-        baiduAccessToken: access.token,
         pdfPassword: pdf,
       );
-      if (mounted) _openTab(2);
+      if (mounted) {
+        _watchCloudTask(task, selected.link, code);
+        _openTab(2);
+      }
     } else {
       task = replacing.id;
       await _module.workflow.replaceTaskCandidate(
@@ -616,10 +579,10 @@ extension _PublicationAcquisitionFlow on _PublicationsPageState {
           sharedFileName: file.name,
         ),
         code: code,
-        baiduAccessToken: access.token,
         pdfPassword: pdf,
       );
       _passwords.remove(task);
+      if (mounted) _watchCloudTask(task, selected.link, code);
     }
     if (mounted &&
         file.format == PublicationFormat.zip &&
@@ -660,13 +623,18 @@ extension _PublicationAcquisitionFlow on _PublicationsPageState {
       } on PublicationFailure catch (error) {
         if (!mounted) rethrow;
         if (!prompted &&
-            error.problem == PublicationProblem.login &&
-            PublicationShareProvider.of(link) ==
-                PublicationShareProvider.pan123 &&
+            canRetryShareInspection(link, error.problem) &&
             _canUseCloudLogin) {
           prompted = true;
-          if (!await _loginForShare(link)) return null;
           token.check();
+          // The login Activity pauses Flutter. The inspection is already over.
+          final revision = _publicationRevision;
+          _updateAcquisition(() => _shareInspection = null);
+          if (!await _loginForShare(link) ||
+              !_publicationRequestCurrent(revision) ||
+              !widget.visible) {
+            return null;
+          }
           continue;
         }
         if (error.problem != PublicationProblem.shareCode) {

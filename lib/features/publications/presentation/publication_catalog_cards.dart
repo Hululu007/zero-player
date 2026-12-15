@@ -192,7 +192,7 @@ class PublicationWorkCard extends StatelessWidget {
                   if (resource != summaryResource &&
                       (resource.canListFiles || resource.lookupRequired))
                     _resource(edition, resource),
-                  if (!resource.lookupRequired)
+                  if (!resource.lookupRequired && !resource.canListFiles)
                     TextButton(
                       onPressed: () => onResource(edition, resource, true),
                       child: Text(

@@ -235,6 +235,7 @@ final class CloudResourceDownload {
               code,
               token,
               baiduAccessToken: baiduAccessToken,
+              allowQuarkAccount: login != null,
             );
             try {
               return await resolve();

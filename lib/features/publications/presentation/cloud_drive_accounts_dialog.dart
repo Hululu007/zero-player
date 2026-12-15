@@ -18,11 +18,18 @@ bool canRetryCloudLogin(Uri link, PublicationProblem? problem) =>
       PublicationShareProvider.pan123 ||
       PublicationShareProvider.mobile139 ||
       PublicationShareProvider.tianyi => problem == PublicationProblem.login,
-      PublicationShareProvider.uc =>
+      PublicationShareProvider.quark || PublicationShareProvider.uc =>
         problem == PublicationProblem.login ||
             problem == PublicationProblem.guestLimit,
       _ => false,
     };
+
+bool canRetryShareInspection(Uri link, PublicationProblem problem) =>
+    const {
+      PublicationShareProvider.quark,
+      PublicationShareProvider.pan123,
+    }.contains(PublicationShareProvider.of(link)) &&
+    canRetryCloudLogin(link, problem);
 
 Future<bool?> showCloudDriveAccounts(
   BuildContext context,
@@ -361,9 +368,13 @@ final class _CloudDriveAccountsState extends State<_CloudDriveAccountsDialog> {
                 login: true,
               ),
             if (Platform.isAndroid &&
-                (target == null || target == PublicationShareProvider.uc))
+                (target == null ||
+                    target == PublicationShareProvider.uc ||
+                    target == PublicationShareProvider.quark))
               const Text('夸克和 UC 可在官方页面输入账号或验证码。确认后仅在本机使用登录会话。'),
-            if (target == null)
+            if (target == PublicationShareProvider.quark)
+              const Text('已尝试游客下载。登录后将重新读取原分享，不会自动转存文件。'),
+            if (target == null || target == PublicationShareProvider.quark)
               _session(
                 '夸克网盘',
                 widget.accounts.quark != null,
@@ -397,6 +408,12 @@ final class _CloudDriveAccountsState extends State<_CloudDriveAccountsDialog> {
         ),
       ),
       actions: [
+        if (target == PublicationShareProvider.quark &&
+            widget.accounts.quark != null)
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('使用当前账号重试'),
+          ),
         TextButton(
           onPressed: () => Navigator.pop(context),
           child: const Text('关闭'),

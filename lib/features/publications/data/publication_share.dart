@@ -32,7 +32,7 @@ final class PublicationShareResolver {
   }) : _aliyun = AliyunSharePreview(http),
        _baidu = BaiduPublicShare(http),
        _lanzou = LanzouPublicShare(http),
-       _quark = QuarkPublicShare(http),
+       _quark = QuarkPublicShare(http, session: () => cloudAccounts?.quark),
        _mobile = MobilePublicShare(http),
        _pan123 = Pan123PublicShare(
          http,
@@ -151,6 +151,7 @@ final class PublicationShareResolver {
     String? code,
     CancellationToken token, {
     String? baiduAccessToken,
+    bool allowQuarkAccount = false,
   }) async {
     validatePublicationAddress(link, allowLoopback: http.allowLoopback);
     http.authorize(link);
@@ -168,6 +169,7 @@ final class PublicationShareResolver {
         file,
         code,
         token,
+        allowAccount: allowQuarkAccount,
       ),
       PublicationShareProvider.uc => _uc.resolveResource(
         link,
@@ -254,6 +256,7 @@ final class PublicationShareResolver {
     String? code,
     CancellationToken token, {
     String? baiduAccessToken,
+    bool retryQuarkWithAccount = false,
   }) async {
     final link = candidate.link;
     validatePublicationAddress(link, allowLoopback: http.allowLoopback);
@@ -284,7 +287,12 @@ final class PublicationShareResolver {
       }, accessToken: baiduAccessToken);
     }
     if (provider == PublicationShareProvider.quark) {
-      return _quark.resolve(candidate, code, token);
+      return _quark.resolve(
+        candidate,
+        code,
+        token,
+        retryWithAccount: retryQuarkWithAccount,
+      );
     }
     if (provider == PublicationShareProvider.uc) {
       return _uc.resolve(candidate, code, token);

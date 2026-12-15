@@ -8,6 +8,7 @@ import '../data/publication_zlibrary_catalogue.dart';
 import '../domain/acquisition_task.dart';
 import '../domain/publication.dart';
 import '../domain/publication_library.dart';
+import 'cloud_drive_accounts_dialog.dart' show canRetryCloudLogin;
 
 String publicationSize(int bytes) {
   if (bytes < 1 << 10) return '$bytes B';
@@ -449,6 +450,7 @@ class _PublicationTasksViewState extends State<PublicationTasksView>
   );
 
   Widget _primaryAction(AcquisitionTask task, bool active) {
+    final login = canRetryCloudLogin(task.candidate.link, task.problem);
     final (action, label) = switch (task.state) {
       _ when active => ('pause', '暂停'),
       AcquisitionState.downloaded => ('import', '继续导入'),
@@ -458,8 +460,9 @@ class _PublicationTasksViewState extends State<PublicationTasksView>
       AcquisitionState.paused ||
       AcquisitionState.waiting => (
         'retry',
-        task.problem == PublicationProblem.login &&
-                isZlibrarySource(task.candidate.source)
+        login ||
+                (task.problem == PublicationProblem.login &&
+                    isZlibrarySource(task.candidate.source))
             ? '登录并重试'
             : requiresPublicationFileChoice(task.candidate)
             ? '选择网盘文件'
@@ -497,7 +500,8 @@ class _PublicationTasksViewState extends State<PublicationTasksView>
             child: const Text('导入已下载文件'),
           ),
         ],
-        if (task.state == AcquisitionState.failed &&
+        if (!login &&
+            task.state == AcquisitionState.failed &&
             const {
               PublicationProblem.guestLimit,
               PublicationProblem.login,

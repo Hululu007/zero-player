@@ -204,11 +204,9 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
     try {
       listing = await inspect();
     } on PublicationFailure catch (error) {
-      if (error.problem != PublicationProblem.login ||
-          PublicationShareProvider.of(share.link) !=
-              PublicationShareProvider.pan123 ||
-          !await _accountDialog(PublicationShareProvider.pan123)) {
-        rethrow;
+      if (!canRetryShareInspection(share.link, error.problem)) rethrow;
+      if (!await _accountDialog(PublicationShareProvider.of(share.link))) {
+        return;
       }
       listing = await inspect();
     }
@@ -513,7 +511,7 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
     if (PublicationShareProvider.of(link) == PublicationShareProvider.quark &&
         (problem == PublicationProblem.guestLimit ||
             problem == PublicationProblem.login)) {
-      return '\n请打开夸克分享页登录并转存，随后选择「下载夸克账号文件」。';
+      return '\n可在「网盘账号」中登录夸克后重试。若分享不支持直接下载，可使用「下载夸克账号文件」下载已转存的文件。';
     }
     return '';
   }
