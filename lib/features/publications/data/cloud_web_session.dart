@@ -5,6 +5,13 @@ import 'publication_http.dart';
 final class CloudWebSession {
   CloudWebSession._(this._values, this._uc);
 
+  bool _revoked = false;
+  void revoke() => _revoked = true;
+
+  void checkActive() {
+    if (_revoked) throw const PublicationFailure(PublicationProblem.login);
+  }
+
   final bool _uc;
   final Map<String, String> _values;
   static const _names = {'__pus', '__puus', '__uid'};
@@ -36,6 +43,7 @@ final class CloudWebSession {
   }
 
   GuestShareSession forOrigin(Uri address) {
+    checkActive();
     final allowed = _uc
         ? address.host == 'pc-api.uc.cn' || address.host == 'dl-uf-zb.pds.uc.cn'
         : address.host == 'drive-pc.quark.cn' ||
@@ -49,7 +57,10 @@ final class CloudWebSession {
         address.hasFragment) {
       throw const PublicationFailure(PublicationProblem.unsupported);
     }
-    final session = GuestShareSession((uri) => uri.origin == address.origin);
+    final session = GuestShareSession(
+      (uri) =>
+          !_revoked && uri.origin == address.origin && uri.userInfo.isEmpty,
+    );
     session.receive(address, [
       for (final entry in _values.entries)
         Cookie(entry.key, entry.value)

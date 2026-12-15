@@ -358,7 +358,12 @@ final class CloudResourceDownload {
       await publishFile(temporary, target);
       return target.path;
     } finally {
-      await staging.delete(recursive: true);
+      // A cleanup failure after publishing must not make a successful file retry.
+      try {
+        await staging.delete(recursive: true);
+      } on FileSystemException {
+        // The platform may already have evicted this cache directory.
+      }
     }
   }
 
@@ -429,6 +434,8 @@ final class CloudResourceDownload {
     if (probe && response.response.statusCode == HttpStatus.partialContent) {
       final etag = publicationStrongEtag(response);
       final valid =
+          (response.response.contentLength == -1 ||
+              response.response.contentLength == 1) &&
           publicationResponseRange(response) == (0, 0, expected) &&
           identityPublicationEncoding(response) &&
           !publicationWebsiteHtml(
@@ -567,11 +574,13 @@ final class CloudResourceDownload {
       if (html) {
         throw const PublicationFailure(PublicationProblem.challenge);
       }
-      if (!identityPublicationEncoding(response)) {
+      if (headers.value(HttpHeaders.contentRangeHeader) != null ||
+          !identityPublicationEncoding(response)) {
         throw const PublicationFailure(PublicationProblem.invalid);
       }
       final size = response.response.contentLength;
-      if (size >= 0 && file.bytes != null && size != file.bytes) {
+      if ((size == 0 && file.bytes == null) ||
+          (size >= 0 && file.bytes != null && size != file.bytes)) {
         throw const PublicationFailure(PublicationProblem.invalid);
       }
       total = size >= 0 ? size : file.bytes ?? -1;

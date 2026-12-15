@@ -156,6 +156,7 @@ final class QuarkPublicShare {
       rangeChunkBytes: _downloadChunkBytes,
       responseProblem: _downloadProblem,
       scope: (target) {
+        account.checkActive();
         if (target.origin != url.origin || target.userInfo.isNotEmpty) {
           throw const PublicationFailure(PublicationProblem.unsupported);
         }
@@ -206,6 +207,7 @@ final class QuarkPublicShare {
     final folders = Queue.of([('0', 1, const <String>[])]);
     final seen = {'0'};
     final files = <T>[];
+    final seenFiles = <String>{};
     for (
       var requests = 0;
       requests < (preview ? 8 : _directoryBudget) && folders.isNotEmpty;
@@ -226,6 +228,7 @@ final class QuarkPublicShare {
           seen.add(fid);
           folders.add((fid, 1, [...path, folder.isEmpty ? fid : folder]));
         } else if (_file(row, parent, fid) case final info?) {
+          if (!seenFiles.add(info.id!)) continue;
           final file = select(info, path);
           if (file == null) continue;
           files.add(file);

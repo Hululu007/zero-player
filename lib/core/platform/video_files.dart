@@ -40,11 +40,17 @@ final class VideoFiles {
     });
     final remove = token.listen(() {
       unawaited(
-        channel.invokeMethod<void>('cancelVideoSave', {'path': source.path}),
+        channel
+            .invokeMethod<void>('cancelVideoSave', {'path': source.path})
+            .catchError((_) {}),
       );
     });
     try {
-      return (await saving)!;
+      final saved = await saving;
+      if (saved == null || saved.isEmpty) {
+        throw const FileSystemException('无法保存文件');
+      }
+      return saved;
     } finally {
       remove();
     }

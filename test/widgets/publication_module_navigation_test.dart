@@ -26,6 +26,9 @@ Future<void> _disableCloud(WidgetTester tester) async {
     await fixture.pump(tester, size: const Size(390, 1120));
     final router = GoRouter.of(tester.element(find.byType(AppShell)));
     expect(router.state.uri.path, '/cloud-resources');
+    await tester.tap(find.text('解析分享'));
+    await fixture.settle(tester);
+    expect(find.text('未找到可识别的 HTTP(S) 分享或文件链接'), findsOneWidget);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);

@@ -8,6 +8,7 @@ import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/network/media_http_client.dart';
 import 'package:zero_player/features/publications/data/cloud_drive_accounts.dart';
 import 'package:zero_player/features/publications/data/cloud_resource_search.dart';
+import 'package:zero_player/features/publications/data/cloud_shared_file.dart';
 import 'package:zero_player/features/publications/data/publication_http.dart';
 import 'package:zero_player/features/publications/data/publication_share.dart';
 import 'package:zero_player/features/publications/domain/publication.dart';
@@ -17,8 +18,85 @@ import '../../test_support/publication_catalogue_fixture.dart';
 
 void main() {
   test(
+    'Replacing a Quark login revokes earlier requests only after validation',
+    () {
+      final accounts = CloudDriveAccounts()
+        ..useQuark('__pus=one; __puus=first');
+      final api = Uri.https('drive-pc.quark.cn', '/');
+      final previous = accounts.quark!;
+      final pending = previous.forOrigin(api);
+      expect(() => accounts.useQuark('__pus=invalid'), throwsFormatException);
+      expect(pending.forAddress(api), contains('__puus=first'));
+      accounts.useQuark('__pus=two; __puus=second');
+      expect(pending.forAddress(api), isNull);
+      expect(() => previous.forOrigin(api), _problem(PublicationProblem.login));
+      expect(
+        accounts.quark!.forOrigin(api).forAddress(api),
+        contains('__puus=second'),
+      );
+    },
+  );
+
+  test('Only known file types open directly on Windows', () {
+    expect(canOpenCloudFile('book.EPUB'), isTrue);
+    for (final path in ['book.pdf.cmd', 'a.lnk', 'a.exe', 'file']) {
+      expect(canOpenCloudFile(path), isFalse);
+    }
+  });
+
+  test(
+    'Lanzou reports a rejected code before interpreting an empty page and marks capped previews',
+    () {
+      final link = Uri.https('www.lanzou.com', '/bTest');
+      var rejected = true;
+      return _withShares(
+        (shares, _) async {
+          await expectLater(
+            shares.inspectTree(link, 'bad1', CancellationToken()),
+            _problem(PublicationProblem.shareCode),
+          );
+          rejected = false;
+          final listing = await shares.inspectTree(
+            link,
+            'abcd',
+            CancellationToken(),
+            preview: true,
+          );
+          expect(listing.files, hasLength(6));
+          expect(listing.truncated, isTrue);
+        },
+        host: link.host,
+        respond: (request) async {
+          if (request.method == 'GET') {
+            request.response
+              ..headers.contentType = ContentType.html
+              ..write(
+                "<script>'filemoreajax.php'; var lx=1;var fid=1;var t=2;var k=3;</script>",
+              );
+            await request.response.close();
+          } else {
+            await _respond(request, {
+              'zt': rejected ? 3 : 1,
+              'text': rejected
+                  ? []
+                  : List.generate(
+                      8,
+                      (i) => {'id': 'iFile$i', 'name': 'x$i.txt'},
+                    ),
+            });
+          }
+        },
+      );
+    },
+  );
+
+  test(
     'Tianyi and Mobile share identifiers survive paste and search deduplication',
     () {
+      final h5 = publicationShareInputs(
+        'https://h5.cloud.189.cn/share.html#/t/abcdefgh?accessCode=xy23',
+      ).single;
+      expect(h5.code, 'xy23');
       final mobile = publicationShareInputs(
         'https://caiyun.139.com/shareweb/#/w/i/abcdefgh?pwd=ab12',
       ).single;
@@ -504,6 +582,11 @@ void main() {
           );
           accounts.clear();
           expect(accounts.uc, isNull);
+          expect(result.guest!.forAddress(result.uri), isNull);
+          expect(
+            () => result.scope!(result.uri),
+            _problem(PublicationProblem.login),
+          );
         },
         host: 'pc-api.uc.cn',
         respond: (request) async {

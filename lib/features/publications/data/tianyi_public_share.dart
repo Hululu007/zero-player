@@ -64,8 +64,9 @@ final class TianyiPublicShare {
     String? id,
     CancellationToken token,
     bool Function(CloudSharedFile) matches, {
-    String? accessToken,
+    String? Function()? currentAccessToken,
   }) async {
+    final accessToken = currentAccessToken?.call();
     final share = await _share(link, code, token);
     final (folder, file) = splitCloudShareFileId(id);
     if (share.directory) {
@@ -78,6 +79,9 @@ final class TianyiPublicShare {
       throw const PublicationFailure(PublicationProblem.invalid);
     }
 
+    if (accessToken != currentAccessToken?.call()) {
+      throw const RequestCancelled();
+    }
     if (accessToken == null || !validTianyiCloudToken(accessToken)) {
       throw const PublicationFailure(PublicationProblem.login);
     }

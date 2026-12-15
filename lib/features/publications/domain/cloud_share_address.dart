@@ -56,7 +56,9 @@ List<String> cloudShareCodes(Uri uri, String key) {
     return const [];
   }
   final queryStart = uri.fragment.indexOf('?');
-  final fragmentQuery = mobileShareId(uri) != null && queryStart >= 0
+  final fragmentQuery =
+      (mobileShareId(uri) != null || tianyiShareId(uri) != null) &&
+          queryStart >= 0
       ? Uri.tryParse('?${uri.fragment.substring(queryStart + 1)}')
       : null;
   return [

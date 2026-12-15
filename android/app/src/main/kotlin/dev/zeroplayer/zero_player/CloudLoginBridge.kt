@@ -43,9 +43,8 @@ internal class CloudLoginBridge(private val host: Activity) : MethodChannel.Meth
     }
 
     fun complete(code: Int, status: Int, data: Intent?): Boolean {
-        if (code !in 0x4c00..0x4cff) return false
-        if (code != request) return true
-        val result = pending ?: return true
+        if (code != request) return false
+        val result = pending ?: return false
         pending = null
         when (status) {
             Activity.RESULT_OK -> result.success(data?.getStringExtra("session"))

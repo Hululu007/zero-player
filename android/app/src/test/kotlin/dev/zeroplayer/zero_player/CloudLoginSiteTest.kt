@@ -8,6 +8,9 @@ class CloudLoginSiteTest {
         assertNull(CloudLoginSite.from("https://example.org"))
         for (site in CloudLoginSite.entries) {
             assertTrue(site.allows(site.home, true))
+            assertTrue(site.allows("https://${site.host}/", true))
+            assertFalse(site.allows("https://${site.host}/?next=other", true))
+            assertFalse(site.allows("https://${site.host}/#/share", true))
             assertTrue(site.allows("https://${site.apiHost}/account/info", false))
             assertFalse(site.allows("https://${site.apiHost}/", true))
             assertFalse(site.allows("https://g.alicdn.com/app.js", true))

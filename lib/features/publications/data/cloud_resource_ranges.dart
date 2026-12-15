@@ -162,7 +162,8 @@ final class CloudResourceRanges {
         }
       } on Exception catch (error) {
         token.check();
-        if (retries++ >= 2 ||
+        if (position > end ||
+            retries++ >= 2 ||
             error is FileSystemException ||
             !isPublicationNetworkFailure(error)) {
           rethrow;

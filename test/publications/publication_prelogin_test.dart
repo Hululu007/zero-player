@@ -191,6 +191,7 @@ void main() {
     '123 account login is tried on demand and the token stays on its API',
     () async {
       const token = 'fixture-bearer-token';
+      var expire = false;
       var logins = 0;
       await _withSite(
         (_) => _withAccounts((accounts, http) async {
@@ -208,6 +209,9 @@ void main() {
           final response = await http.openDownload(result, cancellation);
           expect(await utf8.decoder.bind(response.body).join(), 'PDF');
           expect(logins, 1);
+          expire = true;
+          await shares.resolveResource(link, file, null, cancellation);
+          expect(logins, 2);
         }),
         host: 'yun.123pan.com',
         extraHosts: const {'user.123pan.cn', 'fixture.123pan.com'},
@@ -233,7 +237,8 @@ void main() {
                 },
               });
             case '/b/api/share/download/info':
-              if (request.headers.value('authorization') == 'Bearer $token') {
+              if ((!expire || logins > 1) &&
+                  request.headers.value('authorization') == 'Bearer $token') {
                 _json(response, {
                   'code': 0,
                   'data': {'DownloadURL': 'https://fixture.123pan.com/file'},

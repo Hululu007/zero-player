@@ -1,4 +1,38 @@
+import 'package:path/path.dart' as p;
+
 import '../domain/publication.dart';
+
+/// Unknown file types can still be saved and located in Explorer.
+bool canOpenCloudFile(String path) => const {
+  '.txt',
+  '.pdf',
+  '.epub',
+  '.mobi',
+  '.azw',
+  '.azw3',
+  '.zip',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.bmp',
+  '.mp3',
+  '.m4a',
+  '.flac',
+  '.wav',
+  '.ogg',
+  '.aac',
+  '.opus',
+  '.mp4',
+  '.mkv',
+  '.avi',
+  '.mov',
+  '.flv',
+  '.webm',
+  '.m4v',
+  '.ts',
+}.contains(p.extension(path).toLowerCase());
 
 typedef CloudSharedFile = ({String name, String? id, int? bytes});
 

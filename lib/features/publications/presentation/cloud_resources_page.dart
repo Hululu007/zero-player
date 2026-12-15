@@ -63,6 +63,17 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
   String? _savedPath;
   List<({CloudShareItem item, String path})> _savedFiles = const [];
   String? _operation;
+  CancellationToken? _libraryBatch;
+
+  void _cancelOperation() {
+    final batch = _libraryBatch;
+    if (batch != null) {
+      batch.cancel();
+    } else {
+      _module.cloudResources.cancel();
+    }
+  }
+
   int _received = 0;
   int? _total;
   int _tab = 0;
@@ -82,7 +93,7 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
 
   @override
   void dispose() {
-    if (!_access.isCancelled) _module.cloudResources.cancel();
+    if (!_access.isCancelled && _busy) _cancelOperation();
     _linkField.dispose();
     _codeField.dispose();
     super.dispose();
@@ -134,10 +145,8 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
       await action();
     } catch (error) {
       if (!mounted || !_active) return;
-      final link = shareHelp
-          ? (_share?.link ??
-                publicationShareInputs(_linkField.text).singleOrNull?.link)
-          : null;
+      // Parsing may itself be the reason the operation failed.
+      final link = shareHelp ? (_share?.link ?? _attemptedShareLink) : null;
       final problem = error is PublicationFailure ? error.problem : null;
       final hint = link != null && problem != null
           ? _shareAccountHint(link, problem)
@@ -204,7 +213,7 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
       listing = await inspect();
     }
     if (!_active) return;
-    final sameShare = _share?.link == share.link;
+    final sameShare = _share == share;
     final selected = {if (sameShare) ..._selected.map(_fileKey)};
     setState(() {
       _share = share;
@@ -221,8 +230,8 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
     });
   });
 
-  (String?, String, String) _fileKey(CloudShareItem item) =>
-      (item.file.id, item.file.name, item.folders.join('/'));
+  (CloudSharedFile, String) _fileKey(CloudShareItem item) =>
+      (item.file, item.folders.join('\u0000'));
 
   ({Uri link, String? code}) _requestedShare() {
     final input = _readInput();
@@ -355,40 +364,50 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
       if (share == null || widget.onOpenTasks == null || items.isEmpty) return;
       final access = await _downloadAccess(share.link);
       if (access == null || !_active || widget.onOpenTasks == null) return;
+      final batch = _libraryBatch = CancellationToken();
+      final unlink = _access.listen(batch.cancel);
       var queued = 0;
-      for (final item in items) {
-        if (!_active || widget.onOpenTasks == null) return;
-        final file = sharedPublication(item.file);
-        if (file == null) continue;
-        try {
-          for (final folder in item.folders) {
-            _module.requireCloudAccess(folder);
+      try {
+        for (final item in items) {
+          if (!_active || widget.onOpenTasks == null) return;
+          final file = sharedPublication(item.file);
+          if (file == null) continue;
+          try {
+            batch.check();
+            for (final folder in item.folders) {
+              _module.requireCloudAccess(folder);
+            }
+            _module.requireCloudAccess(file.name);
+            await _module.workflow.addSharedFile(
+              share.link,
+              file,
+              code: share.code,
+              baiduAccessToken: access.token,
+              entryAccess: batch,
+            );
+          } on Exception catch (error) {
+            if (!_active) return;
+            setState(() {
+              _selected.addAll(items.skip(queued));
+              _message =
+                  '已提交 $queued / ${items.length} 本。\n${_errorMessage(error)}';
+            });
+            return;
           }
-          _module.requireCloudAccess(file.name);
-          await _module.workflow.addSharedFile(
-            share.link,
-            file,
-            code: share.code,
-            baiduAccessToken: access.token,
-            entryAccess: _access,
-          );
-        } on Exception catch (error) {
           if (!_active) return;
+          queued++;
           setState(() {
-            _selected.addAll(items.skip(queued));
-            _message =
-                '已提交 $queued / ${items.length} 本。\n${_errorMessage(error)}';
+            _selected.remove(item);
+            _operation = '已提交 $queued / ${items.length} 本';
           });
-          return;
         }
-        if (!_active) return;
-        queued++;
-        setState(() {
-          _selected.remove(item);
-          _operation = '已提交 $queued / ${items.length} 本';
-        });
+        if (_active && queued > 0 && !batch.isCancelled) {
+          widget.onOpenTasks?.call();
+        }
+      } finally {
+        unlink();
+        _libraryBatch = null;
       }
-      if (_active && queued > 0) widget.onOpenTasks?.call();
     },
   );
 
@@ -460,7 +479,7 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
       (entry) => [...entry.item.folders, entry.item.file.name].join(' / '),
       wrap: _guardOverlay,
     );
-    if (!_active || file == null) return;
+    if (!mounted || !_active || file == null) return;
     try {
       _module.requireCloudAccess(file.item.file.name);
       for (final name in file.item.folders) {
@@ -468,7 +487,13 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
       }
       if (Platform.isAndroid) {
         await VideoFiles.openCloudResource(destination, file.path);
-      } else if (folder && Platform.isWindows) {
+      } else if (Platform.isWindows &&
+          (folder || !canOpenCloudFile(file.path))) {
+        if (!folder) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('此类型的文件请在文件夹中确认后自行打开。')));
+        }
         await Process.start('explorer.exe', ['/select,', file.path]);
       } else if (!await launchUrl(
         folder ? Uri.directory(p.dirname(file.path)) : Uri.file(file.path),
@@ -1024,17 +1049,18 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
               label: const Text('下载夸克账号文件'),
             ),
           if (_busy)
-            TextButton(
-              onPressed: _module.cloudResources.cancel,
-              child: const Text('取消'),
-            ),
+            TextButton(onPressed: _cancelOperation, child: const Text('取消')),
         ],
       ),
       if (_codeChanged) const Text('提取码已修改，重新解析后可继续下载。'),
       if (_busy) ...[
         const SizedBox(height: 12),
         Text(_allowed(_operation!) ? _operation! : '正在处理网盘文件'),
-        const Text('关闭此页会取消当前操作，已保存的文件会保留。'),
+        Text(
+          _libraryBatch == null
+              ? '关闭此页会取消当前操作，已保存的文件会保留。'
+              : '取消后不再提交新任务，已提交的图书可在下载任务中管理。',
+        ),
         if (_total case final int total)
           Text(
             '${_bytes(_received)} / ${_bytes(total)}'
@@ -1127,7 +1153,8 @@ final class _CloudResourcesPageState extends State<CloudResourcesPage> {
       '剩余空间不足，需要 ${_bytes(space.requiredBytes)}，可用 ${_bytes(space.availableBytes)}',
     PublicationFailure(:final problem) => problem.label,
     RequestCancelled() => '已取消',
-    FormatException(:final message) => message,
+    FormatException(:final message, source: null) => message,
+    FormatException() => '分享内容格式不正确，请检查链接或稍后重试',
     PlatformException(code: 'publication_directory_permission') =>
       PublicationProblem.directoryPermission.label,
     PlatformException(code: 'publication_destination_conflict') =>

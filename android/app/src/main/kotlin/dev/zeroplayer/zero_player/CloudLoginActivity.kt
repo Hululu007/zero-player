@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.View
 import android.view.WindowManager
 import android.webkit.*
@@ -21,7 +22,10 @@ class CloudLoginActivity : Activity() {
     private lateinit var site: CloudLoginSite
     private var page: WebView? = null
     private var cookies: CookieManager? = null
-    private var closing = false
+    @Volatile private var closing = false
+    private var prompt: AlertDialog? = null
+    private val expiresAt = SystemClock.elapsedRealtime() + 300_000
+    private fun expired() = SystemClock.elapsedRealtime() >= expiresAt
 
     companion object {
         private var initialized = false
@@ -30,7 +34,7 @@ class CloudLoginActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         if (android.os.Build.VERSION.SDK_INT < 28 || state != null ||
-            callingActivity?.className != MainActivity::class.java.name ||
+            callingActivity != android.content.ComponentName(this, MainActivity::class.java) ||
             Application.getProcessName() != "$packageName:cloud_login") {
             return finish()
         }
@@ -69,6 +73,7 @@ class CloudLoginActivity : Activity() {
         val web = WebView(this)
         page = web
         web.isSaveEnabled = false
+        web.filterTouchesWhenObscured = true
         web.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         web.clearCache(true)
         cookies!!.setAcceptThirdPartyCookies(web, false)
@@ -101,10 +106,10 @@ class CloudLoginActivity : Activity() {
         web.setDownloadListener { _, _, _, _, _ -> }
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
-                !site.allows(request.url.toString(), request.isForMainFrame)
+                closing || expired() || !site.allows(request.url.toString(), request.isForMainFrame)
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                if (site.allows(request.url.toString(), request.isForMainFrame)) return null
+                if (!closing && !expired() && site.allows(request.url.toString(), request.isForMainFrame)) return null
                 return WebResourceResponse("text/plain", "UTF-8", 403, "Blocked",
                     emptyMap(), ByteArrayInputStream(ByteArray(0)))
             }
@@ -120,6 +125,16 @@ class CloudLoginActivity : Activity() {
                 if (!closing && site == CloudLoginSite.uc && site.allows(url, true)) {
                     view.post { if (!closing) view.scrollTo(Int.MAX_VALUE, 0) }
                 }
+            }
+
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                if (page === view) {
+                    page = null
+                    (view.parent as? LinearLayout)?.removeView(view)
+                    view.destroy()
+                    unavailable()
+                }
+                return true
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -155,15 +170,29 @@ class CloudLoginActivity : Activity() {
         web.loadUrl(site.home)
     }
 
+    override fun onPause() {
+        page?.onPause()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Handler delays use uptime and do not include time spent asleep.
+        if (expired()) finish() else if (!closing) page?.onResume()
+    }
+
     private fun confirm(web: WebView) {
-        if (closing || !site.allows(web.url, true)) return
+        if (closing || page !== web) return
+        if (expired()) return finish()
+        if (!site.allows(web.url, true)) return unavailable()
         val target = "https://${site.apiHost}/1/clouddrive/file/download"
         val session = cookies?.getCookie(target).orEmpty().split(';').map { it.trim() }
             .filter { it.substringBefore('=') in setOf("__pus", "__puus", "__uid") }
         if (!listOf("__pus", "__puus").all { name ->
                 session.count { it.startsWith("$name=") && it.length > name.length + 1 } == 1
             } || session.sumOf { it.length } > 8184) {
-            AlertDialog.Builder(this).setMessage("还没确认登录，请在官方页面完成验证后重试。")
+            prompt?.dismiss()
+            prompt = AlertDialog.Builder(this).setMessage("还没确认登录，请在官方页面完成验证后重试。")
                 .setPositiveButton("知道了", null).show()
             return
         }
@@ -185,6 +214,8 @@ class CloudLoginActivity : Activity() {
     override fun onDestroy() {
         closing = true
         timer.removeCallbacksAndMessages(null)
+        prompt?.dismiss()
+        prompt = null
         page?.let {
             (it.parent as? LinearLayout)?.removeView(it)
             it.stopLoading()

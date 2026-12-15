@@ -320,6 +320,7 @@ final class UcPublicShare {
         referer: _shareOrigin,
         guest: account.forOrigin(address),
         scope: (target) {
+          account.checkActive();
           if (target.origin != address.origin || target.userInfo.isNotEmpty) {
             throw const PublicationFailure(PublicationProblem.unsupported);
           }
@@ -366,7 +367,12 @@ final class UcPublicShare {
       maxBytes: 512 << 10,
       acceptedStatuses: const {200, 400, 401, 403, 404, 410},
     );
-    final Object? result = jsonDecode(text);
+    final Object? result;
+    try {
+      result = jsonDecode(text);
+    } on FormatException {
+      throw const PublicationFailure(PublicationProblem.invalid);
+    }
     if (result is! Map) {
       throw const PublicationFailure(PublicationProblem.invalid);
     }

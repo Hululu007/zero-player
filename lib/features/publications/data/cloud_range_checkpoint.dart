@@ -37,73 +37,75 @@ final class CloudRangeCheckpoint {
     PublicationRangeWriter writer,
     CancellationToken token,
   ) async {
-    final prefix = await _verified(token);
-    if (prefix == null) return 0;
+    token.check();
     var offset = 0;
-    await for (final bytes in _file.openRead(prefix.start, prefix.end)) {
-      await writer.write(offset, bytes, token);
-      offset += bytes.length;
-    }
-    if (offset != prefix.end - prefix.start) {
-      throw const FileSystemException('网盘下载检查点不完整');
-    }
-    return offset;
-  }
-
-  Future<({int start, int end})?> _verified(CancellationToken token) async {
+    var writing = false;
     try {
+      if (await FileSystemEntity.type(_file.path, followLinks: false) !=
+          FileSystemEntityType.file) {
+        return 0;
+      }
       final stat = await _file.stat();
-      if (stat.type != FileSystemEntityType.file) return null;
       if (stat.size > _maxBytes + _headerLimit ||
           DateTime.now().difference(stat.modified) > _retention) {
         await _file.delete();
-        return null;
+        return 0;
       }
       final input = await _file.open();
-      final List<int> bytes;
       try {
-        bytes = await input.read(min(stat.size, _headerLimit));
+        final bytes = await input.read(min(stat.size, _headerLimit));
+        final newline = bytes.indexOf(10);
+        if (newline < 0) return 0;
+        final header = jsonDecode(utf8.decode(bytes.sublist(0, newline)));
+        if (header
+            case {
+              'identity': final String identity,
+              'bytes': final int size,
+              'digest': final String digest,
+            }
+            when identity == _identity &&
+                size > 0 &&
+                size <= maxPrefix &&
+                size % chunkBytes == 0 &&
+                stat.size == newline + 1 + size) {
+          // Hash the exact bytes written, without reopening a replaceable cache path.
+          await input.setPosition(newline + 1);
+          Stream<List<int>> copy() async* {
+            while (offset < size) {
+              token.check();
+              final chunk = await input.read(min(64 << 10, size - offset));
+              if (chunk.isEmpty) break;
+              writing = true;
+              await writer.write(offset, chunk, token);
+              writing = false;
+              offset += chunk.length;
+              yield chunk;
+            }
+          }
+
+          final actual = await sha256.bind(copy()).first;
+          token.check();
+          if (offset == size && actual.toString() == digest) return offset;
+        }
       } finally {
         await input.close();
       }
-      final newline = bytes.indexOf(10);
-      if (newline < 0) return null;
-      final header = jsonDecode(utf8.decode(bytes.sublist(0, newline)));
-      if (header
-          case {
-            'identity': final String identity,
-            'bytes': final int size,
-            'digest': final String digest,
-          }
-          when identity == _identity &&
-              size > 0 &&
-              size <= maxPrefix &&
-              size % chunkBytes == 0 &&
-              stat.size == newline + 1 + size) {
-        final start = newline + 1;
-        final actual = await sha256
-            .bind(
-              _file.openRead(start).map((chunk) {
-                token.check();
-                return chunk;
-              }),
-            )
-            .first;
-        if (actual.toString() == digest) return (start: start, end: stat.size);
-      }
-      return null;
     } on FileSystemException {
-      return null;
+      if (writing) rethrow;
+      // Cache eviction during restore is equivalent to a miss.
     } on FormatException {
-      return null;
+      if (writing) rethrow;
     }
+    if (offset > 0) await writer.file.truncate(0);
+    return 0;
   }
 
   Future<void> retain(File partial, int size, void Function() authorize) async {
     if (size <= 0 || size > maxPrefix || size % chunkBytes != 0) return;
     authorize();
     if (await publicationDiskFree(_file.parent) < size + _diskReserve) return;
-    final staged = File('${_file.path}.tmp');
+    final staging = await _file.parent.createTemp('zero-cloud-checkpoint-');
+    final staged = File(p.join(staging.path, 'prefix'));
     try {
       final digest = await sha256.bind(partial.openRead(0, size)).first;
       final output = await staged.open(mode: FileMode.write);
@@ -126,6 +128,7 @@ final class CloudRangeCheckpoint {
       await staged.rename(_file.path);
     } finally {
       if (await staged.exists()) await staged.delete();
+      await staging.delete();
     }
   }
 

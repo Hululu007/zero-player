@@ -42,11 +42,18 @@ final class _CloudSearchSharePreviewState
   CancellationToken? _token;
   Future<CloudShareListing>? _listing;
   int _limit = 5;
+  bool _expanded = false;
 
   @override
   void didUpdateWidget(CloudSearchSharePreview oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.hit.code != widget.hit.code && _listing != null) _load();
+    if (oldWidget.hit.link != widget.hit.link ||
+        oldWidget.hit.code != widget.hit.code) {
+      _token?.cancel();
+      _limit = 5;
+      _listing = null;
+      if (_expanded) _load();
+    }
   }
 
   @override
@@ -59,9 +66,10 @@ final class _CloudSearchSharePreviewState
     _token?.cancel();
     final token = _token = CancellationToken();
     setState(() {
-      _listing = Future.sync(
+      // A collapsed tile may have no FutureBuilder attached yet.
+      _listing = Future<CloudShareListing>.sync(
         () => widget.inspect(widget.hit.link, widget.hit.code, token),
-      );
+      )..ignore();
     });
   }
 
@@ -78,6 +86,7 @@ final class _CloudSearchSharePreviewState
     childrenPadding: const EdgeInsetsDirectional.fromSTEB(24, 0, 12, 8),
     expandedCrossAxisAlignment: CrossAxisAlignment.start,
     onExpansionChanged: (expanded) {
+      _expanded = expanded;
       if (expanded && _listing == null) _load();
     },
     children: [
@@ -91,7 +100,7 @@ final class _CloudSearchSharePreviewState
             if (snapshot.hasError) {
               final message = switch (snapshot.error) {
                 PublicationFailure(:final problem) => problem.label,
-                FormatException(:final message) => message,
+                FormatException(:final message, source: null) => message,
                 _ => '暂时无法读取分享',
               };
               return Wrap(

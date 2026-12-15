@@ -257,28 +257,40 @@ final class Pan123PublicShare {
       await login.refresh();
       final revision = login.revision;
       final cached = _session;
-      final bearer = cached != null && cached.$1 == revision
-          ? cached.$2
-          : await login.attempt(PreloginSite.pan123, _login, token, _signIn);
-      if (bearer == null) rethrow;
-      if (login.revision != revision) throw const RequestCancelled();
-      try {
-        final result = await _shareRequest(
-          operation,
-          query,
-          token,
-          json,
-          bearer,
-        );
-        if (login.revision != revision) throw const RequestCancelled();
-        _session = (revision, bearer);
-        return result;
-      } on PublicationFailure catch (failure) {
-        if (failure.problem == PublicationProblem.login && _session == cached) {
+      if (cached != null && cached.$1 == revision) {
+        try {
+          final data = await _shareRequest(
+            operation,
+            query,
+            token,
+            json,
+            cached.$2,
+          );
+          if (login.revision != revision || _session != cached) {
+            throw const RequestCancelled();
+          }
+          return data;
+        } on PublicationFailure catch (failure) {
+          if (failure.problem != PublicationProblem.login) rethrow;
+          if (login.revision != revision || _session != cached) {
+            throw const RequestCancelled();
+          }
           _session = null;
         }
-        rethrow;
       }
+      // Only an explicit login failure may refresh a saved profile, once.
+      final bearer = await login.attempt(
+        PreloginSite.pan123,
+        _login,
+        token,
+        _signIn,
+      );
+      if (bearer == null) rethrow;
+      if (login.revision != revision) throw const RequestCancelled();
+      final result = await _shareRequest(operation, query, token, json, bearer);
+      if (login.revision != revision) throw const RequestCancelled();
+      _session = (revision, bearer);
+      return result;
     }
   }
 

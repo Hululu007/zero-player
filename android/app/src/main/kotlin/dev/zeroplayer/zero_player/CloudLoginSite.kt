@@ -16,7 +16,8 @@ internal enum class CloudLoginSite(
         "broccoli.uc.cn", "upbigsubs-api.uc.cn"
     ));
 
-    val host: String = URI(home).host
+    private val entry = URI(home)
+    val host: String = entry.host
 
     fun allows(raw: String?, mainFrame: Boolean): Boolean {
         if (raw == null || raw.length > 8192 || '\\' in raw) return false
@@ -24,7 +25,9 @@ internal enum class CloudLoginSite(
         val server = uri.host ?: return false
         if (uri.scheme != "https" || uri.rawUserInfo != null ||
             uri.rawAuthority !in setOf(server, "$server:443")) return false
-        if (mainFrame) return server == host && uri.rawPath in setOf("", "/")
+        if (mainFrame) return server == host && uri.rawPath in setOf("", "/") &&
+            uri.rawFragment.isNullOrEmpty() &&
+            (uri.rawQuery.isNullOrEmpty() || uri.rawQuery == entry.rawQuery)
         return server == host || server == apiHost || server in resources ||
             server in setOf("g.alicdn.com", "o.alicdn.com", "ynuf.aliapp.org",
                 "captcha.alibaba.com", "cf.aliyun.com", "static.alicaptcha.com")

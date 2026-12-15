@@ -7,6 +7,47 @@ import 'package:zero_player/features/publications/data/cloud_shared_file.dart';
 import 'package:zero_player/features/publications/presentation/cloud_search_share_preview.dart';
 
 void main() {
+  testWidgets('An expanded preview reloads when only its link changes', (
+    tester,
+  ) async {
+    final first = Completer<CloudShareListing>();
+    Widget view(String id) => MaterialApp(
+      home: Scaffold(
+        body: CloudSearchSharePreview(
+          hit: CloudSearchHit(
+            title: '资料',
+            link: Uri.https('pan.baidu.com', '/s/$id'),
+            source: 'PanHub',
+            code: 'abcd',
+          ),
+          inspect: (target, _, _) async {
+            if (target.path == '/s/first') return first.future;
+            return (
+              files: [
+                const CloudShareItem((name: 'new.txt', id: '2', bytes: 1), []),
+              ],
+              truncated: false,
+            );
+          },
+          allowed: (_) => true,
+          open: () {},
+        ),
+      ),
+    );
+    await tester.pumpWidget(view('first'));
+    await tester.tap(find.text('资料'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpWidget(view('second'));
+    first.complete((
+      files: [const CloudShareItem((name: 'old.txt', id: '1', bytes: 1), [])],
+      truncated: false,
+    ));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('new.txt'), findsOneWidget);
+    expect(find.textContaining('old.txt'), findsNothing);
+  });
+
   testWidgets(
     'Baidu result loads details on expansion and opens its download page',
     (tester) async {

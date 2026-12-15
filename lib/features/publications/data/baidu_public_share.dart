@@ -299,7 +299,10 @@ final class BaiduPublicShare {
         : _authorizedLink(link, accessToken);
     return PublicationDownload(
       download,
-      scope: _requireDownload,
+      scope: (target) => _requireDownload(
+        target,
+        allowToken: accessToken != null && target == download,
+      ),
       referer: share.page,
       detectGuestQuota: true,
       allowRanges: false,
@@ -395,13 +398,12 @@ final class BaiduPublicShare {
     }
   }
 
-  static void _requireDownload(Uri uri) {
+  static void _requireDownload(Uri uri, {bool allowToken = false}) {
     if (uri.scheme != 'https' ||
         uri.port != 443 ||
         uri.userInfo.isNotEmpty ||
         uri.hasFragment ||
-        (uri.queryParameters.containsKey('access_token') &&
-            uri.host != 'd.pcs.baidu.com') ||
+        (uri.queryParameters.containsKey('access_token') && !allowToken) ||
         !const [
           'pcs.baidu.com',
           'baidupcs.com',

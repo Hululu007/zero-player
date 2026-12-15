@@ -117,16 +117,11 @@ final class PublicationShareResolver {
         token,
         preview: preview,
       ),
-      PublicationShareProvider.lanzou => (
-        files: [
-          for (final file in await _lanzou.inspect(link, code, token))
-            CloudShareItem((
-              name: file.name,
-              id: file.id,
-              bytes: null,
-            ), const []),
-        ],
-        truncated: false,
+      PublicationShareProvider.lanzou => _lanzou.inspectTree(
+        link,
+        code,
+        token,
+        preview: preview,
       ),
       PublicationShareProvider.pan123 => _pan123.inspectTree(
         link,
@@ -199,7 +194,7 @@ final class PublicationShareResolver {
         file.id,
         token,
         (current) => current == file,
-        account: cloudAccounts?.mobile,
+        currentAccount: () => cloudAccounts?.mobile,
       ),
       PublicationShareProvider.tianyi => _tianyi.resolve(
         link,
@@ -207,7 +202,7 @@ final class PublicationShareResolver {
         file.id,
         token,
         (current) => current == file,
-        accessToken: cloudAccounts?.tianyi,
+        currentAccessToken: () => cloudAccounts?.tianyi,
       ),
       _ => throw _unsupported,
     };
@@ -312,7 +307,7 @@ final class PublicationShareResolver {
         candidate.fileId,
         token,
         matches,
-        account: cloudAccounts?.mobile,
+        currentAccount: () => cloudAccounts?.mobile,
       );
     }
     if (provider == PublicationShareProvider.tianyi) {
@@ -322,7 +317,7 @@ final class PublicationShareResolver {
         candidate.fileId,
         token,
         matches,
-        accessToken: cloudAccounts?.tianyi,
+        currentAccessToken: () => cloudAccounts?.tianyi,
       );
     }
     if (provider != PublicationShareProvider.direct) {

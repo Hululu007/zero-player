@@ -161,6 +161,12 @@ void main() {
           'access_token': _access,
         });
         expect(
+          () => download.scope!(
+            redirected.replace(host: 'd.pcs.baidu.com', path: '/other'),
+          ),
+          _problem(PublicationProblem.unsupported),
+        );
+        expect(
           () => download.scope!(redirected),
           _problem(PublicationProblem.unsupported),
         );

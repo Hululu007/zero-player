@@ -37,8 +37,9 @@ final class MobilePublicShare {
     String? id,
     CancellationToken token,
     bool Function(CloudSharedFile) matches, {
-    MobileCloudAccount? account,
+    MobileCloudAccount? Function()? currentAccount,
   }) async {
+    final account = currentAccount?.call();
     final share = _share(link, code);
     final (_, fileId) = splitCloudShareFileId(id);
     String? published;
@@ -76,6 +77,7 @@ final class MobilePublicShare {
       final direct = info['cdnDownloadUrl'] ?? info['cdnDownLoadUrl'];
       if (direct is String && direct.isNotEmpty) return _download(direct);
     }
+    if (account != currentAccount?.call()) throw const RequestCancelled();
     if (account == null) {
       throw const PublicationFailure(PublicationProblem.login);
     }

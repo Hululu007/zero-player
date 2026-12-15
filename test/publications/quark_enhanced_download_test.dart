@@ -72,6 +72,8 @@ void main() {
 
   for (final (behavior, problem) in [
     (_Behavior.changed, PublicationProblem.invalid),
+    (_Behavior.partial200, PublicationProblem.invalid),
+    (_Behavior.probeLength, PublicationProblem.invalid),
     (_Behavior.login, PublicationProblem.login),
   ]) {
     test(
@@ -91,6 +93,9 @@ void main() {
           );
           expect(await directory.list().toList(), isEmpty);
           expect(fixture.issued, 1);
+          if (behavior == _Behavior.probeLength) {
+            expect(fixture.ranges, ['bytes=0-0']);
+          }
         });
       },
     );
@@ -267,7 +272,16 @@ Future<void> _withDownload(
   }
 }
 
-enum _Behavior { retry, whole, changed, login, resume, suspend }
+enum _Behavior {
+  retry,
+  whole,
+  partial200,
+  probeLength,
+  changed,
+  login,
+  resume,
+  suspend,
+}
 
 final class _QuarkFixture {
   _QuarkFixture(this.behavior) {
@@ -342,6 +356,16 @@ final class _QuarkFixture {
       response.statusCode = HttpStatus.forbidden;
     } else if (behavior == _Behavior.login) {
       response.statusCode = HttpStatus.preconditionFailed;
+    } else if (behavior == _Behavior.probeLength) {
+      response.statusCode = HttpStatus.partialContent;
+      response.headers.set(HttpHeaders.contentRangeHeader, 'bytes 0-0/$_total');
+      response.contentLength = 2;
+      response.add([0, 1]);
+    } else if (behavior == _Behavior.partial200) {
+      response.headers.set(HttpHeaders.contentRangeHeader, 'bytes 0-1/$_total');
+      // The declared length alone would pass the whole-file check.
+      response.contentLength = _total;
+      response.add(data);
     } else if (behavior == _Behavior.whole) {
       response.contentLength = _total;
       response.add(data);

@@ -17,6 +17,30 @@ final class LanzouPublicShare {
   LanzouPublicShare(this.http);
   final PublicationHttp http;
 
+  Future<CloudShareListing> inspectTree(
+    Uri link,
+    String? code,
+    CancellationToken token, {
+    bool preview = false,
+  }) async {
+    var truncated = false;
+    final files = await _inspect(
+      link,
+      code,
+      token,
+      GuestShareSession((uri) => uri.host == link.host),
+      limit: preview ? 6 : 128,
+      onLimit: () => truncated = true,
+    );
+    return (
+      files: [
+        for (final file in files)
+          CloudShareItem((name: file.name, id: file.id, bytes: null), const []),
+      ],
+      truncated: truncated,
+    );
+  }
+
   Future<List<LanzouFile>> inspect(
     Uri link,
     String? code,
@@ -34,10 +58,21 @@ final class LanzouPublicShare {
     CancellationToken token,
     GuestShareSession guest, {
     String? requested,
+    int limit = 128,
+    void Function()? onLimit,
   }) async {
     final content = await _page(link, token, guest);
     if (content.contains('filemoreajax.php')) {
-      return _members(link, content, code, token, guest, requested: requested);
+      return _members(
+        link,
+        content,
+        code,
+        token,
+        guest,
+        requested: requested,
+        limit: limit,
+        onLimit: onLimit,
+      );
     }
     final doc = html.parse(content);
     final title = publicationLabel(
@@ -62,6 +97,8 @@ final class LanzouPublicShare {
     CancellationToken token,
     GuestShareSession guest, {
     String? requested,
+    int limit = 128,
+    void Function()? onLimit,
   }) async {
     if (_needsCode(page) && (code == null || code.isEmpty)) {
       throw const PublicationFailure(PublicationProblem.shareCode);
@@ -86,17 +123,22 @@ final class LanzouPublicShare {
       });
       final status = int.tryParse('${list['zt']}');
       final items = list['text'];
-      if (status == 2 || (items is List && items.isEmpty)) break;
+      if (status == 2) break;
       if (status == 3) {
         throw const PublicationFailure(PublicationProblem.shareCode);
       }
       if (status == 4) {
-        if (files.isNotEmpty) break;
+        if (files.isNotEmpty) {
+          onLimit?.call();
+          break;
+        }
         throw const PublicationFailure(PublicationProblem.rateLimit);
       }
       if (status != 1 || items is! List) {
         throw const PublicationFailure(PublicationProblem.unsupported);
       }
+      if (items.isEmpty) break;
+      if (items.length > 128) onLimit?.call();
       final startCount = files.length;
       for (final item in items.take(128).whereType<Map>()) {
         final name = publicationLabel(item['name_all'] ?? item['name']);
@@ -110,10 +152,16 @@ final class LanzouPublicShare {
         final address = link.resolve('/$ref');
         final id = address.path.substring(1);
         files.putIfAbsent(id, () => (name: name, id: id, address: address));
+        if (files.containsKey(requested)) {
+          return files.values.toList(growable: false);
+        }
+        if (files.length >= limit) {
+          onLimit?.call();
+          return files.values.toList(growable: false);
+        }
       }
-      if (files.containsKey(requested) ||
-          files.length == startCount ||
-          files.length >= 128) {
+      if (files.length == startCount || index == 8) {
+        onLimit?.call();
         break;
       }
     }
@@ -305,7 +353,12 @@ final class LanzouPublicShare {
       maxBytes: 256 << 10,
       scope: (target) => _scope(referer, target, api: true),
     );
-    final parsed = jsonDecode(value);
+    final Object? parsed;
+    try {
+      parsed = jsonDecode(value);
+    } on FormatException {
+      throw const PublicationFailure(PublicationProblem.invalid);
+    }
     if (parsed is! Map) {
       throw const PublicationFailure(PublicationProblem.invalid);
     }

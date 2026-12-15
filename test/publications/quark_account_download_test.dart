@@ -58,6 +58,7 @@ void main() {
             _json(response, {
               'list': [
                 {..._file, 'share_fid_token': 'file-ticket'},
+                {..._file, 'share_fid_token': 'file-ticket'},
               ],
             });
           case 'download':

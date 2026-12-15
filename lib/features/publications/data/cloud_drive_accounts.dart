@@ -37,8 +37,17 @@ final class CloudDriveAccounts {
 
   CloudWebSession? _uc;
   CloudWebSession? get uc => _uc;
-  void useUc(String cookie) => _uc = CloudWebSession.parse(cookie, uc: true);
-  void clearUc() => _uc = null;
+  void useUc(String cookie) {
+    final next = CloudWebSession.parse(cookie, uc: true);
+    clearUc();
+    _uc = next;
+  }
+
+  void clearUc() {
+    _uc?.revoke();
+    _uc = null;
+  }
+
   String? _baidu;
   MobileCloudAccount? _mobile;
   String? _tianyi;
@@ -48,9 +57,16 @@ final class CloudDriveAccounts {
   String? get tianyi => _tianyi;
   QuarkAccountSession? get quark => _quark;
 
-  void useQuark(String cookie) => _quark = QuarkAccountSession.parse(cookie);
+  void useQuark(String cookie) {
+    final next = QuarkAccountSession.parse(cookie);
+    clearQuark();
+    _quark = next;
+  }
 
-  void clearQuark() => _quark = null;
+  void clearQuark() {
+    _quark?.revoke();
+    _quark = null;
+  }
 
   void useMobile(String phone, String authorization) {
     if (!validMobileCloudAccount(phone, authorization)) {
