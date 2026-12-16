@@ -93,6 +93,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
   final _failedSources = <String>{};
   final _nextPage = <String, int>{};
   final _failedPage = <String, int>{};
+  final _failureLabels = <String, String>{};
   bool _loadingMore = false;
   final _certificateFailures = <String>{};
   final _certificatePrompts = <String, SourceCertificateFailure>{};
@@ -275,6 +276,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
         _results.clear();
         _nextPage.clear();
         _failedPage.clear();
+        _failureLabels.clear();
         pages.clear();
         _sources.clear();
         _latencies.clear();
@@ -324,6 +326,19 @@ class _BookSearchPageState extends State<BookSearchPage> {
         availableSources: availableSources,
         temporaryCertificates: temporaryCertificates,
         onSourceFailure: (id, error) {
+          if (!mounted || token.isCancelled) return;
+          _failureLabels[id] = switch (error) {
+            SourceCertificateFailure() => 'HTTPS 证书未通过验证',
+            RemoteFailure(status: 403) => '站点拒绝请求（403）',
+            RemoteFailure(status: 404) => '搜索地址已失效（404）',
+            RemoteFailure(status: 429) => '请求过于频繁，请稍后重试（429）',
+            RemoteFailure(status: final int code) => '站点返回 HTTP $code',
+            RemoteFailure(kind: FailureKind.timeout) ||
+            TimeoutException() => '站点响应超时',
+            RemoteFailure() => '网络连接失败',
+            FormatException() => '书源规则或返回内容不兼容',
+            _ => '请求未完成',
+          };
           if (error is SourceCertificateFailure) {
             _certificatePrompts[id] = error;
           }
@@ -351,6 +366,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
                 _failedPage[id] = page;
               } else {
                 _failedPage.remove(id);
+                _failureLabels.remove(id);
                 if (_sources[id]?.source.hasSearchPages == true &&
                     !_query.contains('://') &&
                     update.books.any(
@@ -487,6 +503,56 @@ class _BookSearchPageState extends State<BookSearchPage> {
       _updates.value++;
     });
   }
+
+  Future<void> _showFailures() => showDialog<void>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      title: const Text('未完成搜索的渠道'),
+      content: SizedBox(
+        width: 440,
+        height: 320,
+        child: ListenableBuilder(
+          listenable: Listenable.merge([
+            _updates,
+            widget.repository.policy,
+            widget.repository.sourceRiskChanges,
+          ]),
+          builder: (context, _) {
+            final repository = widget.repository;
+            final ids = _failedSources.where((id) {
+              final entry = _sources[id];
+              return !_metadataStale &&
+                  repository.sourceRisksReady &&
+                  !repository.sourceRiskMutationPending &&
+                  entry != null &&
+                  entry.enabled &&
+                  repository.sourceEntryAllowed(entry);
+            }).toList();
+            return ListView.builder(
+              itemCount: ids.length,
+              itemBuilder: (_, i) {
+                final id = ids[i];
+                final page = _failedPage[id] ?? 1;
+                return ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(_sources[id]!.source.name),
+                  subtitle: Text(
+                    '第 $page 页 · ${_failureLabels[id] ?? "请求未完成"}',
+                  ),
+                );
+              },
+            );
+          },
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialog),
+          child: const Text('关闭'),
+        ),
+      ],
+    ),
+  );
 
   void _retryFailed() {
     if (_busy || _failedSources.isEmpty) return;
@@ -774,8 +840,22 @@ class _BookSearchPageState extends State<BookSearchPage> {
               : '${_cancelled ? '已取消 · ' : ''}$_done / $_total 个渠道 · $count 部作品'
                     '${_failedSources.isEmpty ? '' : ' · ${_failedSources.length} 个渠道失败'}'),
     ),
+    onTap: !_busy && widget.kind == BookKind.text && _failedSources.isNotEmpty
+        ? _showFailures
+        : null,
     trailing: !_busy && _failedSources.isNotEmpty
-        ? TextButton(onPressed: _retryFailed, child: const Text('重试失败渠道'))
+        ? Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.kind == BookKind.text)
+                IconButton(
+                  tooltip: '查看失败原因',
+                  onPressed: _showFailures,
+                  icon: const Icon(Icons.info_outline),
+                ),
+              TextButton(onPressed: _retryFailed, child: const Text('重试失败渠道')),
+            ],
+          )
         : null,
   );
 

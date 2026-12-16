@@ -48,6 +48,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('已找到的星际小说'), findsOneWidget);
       expect(find.text('重试失败渠道'), findsOneWidget);
+      await tester.tap(find.byTooltip('查看失败原因'));
+      await tester.pumpAndSettle();
+      expect(find.text('未完成搜索的渠道'), findsOneWidget);
+      expect(find.textContaining('第 1 页'), findsOneWidget);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
 
       final added = _featured('added.test', '新启用的星际小说');
       await repo.saveSource(failed, {'enabled': false});

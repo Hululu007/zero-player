@@ -1,6 +1,25 @@
 part of 'books_repository.dart';
 
 extension BookCatalogVisibility on BooksRepository {
+  Future<T> withNovelRequest<T>(
+    CancellationToken token,
+    Future<T> Function(CancellationToken active) action,
+  ) => _withModuleRequest(BookKind.text, token, action);
+
+  bool novelServiceAllowed(String host) =>
+      kindAllowed(BookKind.text) &&
+      sourceRisksReady &&
+      !sourceRiskMutationPending &&
+      !policy.supervision.enabled &&
+      !policy.supervision.corrupted &&
+      !quarantinedBookHost(host) &&
+      !_sourceAccess.assessedQuarantined('', host) &&
+      policy.textAllowed(host) &&
+      !(policy.filterAdult &&
+          (knownAdultHost(host) ||
+              adultBookHost(host) ||
+              _sourceAccess.assessedAdult('', host)));
+
   /// Evaluates one catalog snapshot without opening chapter bodies.
   List<BookChapter> visibleCatalogChapters(
     Book book,
@@ -17,6 +36,24 @@ extension BookCatalogVisibility on BooksRepository {
 }
 
 extension _BookRepositoryRequestPolicy on BooksRepository {
+  List<BookChapter> _visibleSavedCatalog(Book book, List<BookChapter> saved) {
+    final source = _sourceAccess.entry(book.sourceId)?.source;
+    final pagination =
+        source?.legado?.rules['nextContent'] ?? source?.rules['nextContent'];
+    // Older shelf entries predate chapter boundary hints. Rebuild from the
+    // complete order before hiding any chapter, without touching storage.
+    final needBoundaries =
+        book.kind == BookKind.text &&
+        saved.length > 1 &&
+        pagination != null &&
+        pagination.isNotEmpty &&
+        saved.first.nextChapterId == null;
+    final catalog = needBoundaries
+        ? withChapterBoundaries(List.of(saved))
+        : saved;
+    return visibleCatalogChapters(book, catalog);
+  }
+
   String? _catalogReparseRevision(Book book, BookShelfEntry? saved) {
     const current = 'yingsx-page-index-v1';
     final entry = _sourceAccess.entry(book.sourceId);

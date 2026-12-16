@@ -29,6 +29,11 @@ String normalizeYuqueBookList(String html) {
   if (utf8.encode(html).length > 2 * 1024 * 1024) {
     throw const FormatException('语雀书单页面超过大小限制');
   }
+  final decoded = yuquePageData(html);
+  return _normalizedList(decoded);
+}
+
+Map yuquePageData(String html) {
   final matches = _appDataPrefix.allMatches(html).take(2).toList();
   if (matches.length != 1) throw const FormatException('语雀书单数据入口不唯一');
   final start = matches.single.end;
@@ -61,7 +66,12 @@ String normalizeYuqueBookList(String html) {
   } on ArgumentError {
     throw const FormatException('语雀书单数据编码无效');
   }
-  if (decoded is! Map || decoded['book'] is! Map) {
+  if (decoded is! Map) throw const FormatException('语雀页面数据格式无效');
+  return decoded;
+}
+
+String _normalizedList(Map decoded) {
+  if (decoded['book'] is! Map) {
     throw const FormatException('语雀书单数据格式无效');
   }
   final book = decoded['book'] as Map;

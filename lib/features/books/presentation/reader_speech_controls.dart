@@ -4,7 +4,7 @@ import '../../../core/network/cancellation_token.dart';
 import '../application/reader_offline_speech.dart';
 import 'reader_style.dart';
 
-enum ReaderSpeechMode { system, localSynthesis, configured }
+enum ReaderSpeechMode { system, localSynthesis, configured, online }
 
 typedef ReaderSpeechSetup = ({
   bool highlight,
@@ -120,6 +120,7 @@ Future<ReaderSpeechMode?> chooseReaderSpeechMode(
   BuildContext context, {
   String? voice,
   bool configured = false,
+  bool online = false,
   String configuredLabel = 'AI 朗读选区',
   required Listenable accessChanges,
   required bool Function() allowed,
@@ -152,6 +153,11 @@ Future<ReaderSpeechMode?> chooseReaderSpeechMode(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [const Text('本机合成朗读'), Text('$voice · 按句播放')],
               ),
+            ),
+          if (online)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(dialog, ReaderSpeechMode.online),
+              child: const Text('在线朗读 · 选择音色'),
             ),
           if (configured)
             SimpleDialogOption(

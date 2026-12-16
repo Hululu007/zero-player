@@ -1,0 +1,329 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zero_player/app/app_services.dart';
+import 'package:zero_player/core/network/cancellation_token.dart';
+import 'package:zero_player/core/persistence/app_database.dart';
+import 'package:zero_player/features/books/application/legado_online_speech.dart';
+import 'package:zero_player/features/books/data/book_import.dart';
+import 'package:zero_player/features/books/data/legado/legado_speech_engine.dart';
+import 'package:zero_player/features/books/data/legado/legado_worker.dart';
+import 'package:zero_player/features/books/domain/book.dart';
+import 'package:zero_player/features/books/domain/legado_packages.dart';
+import 'package:zero_player/features/supervision/domain/supervision_rules.dart';
+
+import '../../test_support/publication_catalogue_fixture.dart';
+import '../../test_support/verified_temp_directory.dart';
+
+const _voice = {
+  'name': '示例音色',
+  'url':
+      'https://voice.example/tts?text={{java.encodeURI(java.encodeURI(speakText))}}',
+};
+const _feed = {
+  'sourceName': '目录',
+  'sourceUrl': 'https://legado.aoaostar.com',
+  'ruleArticles': 'id.content@h3',
+  'ruleTitle': 'a@textNodes',
+  'ruleLink': 'a@href',
+};
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test('only typed, fixed public release files are recognized', () {
+    expect(LegadoPackage.values.map((f) => f.id).toSet(), hasLength(14));
+    for (final file in LegadoPackage.values) {
+      expect(LegadoPackage.match(file.url()), file);
+      expect(LegadoPackage.match(file.url(pages: true)), file);
+      expect(
+        LegadoPackage.match(file.url().replace(host: 'mirror.example')),
+        isNull,
+      );
+    }
+  });
+  test(
+    'subscription directory keeps supported data and ignores unrelated links',
+    () async {
+      final source = parseBookSourceRecord(_feed);
+      final page = await runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.articles,
+          input:
+              '<ul><li><p>书源</p><ul><li><a href="/sources/71e56d4f.json">访问</a></li><li>更新于今天</li></ul></li>'
+              '<li><p>未知</p><ul><li><a href="https://other.example/sources/71e56d4f.json">访问</a></li></ul></li></ul>',
+        ),
+        CancellationToken(),
+      );
+      expect(page.chapters.single.body, contains('更新于今天'));
+    },
+  );
+  test('wiki only exposes visible docs in the public collection', () async {
+    final source = parseBookSourceRecord({
+      ..._feed,
+      'sourceUrl': 'https://www.yuque.com/legado/wiki',
+    });
+    final data = Uri.encodeComponent(
+      jsonEncode({
+        'book': {
+          'namespace': 'legado/wiki',
+          'public': 1,
+          'toc': [
+            {'type': 'DOC', 'title': '介绍', 'url': 'intro', 'visible': 1},
+            {'type': 'DOC', 'title': '隐藏', 'url': 'hidden', 'visible': 0},
+            {'type': 'DOC', 'title': '越界', 'url': '../other', 'visible': 1},
+          ],
+        },
+      }),
+    );
+    final page = await runLegadoJob(
+      LegadoJob(
+        source,
+        source.endpoint,
+        LegadoOperation.articles,
+        input:
+            '<script>window.appData = JSON.parse(decodeURIComponent("$data"))</script>',
+      ),
+      CancellationToken(),
+    );
+    expect(page.chapters.single.uri.path, '/legado/wiki/intro');
+  });
+  test(
+    'DUI requests override the placeholder voice and preserve text encoding',
+    () {
+      final engine = LegadoSpeechEngine.parse({
+        'name': '示例',
+        'url':
+            'https://dds.dui.ai/runtime/v1/synthesize?voiceId=default&text={{java.encodeURI(java.encodeURI(speakText))}}&voiceId=selected',
+      });
+      final uri = engine.request('春&秋').uri;
+      expect(uri.queryParametersAll['voiceId'], ['selected']);
+      expect(uri.queryParameters['text'], Uri.encodeComponent('春&秋'));
+    },
+  );
+  test(
+    'voice expressions encode text once per declared level, skip login and unsupported records',
+    () async {
+      final parsed = await parseLegadoVoices(
+        jsonEncode([
+          _voice,
+          _voice,
+          {..._voice, 'header': '{"Authorization":"Bearer "}'},
+          {..._voice, 'loginUrl': '/login'},
+          {
+            ..._voice,
+            'url': 'https://voice.example/tts?text={{someJS(speakText)}}',
+          },
+          {..._voice, 'url': 'https://127.0.0.1/?text={{speakText}}'},
+          {
+            ..._voice,
+            'url': 'https://voice.example/?token=example&text={{speakText}}',
+          },
+        ]),
+      );
+      expect(parsed.skipped, 6);
+      expect(
+        parsed.voices.single.request('一&二').uri.queryParameters['text'],
+        Uri.encodeComponent('一&二'),
+      );
+      final post = LegadoSpeechEngine.parse({
+        'name': '表单',
+        'url':
+            'http://voice.example/api,{"method":"POST","body":"text={{speakText}}&speed={{(speakSpeed + 5) / 10 + 4}}"}',
+      });
+      expect(post.request('一&二').form, {'text': '一&二', 'speed': '5.0'});
+      expect(post.endpoint.scheme, 'https');
+      await expectLater(
+        decodeOnlineSpeech(Uint8List(20), CancellationToken()),
+        throwsFormatException,
+      );
+    },
+  );
+  test(
+    'GitHub subscription, refresh, search, offline download and revocable voice session',
+    () async {
+      final root = await VerifiedTempDirectory.create('legado-http-');
+      var version = 1;
+      var empty = false;
+      try {
+        await HttpOverrides.runWithHttpOverrides(
+          () => withPublicationCatalogue(
+            (server) async {
+              final services = AppServices.scoped(
+                root.directory,
+                AppDatabase.memory(),
+              );
+              try {
+                await services.settings.load();
+                await services.supervision.load();
+                final repo = services.books;
+                final token = CancellationToken();
+                final link = LegadoPackage.curated.url().toString();
+                final batch = await repo.subscribe(link, token);
+                expect(batch.parsed.sources, hasLength(1));
+                expect(batch.changes.added, 1);
+                final source = batch.parsed.sources.single;
+                expect(
+                  (await repo.sources(BookKind.text))
+                      .singleWhere((entry) => entry.source.id == source.id)
+                      .enabled,
+                  isFalse,
+                );
+                await repo.saveSource(source, {
+                  'enabled': true,
+                  'favorite': true,
+                });
+                version = 2;
+                expect((await repo.subscribe(link, token)).changes.updated, 1);
+                expect((await repo.subscriptions()).single.count, 1);
+                final result = await repo.find(
+                  BookKind.text,
+                  '春',
+                  token,
+                  sourceId: source.id,
+                  searchPages: {source.id: 2},
+                );
+                final book = result.books.single;
+                expect(book.title, '春2');
+                final chapter = (await repo.chapters(book, token)).first;
+                await repo.download(book, chapter, token);
+                expect(
+                  (await repo.offlineText(book, chapter, token)).body,
+                  '甲\n\n乙',
+                );
+                expect(
+                  server.requests.where((uri) => uri.path == '/second'),
+                  isEmpty,
+                );
+
+                final catalog = OnlineBookVoices(repo);
+                final pack = LegadoPackage.sanwuTts;
+                final loaded = await catalog.load(pack.url(), token);
+                final voice = loaded.voices.single;
+                expect((await catalog.installed())[pack]!.single.id, voice.id);
+                empty = true;
+                await expectLater(
+                  catalog.load(pack.url(), token),
+                  throwsFormatException,
+                );
+                expect((await catalog.installed())[pack], hasLength(1));
+                final sharing = services.externalSharingPolicy;
+                await sharing.load();
+                OnlineSpeechSession session() => OnlineSpeechSession(
+                  repo,
+                  book,
+                  chapter,
+                  voice,
+                  sharing,
+                  () => true,
+                );
+                await expectLater(
+                  session().synthesize('示例', token),
+                  throwsA(isA<ContentBlocked>()),
+                );
+                expect(
+                  server.requests.where((uri) => uri.host == 'voice.example'),
+                  isEmpty,
+                );
+                final target = OnlineSpeechSession.target(voice);
+                await sharing.setConsent(target, true);
+                final active = session();
+                expect(
+                  (await active.synthesize(
+                    '示例',
+                    token,
+                  )).duration.inMilliseconds,
+                  100,
+                );
+                await sharing.setConsent(target, false);
+                expect(active.allowed(), isFalse);
+                await catalog.remove(pack);
+                expect(await catalog.installed(), isEmpty);
+              } finally {
+                await services.close();
+              }
+            },
+            extraHosts: {'raw.githubusercontent.com', 'voice.example'},
+            respond: (request) async {
+              final response = request.response;
+              final path = request.uri.path;
+              if (path == '/tts') {
+                response.headers.contentType = ContentType('audio', 'wav');
+                response.add(_wave());
+              } else if (path.endsWith('.json')) {
+                response.headers.contentType = ContentType.json;
+                response.write(
+                  jsonEncode(
+                    path.endsWith('19db2f5e.json')
+                        ? (empty ? [] : [_voice])
+                        : [
+                            _feed,
+                            {
+                              'bookSourceName': '样本$version',
+                              'bookSourceUrl':
+                                  'https://catalogue.fixture.example',
+                              'searchUrl': '/search?page={{page}}&q={{key}}',
+                              'ruleSearch': {
+                                'bookList': 'li',
+                                'name': 'a@text',
+                                'bookUrl': 'a@href',
+                              },
+                              'ruleToc': {
+                                'chapterList': 'a',
+                                'chapterName': 'text',
+                                'chapterUrl': 'href',
+                              },
+                              'ruleContent': {
+                                'content': 'p@text',
+                                'nextContentUrl': 'a@href',
+                              },
+                            },
+                          ],
+                  ),
+                );
+              } else {
+                response.headers.contentType = ContentType.html;
+                response.write(switch (path) {
+                  '/search' =>
+                    '<li><a href="/toc">春${request.uri.queryParameters['page']}</a></li>',
+                  '/toc' => '<a href="/first">一</a><a href="/second">二</a>',
+                  '/first' => '<p>甲</p><a href="/more">下一页</a>',
+                  '/more' => '<p>乙</p><a href="/second">下一页</a>',
+                  _ => '<p>不应请求</p>',
+                });
+              }
+              await response.close();
+            },
+          ),
+          _TestNetwork(),
+        );
+      } finally {
+        await root.delete();
+      }
+    },
+  );
+}
+
+class _TestNetwork extends HttpOverrides {}
+
+Uint8List _wave() {
+  final buffer = Uint8List(1644);
+  ByteData.sublistView(buffer)
+    ..setUint32(0, 0x52494646)
+    ..setUint32(4, 1636, Endian.little)
+    ..setUint32(8, 0x57415645)
+    ..setUint32(12, 0x666d7420)
+    ..setUint32(16, 16, Endian.little)
+    ..setUint16(20, 1, Endian.little)
+    ..setUint16(22, 1, Endian.little)
+    ..setUint32(24, 8000, Endian.little)
+    ..setUint32(28, 16000, Endian.little)
+    ..setUint16(32, 2, Endian.little)
+    ..setUint16(34, 16, Endian.little)
+    ..setUint32(36, 0x64617461)
+    ..setUint32(40, 1600, Endian.little);
+  return buffer;
+}

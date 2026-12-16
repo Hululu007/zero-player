@@ -285,6 +285,11 @@ extension _BookRepositoryDiscovery on BooksRepository {
       );
       request.check();
       return found;
+    } on RequestCancelled {
+      if (!parent.isCancelled && deadline != null && !deadline.isActive) {
+        throw const RemoteFailure(FailureKind.timeout, '搜索超时');
+      }
+      rethrow;
     } finally {
       deadline?.cancel();
       unlink();

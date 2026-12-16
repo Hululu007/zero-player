@@ -33,6 +33,7 @@ import '../../supervision/domain/supervision_rules.dart';
 import '../application/book_category_policy.dart';
 import '../domain/book.dart';
 import '../domain/book_search.dart';
+import '../domain/legado_packages.dart';
 import '../domain/book_source_risk.dart';
 import '../domain/legado_source.dart';
 import 'aoaostar_book_catalog.dart';
@@ -671,8 +672,11 @@ final class BooksRepository {
     String address,
     CancellationToken token, {
     BookKind kind = BookKind.text,
-  }) =>
-      _withModuleRequest(kind, token, (active) => _subscribe(address, active));
+  }) => _withModuleRequest(
+    kind,
+    token,
+    (active) => _subscribe(address, active, kind),
+  );
 
   Future<List<BookSourceSubscription>> subscriptions() async {
     if (policy.supervision.enabled || policy.supervision.corrupted) return [];
@@ -807,12 +811,7 @@ final class BooksRepository {
         saved.chapters.isNotEmpty &&
         !refresh &&
         catalogRevision == null) {
-      return saved.chapters
-          .where(
-            (c) =>
-                policy.textAllowed(c.title) && _chapterTargetAllowed(book, c),
-          )
-          .toList();
+      return _visibleSavedCatalog(book, saved.chapters);
     }
     final source = await _active(book);
     final fresh = await _guardedBookChapters(source, book, token);

@@ -77,6 +77,7 @@ extension _BookRepositorySourceChanges on BooksRepository {
   Future<({BookSourceImport parsed, BookImportChanges changes})> _subscribe(
     String address,
     CancellationToken token,
+    BookKind kind,
   ) async {
     _requireSubscriptionAccess();
     final uri = bookSourceLink(address);
@@ -91,7 +92,9 @@ extension _BookRepositorySourceChanges on BooksRepository {
             !(policy.filterAdult && knownAdultHost(host));
       }).load(uri, token);
       token.check();
-      final parsed = await parseBookSourcesOffThread(input);
+      final file = kind == BookKind.text ? LegadoPackage.match(uri) : null;
+      final all = await parseBookSourcesOffThread(input);
+      final parsed = file == null ? all : _novelPackage(file, all);
       token.check();
       if (parsed.sources.isEmpty) {
         throw FormatException('没有可导入来源${parsed.issueSummary}');
@@ -105,6 +108,27 @@ extension _BookRepositorySourceChanges on BooksRepository {
     } finally {
       _refreshingSubscriptions.remove(id);
     }
+  }
+
+  BookSourceImport _novelPackage(LegadoPackage file, BookSourceImport all) {
+    if (file.kind == LegadoPackageKind.speech) {
+      throw const FormatException('请从在线朗读引擎中加载音色');
+    }
+    final samples = all.sources
+        .where(
+          (source) =>
+              source.kind == BookKind.text &&
+              source.legado != null &&
+              (file.kind == LegadoPackageKind.rss
+                  ? source.format == BookFormat.feed
+                  : source.format == BookFormat.html),
+        )
+        .toList();
+    final omitted = all.sources.length - samples.length;
+    return BookSourceImport(samples, all.duplicates, {
+      ...all.issues,
+      if (omitted > 0) '非本类来源': omitted,
+    });
   }
 
   Future<BookImportChanges> _importSources(

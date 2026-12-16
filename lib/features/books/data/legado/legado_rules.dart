@@ -107,6 +107,15 @@ final class LegadoRules {
   }
 
   Object? script(String code, Object? value) {
+    final literal = code.trim();
+    if (source.legado!.library.isEmpty &&
+        literal.length >= 2 &&
+        ((literal.startsWith("'") && literal.endsWith("'")) ||
+            (literal.startsWith('"') && literal.endsWith('"'))) &&
+        !literal.substring(1, literal.length - 1).contains(literal[0]) &&
+        !literal.contains(r'\')) {
+      return literal.substring(1, literal.length - 1);
+    }
     final budget = LegadoScriptBudget();
     return runLegadoScript(
       code,

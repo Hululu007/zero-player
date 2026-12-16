@@ -11,6 +11,9 @@ import '../../../core/network/document_client.dart';
 import '../../supervision/domain/adult_source_evidence.dart';
 import '../../supervision/presentation/sensitive_action.dart';
 import '../application/book_site_checks.dart';
+import '../application/legado_online_speech.dart';
+import '../domain/legado_packages.dart';
+import '../data/book_source_links.dart';
 import '../../../core/channel_profile.dart';
 import '../data/aoaostar_book_catalog.dart';
 import '../data/book_import.dart';
@@ -29,8 +32,9 @@ import '../domain/book_source_risk.dart';
 import 'book_links.dart';
 
 part 'book_source_group_management.dart';
+part 'book_github_sources.dart';
 
-enum _SourceAction { catalog, file, link, feed, exportRules }
+enum _SourceAction { github, catalog, file, link, feed, exportRules }
 
 final class BookSourcesPage extends StatefulWidget {
   const BookSourcesPage({
@@ -390,27 +394,6 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
     );
   });
 
-  Future<void> _importAddress() async {
-    final address = await _prompt('Legado 导入链接、来源 JSON 或源仓库详情页', limit: 4096);
-    if (!mounted || address == null || address.isEmpty) return;
-    final url = Uri.tryParse(address);
-    if (url != null &&
-        url.scheme == 'https' &&
-        url.userInfo.isEmpty &&
-        ((url.host == 'github.com' &&
-                const {
-                  '/aoaostar/legado',
-                  '/aoaostar/legado/',
-                  '/aoaostar/legado/tree/release',
-                }.contains(url.path)) ||
-            (url.host == 'legado.aoaostar.com' &&
-                const {'', '/'}.contains(url.path)))) {
-      await _importCatalog();
-      return;
-    }
-    await _subscribe(address);
-  }
-
   Future<void> _importCatalog() => _run(() async {
     final catalog = await AoaoStarBookCatalog.load();
     if (!mounted) return;
@@ -533,7 +516,10 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
                     itemBuilder: (context, index) {
                       final entry = shown[index];
                       return ListTile(
-                        title: Text(entry.url.host),
+                        title: Text(
+                          LegadoPackage.match(entry.url)?.name ??
+                              entry.url.host,
+                        ),
                         subtitle: Text(
                           '${entry.url.path}\n最近核对 ${entry.count} 个源',
                           maxLines: 3,
@@ -1199,6 +1185,7 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
         enabled: !_busy,
         icon: const Icon(Icons.more_vert),
         onSelected: (action) => switch (action) {
+          _SourceAction.github => _github(),
           _SourceAction.catalog => _importCatalog(),
           _SourceAction.file => _import(),
           _SourceAction.link => _importAddress(),
@@ -1206,6 +1193,11 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
           _SourceAction.exportRules => _exportRules(),
         },
         itemBuilder: (_) => [
+          if (widget.kind == BookKind.text)
+            const PopupMenuItem(
+              value: _SourceAction.github,
+              child: Text('从 GitHub 加载书源、订阅和朗读'),
+            ),
           if (fullChannels && widget.kind != BookKind.comic)
             const PopupMenuItem(
               value: _SourceAction.catalog,

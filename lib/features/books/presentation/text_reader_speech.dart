@@ -111,14 +111,62 @@ extension _TextReaderSpeech on _BookReaderPageState {
           )
         : null;
     if (!mounted || !allowed()) return;
+    final online = <LegadoSpeechEngine>[];
+    if (chapterMode == null &&
+        !private &&
+        widget.workReading == null &&
+        !widget.offlineOnly &&
+        widget.book.kind == BookKind.text &&
+        widget.book.sourceId != 'local' &&
+        _books.modelSharingPolicy != null) {
+      try {
+        final packs = await OnlineBookVoices(_books).installed();
+        online.addAll(packs.values.expand((items) => items));
+      } on Exception {
+        // An unavailable engine catalog must not prevent offline playback.
+      }
+    }
+    if (!mounted || !allowed()) return;
     final mode = await _chooseDisplayedSpeechMode(
       chapterMode,
       cache?.provider.voice.label,
       protocol != null,
       current,
       selected: end != null,
+      online: online.isNotEmpty,
     );
-    if (mode == null || !allowed()) return;
+    if (!mounted || mode == null || !allowed()) return;
+    if (mode == ReaderSpeechMode.online) {
+      try {
+        final session = await chooseOnlineVoice(
+          context,
+          _books,
+          widget.book,
+          chapter,
+          online,
+          current,
+          allowed,
+          selected: end != null,
+        );
+        if (session == null || !session.allowed()) return;
+        await _playReaderSpeech(
+          body: body,
+          from: from,
+          end: end,
+          access: token,
+          allowed: session.allowed,
+          prepareClip: session.synthesize,
+          maxChunkLength: 32,
+          startPaused: startPaused,
+          stopAt: stopAt,
+        );
+      } on FormatException catch (error) {
+        if (allowed()) _readerNotice(error.message);
+      } on Exception {
+        if (allowed()) _readerNotice('暂时无法开始在线朗读');
+      }
+      return;
+    }
     if (mode == ReaderSpeechMode.configured) {
       if (protocol == null) {
         _readerNotice('本章当前没有可用的 AI 朗读配置');
@@ -196,13 +244,15 @@ extension _TextReaderSpeech on _BookReaderPageState {
     bool configured,
     bool Function() current, {
     required bool selected,
+    required bool online,
   }) async {
     if (chapterMode != null) return chapterMode;
-    if (voice == null && !configured) return ReaderSpeechMode.system;
+    if (voice == null && !configured && !online) return ReaderSpeechMode.system;
     return chooseReaderSpeechMode(
       context,
       voice: voice,
       configured: configured,
+      online: online,
       configuredLabel: selected ? 'AI 朗读选区' : 'AI 朗读当前位置',
       allowed: current,
       accessChanges: _excerptChanges,

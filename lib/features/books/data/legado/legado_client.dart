@@ -12,6 +12,7 @@ import 'legado_request.dart';
 import 'kuwo_discovery.dart';
 import 'legado_rule_tokens.dart';
 import 'legado_script.dart';
+import 'legado_subscription.dart';
 import 'legado_worker.dart';
 import 'yuque_book_list.dart';
 
@@ -449,6 +450,7 @@ final class LegadoBookClient {
   }) async {
     if (chapter.body.isNotEmpty) return chapter.body;
     if (source.format == BookFormat.feed &&
+        !isWikiArticle(source, chapter.uri) &&
         (source.legado!.rules['content'] ?? '').isEmpty) {
       final series =
           book ??

@@ -15,6 +15,7 @@ import 'legado_request.dart';
 import 'legado_rule_tokens.dart';
 import 'legado_rules.dart';
 import 'legado_script.dart';
+import 'legado_subscription.dart';
 
 enum LegadoOperation {
   address,
@@ -430,7 +431,9 @@ final class _LegadoEvaluation {
       );
     }
     return LegadoPage(
-      chapters: result.values.toList(),
+      chapters: result.isEmpty
+          ? publishedSubscription(source, job.uri, root, job.input)
+          : result.values.toList(),
       links: _links('nextArticles', root),
     );
   }
@@ -438,6 +441,9 @@ final class _LegadoEvaluation {
   LegadoPage _content() {
     final root = evaluator.root;
     final rule = rules['content'] ?? '';
+    if (rule.isEmpty && isWikiArticle(source, job.uri)) {
+      return LegadoPage(content: publicWikiText(job.uri, job.input));
+    }
     final body = evaluator.field(rule, root, long: true);
     final links = _links('nextContent', root);
     final content = job.page == 1 && links.isEmpty ? _cleanContent(body) : body;
