@@ -24,6 +24,11 @@ class CloudLoginActivity : Activity() {
     private var cookies: CookieManager? = null
     @Volatile private var closing = false
     private var prompt: AlertDialog? = null
+    private lateinit var status: TextView
+    private lateinit var retry: Button
+    private lateinit var confirmButton: Button
+    private var loadId = 0
+    private var loading = false
     private val expiresAt = SystemClock.elapsedRealtime() + 300_000
     private fun expired() = SystemClock.elapsedRealtime() >= expiresAt
 
@@ -92,16 +97,12 @@ class CloudLoginActivity : Activity() {
             javaScriptCanOpenWindowsAutomatically = false
             domStorageEnabled = true
             javaScriptEnabled = true
-            useWideViewPort = true
-            loadWithOverviewMode = true
+            useWideViewPort = false
+            loadWithOverviewMode = false
             builtInZoomControls = true
             displayZoomControls = false
             userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
                 "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
-        }
-        // UC positions the login panel on the right of a fixed-width desktop layout.
-        if (site == CloudLoginSite.uc) {
-            web.setInitialScale((resources.displayMetrics.widthPixels * 100 / 1280).coerceIn(30, 150))
         }
         web.setDownloadListener { _, _, _, _, _ -> }
         web.webViewClient = object : WebViewClient() {
@@ -115,15 +116,22 @@ class CloudLoginActivity : Activity() {
             }
 
             override fun onPageStarted(view: WebView, url: String?, icon: Bitmap?) {
+                view.visibility = View.INVISIBLE
                 if (!site.allows(url, true)) {
                     view.stopLoading()
                     unavailable()
+                    return
                 }
+                loading = true
+                val id = ++loadId
+                timer.postDelayed({
+                    if (id == loadId && loading) failed("登录表单加载超时，请检查网络后重试。")
+                }, 30_000)
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
-                if (!closing && site == CloudLoginSite.uc && site.allows(url, true)) {
-                    view.post { if (!closing) view.scrollTo(Int.MAX_VALUE, 0) }
+                if (loading && site.allows(url, true)) {
+                    showForm(view, loadId)
                 }
             }
 
@@ -138,7 +146,18 @@ class CloudLoginActivity : Activity() {
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-                if (request.isForMainFrame) unavailable()
+                if (isLoginDocument(request)) {
+                    failed(when (error.errorCode) {
+                        ERROR_HOST_LOOKUP -> "无法解析登录站点，请检查网络或 DNS。"
+                        ERROR_TIMEOUT -> "连接登录站点超时，请稍后重试。"
+                        ERROR_FAILED_SSL_HANDSHAKE -> "无法建立安全连接，请检查系统时间和网络。"
+                        else -> "无法连接登录站点，请检查网络后重试。"
+                    })
+                }
+            }
+
+            override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, error: WebResourceResponse) {
+                if (isLoginDocument(request)) failed("登录站点返回 HTTP ${error.statusCode}，请稍后重试。")
             }
         }
         val column = LinearLayout(this).apply {
@@ -151,23 +170,75 @@ class CloudLoginActivity : Activity() {
             }
         }
         column.addView(TextView(this).apply {
-            text = "  ${site.host} · 可双指缩放，5 分钟后关闭"
+            text = "  ${site.host} · 官方登录 · 5 分钟后关闭"
             textSize = 15f
         })
+        status = TextView(this).apply {
+            textSize = 15f
+            setPadding(28, 28, 28, 28)
+        }
+        column.addView(status)
+        retry = Button(this).apply {
+            text = "重新加载登录表单"
+            setOnClickListener { load(web) }
+        }
+        column.addView(retry)
         column.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
         column.addView(LinearLayout(this).apply {
             addView(Button(context).apply {
                 text = "取消"
                 setOnClickListener { finish() }
             })
-            addView(Button(context).apply {
+            confirmButton = Button(context).apply {
                 text = "登录完成，允许本次使用"
                 filterTouchesWhenObscured = true
                 setOnClickListener { confirm(web) }
-            }, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            addView(confirmButton, LinearLayout.LayoutParams(0, -2, 1f))
         })
         setContentView(column)
+        load(web)
+    }
+
+    private fun isLoginDocument(request: WebResourceRequest) =
+        request.isForMainFrame || (request.url.host == site.formHost &&
+            request.url.path == "/cas/custom/login")
+
+    private fun load(web: WebView) {
+        if (closing || expired()) return finish()
+        web.visibility = View.INVISIBLE
+        confirmButton.isEnabled = false
+        status.text = "正在加载官方登录表单…"
+        status.visibility = View.VISIBLE
+        retry.visibility = View.GONE
         web.loadUrl(site.home)
+    }
+
+    private fun failed(message: String) {
+        if (closing || isDestroyed) return
+        ++loadId
+        loading = false
+        page?.visibility = View.INVISIBLE
+        confirmButton.isEnabled = false
+        status.text = message
+        status.visibility = View.VISIBLE
+        retry.visibility = View.VISIBLE
+    }
+
+    private fun showForm(web: WebView, id: Int) {
+        if (closing || expired() || page !== web || !loading || id != loadId ||
+            !site.allows(web.url, true)) return
+        web.evaluateJavascript(site.panelScript()) { ready ->
+            if (closing || expired() || page !== web || !loading || id != loadId) return@evaluateJavascript
+            if (ready == "true" && site.allows(web.url, true)) {
+                loading = false
+                status.visibility = View.GONE
+                confirmButton.isEnabled = true
+                web.visibility = View.VISIBLE
+            } else {
+                timer.postDelayed({ showForm(web, id) }, 400)
+            }
+        }
     }
 
     override fun onPause() {

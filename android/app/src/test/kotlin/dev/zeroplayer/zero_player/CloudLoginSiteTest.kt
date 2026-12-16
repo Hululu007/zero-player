@@ -4,6 +4,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CloudLoginSiteTest {
+    @Test fun verificationResourcesCannotBeOpenedAsPages() {
+        for (site in CloudLoginSite.entries) {
+            for (host in listOf(site.formHost, "gd0da3.captcha-open.aliyuncs.com",
+                "upload.captcha-open.aliyuncs.com", "cloudauth-device-dualstack.cn-shanghai.aliyuncs.com")) {
+                assertTrue(site.allows("https://$host/", false))
+                assertFalse(site.allows("https://$host/", true))
+                assertFalse(site.allows("https://$host.example.org/", false))
+            }
+            assertFalse(site.allows("https://other.captcha-open.aliyuncs.com/", false))
+            assertFalse(site.allows("https://g.alicdn.com/banner.webp?size=large", false))
+            assertFalse(site.allows("https://g.alicdn.com/movie.mp4", false))
+            assertTrue(site.allows("https://g.alicdn.com/login.js", false))
+        }
+    }
+
     @Test fun onlyTheFixedDriveCanOpenAsAPage() {
         assertNull(CloudLoginSite.from("https://example.org"))
         for (site in CloudLoginSite.entries) {
