@@ -1,7 +1,7 @@
 part of 'books_repository.dart';
 
-/// The archive stays in memory. Only exact, ordered and unique catalogue
-/// matches can be committed, with the URL that actually supplied the text.
+/// One verified TXT file. Chapter IDs preserve catalog order and the
+/// original download URL is recorded even for chapters with repeated titles.
 final class DirectBookText {
   DirectBookText._(
     this._repository,
@@ -16,36 +16,86 @@ final class DirectBookText {
   final BookDownloadLease _lease;
   final Map<String, String> _bodies;
 
-  Future<void> save(BookChapter chapter, CancellationToken token) async {
+  Iterable<List<BookChapter>> batches(List<BookChapter> chapters) sync* {
+    var batch = <BookChapter>[];
+    var length = 0;
+    for (final chapter in chapters) {
+      final size = _bodies[chapter.id]!.length;
+      if (batch.length == BookStoreTextBatch.chapterLimit ||
+          batch.isNotEmpty && length + size > 256 * 1024) {
+        yield batch;
+        batch = [];
+        length = 0;
+      }
+      batch.add(chapter);
+      length += size;
+    }
+    if (batch.isNotEmpty) yield batch;
+  }
+
+  Future<void> saveBatch(
+    List<BookChapter> chapters,
+    CancellationToken token,
+  ) async {
     final books = _repository;
-    final body = _bodies[chapter.id]!;
     void check() {
       token.check();
       if (_lease != books.downloadGuard.lease() ||
-          books.store.vault.isPrivate(_book.id) ||
-          !books._chapterTargetAllowed(_book, chapter)) {
+          books.store.vault.isPrivate(_book.id)) {
         throw const ContentBlocked();
       }
-      books.requireBook(_book, chapter);
+      for (final chapter in chapters) {
+        books.requireBook(_book, chapter);
+        books.chapterPolicy.prepare(_book, chapter, _bodies[chapter.id]!);
+      }
     }
 
     check();
-    final evidence = await books.downloadGuard.capture(
+    // A file has one origin and source revision. Preserve the individual
+    // chapter identity in every proof, including repeated titles.
+    final source = await books.downloadGuard.capture(
       _book,
-      chapter,
+      chapters.first,
       _book,
-      BookChapter(chapter.title, _uri),
+      BookChapter(chapters.first.title, _uri),
     );
-    check();
-    books.chapterPolicy.prepare(_book, chapter, body);
-    await books.store.saveProvenText(_book, chapter, body, evidence, () async {
-      check();
-      await books.downloadGuard.validate(evidence, expected: _lease);
-      check();
-      books.chapterPolicy.prepare(_book, chapter, body);
-    });
+    token.check();
+    final rows = [
+      for (final chapter in chapters)
+        (
+          body: _bodies[chapter.id]!,
+          evidence: BookDownloadEvidence(
+            target: _book,
+            targetChapter: chapter,
+            targetFingerprint: source.targetFingerprint,
+            targetEpoch: source.targetEpoch,
+            origin: _book,
+            originChapter: BookChapter(chapter.title, _uri),
+            originFingerprint: source.originFingerprint,
+            originEpoch: source.originEpoch,
+          ),
+        ),
+    ];
+    await books.store.savePublicTextBatch(
+      _book,
+      rows,
+      check: () {
+        check();
+        books.requireDownloadEvidence(source);
+      },
+      // All proofs above use the same book, file, fingerprints and epochs.
+      // Validate that source in the transaction. check() covers each title,
+      // target URI and body again immediately before commit.
+      validate: () => books.downloadGuard.validate(source, expected: _lease),
+    );
   }
 }
+
+typedef DirectBookPart = ({
+  List<BookChapter> pending,
+  String progress,
+  Future<DirectBookText?> Function(void Function(int) onBytes) load,
+});
 
 extension BookDirectDownload on BooksRepository {
   bool hasDirectText(Book book) =>
@@ -53,51 +103,120 @@ extension BookDirectDownload on BooksRepository {
       !store.vault.isPrivate(book.id) &&
       _directText[book.id]?.lease == downloadGuard.lease();
 
-  Future<DirectBookText?> directText(
+  bool hasVolumeText(Book book) =>
+      hasDirectText(book) && _directText[book.id]!.uri == bookVolumeIndex(book);
+
+  // Cached shelf catalogs have no in-memory links yet. The full download
+  // always refreshes the catalog and requires its advertised link first.
+  bool canOfferDirectText(Book book) =>
+      hasDirectText(book) ||
+      (bookVolumeIndex(book) != null && !store.vault.isPrivate(book.id));
+
+  Future<List<DirectBookPart>?> directTextParts(
     Book book,
     List<BookChapter> catalog,
+    List<BookChapter> pending,
     CancellationToken token,
   ) async {
     final link = _directText[book.id];
     if (link == null || !hasDirectText(book) || catalog.length < 2) return null;
     final source = await _active(book);
+    await chapterPolicy.load();
     if (source.format != BookFormat.html ||
         link.fingerprint != bookDownloadSourceFingerprint(source) ||
         catalog.any(
           (c) =>
-              c.uri.host != book.uri.host ||
+              c.uri.scheme != 'https' ||
+              c.uri.origin != book.uri.origin ||
               !_chapterTargetAllowed(book, c) ||
               !policy.textAllowed(c.title),
         )) {
       return null;
     }
-    return _withBookRequestGuard(source, book, token, (active, guard) async {
-      final data = await withoutDocumentRetries(
-        () => withRequestPriority(
-          RequestPriority.background,
-          () => client.fetch(
-            source,
-            link.uri,
-            active,
-            requestGuard: guard,
-            allowRedirects: false,
-            maxBytes: 16 * 1024 * 1024,
+    final segmented = link.uri == bookVolumeIndex(book);
+    void check() {
+      token.check();
+      if (link.lease != downloadGuard.lease() ||
+          store.vault.isPrivate(book.id)) {
+        throw const ContentBlocked();
+      }
+    }
+
+    Future<Document> fetch(
+      Uri uri, {
+      bool index = false,
+      void Function(int)? onBytes,
+    }) async {
+      check();
+      final data = await _withBookRequestGuard(
+        source,
+        book,
+        token,
+        (active, guard) => withoutDocumentRetries(
+          () => withRequestPriority(
+            RequestPriority.background,
+            () => client.fetch(
+              source,
+              uri,
+              active,
+              requestGuard: guard,
+              allowRedirects: false,
+              onBytes: onBytes,
+              maxBytes: index ? 512 * 1024 : 16 * 1024 * 1024,
+              txtVolume: segmented && !index,
+            ),
           ),
         ),
+        invalidationIsBlocked: true,
       );
-      active.check();
-      if (data.contentType?.split(';').first.trim().toLowerCase() !=
-              'text/plain' ||
-          data.uri != link.uri) {
-        return null;
-      }
-      final bodies = await compute(_splitDirectText, (data, catalog));
-      active.check();
-      if (link.lease != downloadGuard.lease()) throw const ContentBlocked();
-      return bodies == null
-          ? null
-          : DirectBookText._(this, book, link.uri, link.lease, bodies);
-    }, invalidationIsBlocked: true);
+      check();
+      if (data.uri != uri) throw const FormatException('下载地址已变化');
+      return data;
+    }
+
+    final List<BookTextVolume> volumes;
+    if (segmented) {
+      final page = await fetch(link.uri, index: true);
+      final parts = await compute(parseBookTextVolumes, (
+        page,
+        book,
+        catalog.length,
+      ));
+      check();
+      if (parts == null) return null;
+      volumes = parts;
+    } else {
+      volumes = [(start: 0, end: catalog.length, uri: link.uri)];
+    }
+    final needed = {for (final c in pending) c.id};
+    final result = <DirectBookPart>[];
+    for (final (index, volume) in volumes.indexed) {
+      final rows = catalog.sublist(volume.start, volume.end);
+      final selected = rows.where((c) => needed.remove(c.id)).toList();
+      if (selected.isEmpty) continue;
+      result.add((
+        pending: selected,
+        progress: segmented
+            ? '正在下载并核对 TXT 第 ${index + 1}/${volumes.length} 卷'
+            : '正在下载整本 TXT 并核对目录',
+        load: (onBytes) async {
+          final data = await fetch(volume.uri, onBytes: onBytes);
+          final type = data.contentType?.split(';').first.trim().toLowerCase();
+          if (type != 'text/plain' &&
+              !(segmented && type == 'application/octet-stream')) {
+            return null;
+          }
+          final bodies = segmented
+              ? await compute(splitBookTextVolume, (data, book, volume, rows))
+              : await compute(_splitDirectText, (data, rows));
+          check();
+          return bodies == null
+              ? null
+              : DirectBookText._(this, book, volume.uri, link.lease, bodies);
+        },
+      ));
+    }
+    return needed.isEmpty ? result : null;
   }
 }
 

@@ -186,6 +186,20 @@ extension BookWorkBranches on BookChapterVariants {
     _WorkChange change,
     void Function() check,
   ) async {
+    final updated = await _appendWorkChange(index, id, label, change, check);
+    await _saveWorkIndex(index);
+    return updated;
+  }
+
+  /// Append immutable versions in the caller's transaction. A batch only
+  /// needs to persist the book-wide branch index after its final version.
+  Future<BookWorkBranch> _appendWorkChange(
+    Map<String, BookWorkBranch> index,
+    String id,
+    String label,
+    _WorkChange change,
+    void Function() check,
+  ) async {
     final head = _workDigest(id, change);
     final BookWorkBranch updated = (
       id: id,
@@ -204,7 +218,6 @@ extension BookWorkBranches on BookChapterVariants {
       '$_workPrefix:history:$head',
       _encodeChange(change),
     );
-    await _saveWorkIndex(index);
     return updated;
   }
 
@@ -239,27 +252,41 @@ extension BookWorkBranches on BookChapterVariants {
   }) => _operate(token, (_, require) async {
     final index = await _workIndex();
     final branch = _requireWorkBranch(index, branchId);
+    final page = await _workHistoryPage(index, branch, before, require);
+    return [
+      for (final entry in page.entries) _revisionOf(entry.key, entry.value),
+    ];
+  });
+
+  BookWorkRevision _revisionOf(String id, _WorkChange change) => (
+    id: id,
+    number: change.number,
+    chapterId: change.chapter,
+    restoredFrom: change.restoredFrom,
+  );
+
+  Future<Map<String, _WorkChange>> _workHistoryPage(
+    Map<String, BookWorkBranch> index,
+    BookWorkBranch branch,
+    String? before,
+    void Function() require,
+  ) async {
     final start = before == null
         ? null
         : await _workChange(index, branch, before);
     var cursor = start == null ? branch.head : start.parent;
     var number = start == null ? branch.count : start.number - 1;
-    final result = <BookWorkRevision>[];
+    final result = <String, _WorkChange>{};
     while (cursor != null && result.length < historyPageSize) {
       require();
       final change = await _workChange(index, branch, cursor);
       if (change.number != number--) throw _invalidWork;
-      result.add((
-        id: cursor,
-        number: change.number,
-        chapterId: change.chapter,
-        restoredFrom: change.restoredFrom,
-      ));
+      result[cursor] = change;
       cursor = change.parent;
     }
     require();
     return result;
-  });
+  }
 
   Future<List<BookWorkChapter>> workChapters(
     String branchId,
@@ -394,6 +421,7 @@ extension BookWorkBranches on BookChapterVariants {
     String revision,
     void Function() require, {
     List<BookWorkStageCheckpointRef>? checkpoints,
+    void Function(_WorkChange)? visit,
   }) async {
     final changes = <String, _WorkChange>{};
     String? cursor = revision;
@@ -428,6 +456,7 @@ extension BookWorkBranches on BookChapterVariants {
           cursor = change.parent;
           expected = change.number - 1;
           changes.putIfAbsent(change.chapter, () => change);
+          visit?.call(change);
           if (change.stage case final checkpoint?) {
             checkpoints?.add((
               revision: record.revision,

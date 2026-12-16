@@ -156,10 +156,12 @@ final class _BookWorkTrialState extends State<_BookWorkTrialDialog> {
     final ready = !busy && material != null && material.uncheckedLocked == 0;
     final custom = ready && _direction.text.trim().isNotEmpty;
     return AlertDialog(
+      constraints: const BoxConstraints(maxWidth: 880),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
       title: const Text('核对试写材料'),
       scrollable: true,
       content: SizedBox(
-        width: 520,
+        width: 820,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [

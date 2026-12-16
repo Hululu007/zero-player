@@ -65,6 +65,12 @@ final class BookDownloadGuard {
     if (expected != null && expected != lease()) throw const ContentBlocked();
   }
 
+  bool _sameEndpoints(BookDownloadEvidence evidence) =>
+      identical(evidence.target, evidence.origin) &&
+      identical(evidence.targetChapter, evidence.originChapter) &&
+      evidence.targetFingerprint == evidence.originFingerprint &&
+      evidence.targetEpoch == evidence.originEpoch;
+
   bool allowed(BookDownloadEvidence evidence) {
     if (!ready()) return false;
     return _sideAllowed(
@@ -73,12 +79,13 @@ final class BookDownloadGuard {
           evidence.targetFingerprint,
           evidence.targetEpoch,
         ) &&
-        _sideAllowed(
-          evidence.origin,
-          evidence.originChapter,
-          evidence.originFingerprint,
-          evidence.originEpoch,
-        );
+        (_sameEndpoints(evidence) ||
+            _sideAllowed(
+              evidence.origin,
+              evidence.originChapter,
+              evidence.originFingerprint,
+              evidence.originEpoch,
+            ));
   }
 
   bool _sideAllowed(
@@ -104,10 +111,36 @@ final class BookDownloadGuard {
     Book origin,
     BookChapter originChapter,
   ) async {
+    final request = await captureRequest(
+      target,
+      targetChapter,
+      origin,
+      originChapter,
+    );
+    return request.evidence;
+  }
+
+  /// The enabled source used for a download and its evidence must be taken
+  /// from the same persistent snapshot, including custom source settings.
+  Future<
+    ({
+      BookDownloadEvidence evidence,
+      BookSource source,
+      BookDownloadLease lease,
+    })
+  >
+  captureRequest(
+    Book target,
+    BookChapter targetChapter,
+    Book origin,
+    BookChapter originChapter,
+  ) async {
     await ensureReady();
     final expected = lease();
     late BookDownloadEvidence evidence;
-    await store.db.atomic(() async {
+    late BookSource source;
+    // Only ensureContentEpoch can write. It already publishes its changes.
+    await store.db.transaction(() async {
       _requireLease(expected);
       final targetEntry = await store.source(
         verified[target.sourceId],
@@ -143,13 +176,30 @@ final class BookDownloadGuard {
         originFingerprint: originFingerprint,
         originEpoch: originEpoch,
       );
-      await _validatePersistent(evidence, expected, checkSnapshot: false);
-    }, tables: {'app_meta'});
+      source = originEntry.source;
+      final read = await _persistentRead();
+      read.sources[target.sourceId] = (
+        targetEntry,
+        targetFingerprint,
+        targetEpoch,
+      );
+      read.sources[origin.sourceId] = (
+        originEntry,
+        originFingerprint,
+        originEpoch,
+      );
+      await _validatePersistent(
+        evidence,
+        expected,
+        checkSnapshot: false,
+        persisted: read,
+      );
+    });
     _requireLease(expected);
     epochs[target.sourceId] = evidence.targetEpoch;
     epochs[origin.sourceId] = evidence.originEpoch;
     if (!allowed(evidence)) throw const ContentBlocked();
-    return evidence;
+    return (evidence: evidence, source: source, lease: expected);
   }
 
   Future<void> validate(
@@ -211,21 +261,20 @@ final class BookDownloadGuard {
         evidence.targetFingerprint,
         evidence.targetEpoch,
       ),
-      (
-        evidence.origin,
-        evidence.originChapter,
-        evidence.originFingerprint,
-        evidence.originEpoch,
-      ),
+      if (!_sameEndpoints(evidence))
+        (
+          evidence.origin,
+          evidence.originChapter,
+          evidence.originFingerprint,
+          evidence.originEpoch,
+        ),
     ]) {
       final (book, chapter, fingerprint, epoch) = side;
       final sourceId = book.sourceId;
       var source = read.sources[sourceId];
       if (source == null) {
         final entry = await store.source(verified[sourceId], sourceId);
-        if (entry == null ||
-            read.blocked.containsKey(sourceId) ||
-            !entryAllowed(entry)) {
+        if (entry == null) {
           throw const ContentBlocked();
         }
         source = read.sources[sourceId] = (
@@ -235,7 +284,9 @@ final class BookDownloadGuard {
         );
       }
       final (entry, currentFingerprint, currentEpoch) = source;
-      if (entry.source.kind != book.kind ||
+      if (read.blocked.containsKey(sourceId) ||
+          !entryAllowed(entry) ||
+          entry.source.kind != book.kind ||
           currentFingerprint != fingerprint ||
           currentEpoch != epoch ||
           !bookAllowed(book) ||

@@ -141,6 +141,7 @@ extension _TextReaderBranches on _BookReaderPageState {
     BuildContext dialog,
     BookWorkReading work, {
     int? offset,
+    bool configureReadAlong = false,
   }) async {
     final token = _token;
     _preloader.cancel();
@@ -150,7 +151,16 @@ extension _TextReaderBranches on _BookReaderPageState {
       dialog,
       work,
       preferred: _chapter,
+      offlineChapterIds: widget.offlineChapterIds,
       offset: offset,
+      cacheAsRead:
+          _cacheAsRead &&
+          widget.workReading?.live?.branch == work.live?.branch &&
+          work.canEditStory,
+      readAlong: _readAlong?.branch == work.live?.branch && work.canEditStory
+          ? _readAlong
+          : null,
+      configureReadAlong: configureReadAlong,
       platform: widget.platform,
     );
     if (mounted && _foreground) _systemUi.apply(_style.immersive);

@@ -1,6 +1,11 @@
 part of 'book_chapter_version_dialog.dart';
 
-typedef _WorkDraftDecision = ({bool current, BookWorkDraftFactChanges facts});
+typedef _WorkDraftDecision = ({
+  bool current,
+  String? name,
+  bool configure,
+  BookWorkDraftFactChanges facts,
+});
 
 Future<BookWorkBranch?> confirmBookWorkDraft(
   BuildContext context, {
@@ -11,6 +16,8 @@ Future<BookWorkBranch?> confirmBookWorkDraft(
   required CancellationToken token,
   required bool Function() allowed,
   required Listenable accessChanges,
+  String? reason,
+  VoidCallback? configureReading,
 }) async {
   final review = edition == null
       ? await variants.reviewOriginalWorkDraft(
@@ -25,6 +32,18 @@ Future<BookWorkBranch?> confirmBookWorkDraft(
           draft: draft,
           token: token,
         );
+  String? suggested;
+  if (edition == null) {
+    final names = (await variants.workBranches(
+      token,
+      includeArchived: true,
+    )).map((branch) => branch.name).toSet();
+    final base = '第${review.facts.chapterNumber}章 · 新走向';
+    suggested = base;
+    for (var suffix = 2; names.contains(suggested); suffix++) {
+      suggested = '$base $suffix';
+    }
+  }
   if (!context.mounted || !allowed()) return null;
   final target = await showDialog<_WorkDraftDecision>(
     context: context,
@@ -35,6 +54,11 @@ Future<BookWorkBranch?> confirmBookWorkDraft(
         review,
         draft.length,
         fromOriginal: edition == null,
+        suggested: suggested,
+        reason: reason,
+        canConfigure:
+            configureReading != null &&
+            review.facts.chapterNumber < review.facts.chapterCount,
         allowed: allowed,
         accessChanges: accessChanges,
       ),
@@ -42,36 +66,42 @@ Future<BookWorkBranch?> confirmBookWorkDraft(
   );
   if (target == null || !context.mounted || !allowed()) return null;
   final String? forkName;
-  if (target.current) {
+  if (target.name != null) {
+    forkName = target.name;
+  } else if (target.current) {
     forkName = null;
   } else {
     forkName = await chooseBookWorkBranchName(
       context,
-      edition == null ? '命名全书分支' : '从此版本另存分支',
+      '从此版本另存分支',
       allowed,
       accessChanges,
     );
     if (forkName == null || !context.mounted || !allowed()) return null;
   }
+  final BookWorkBranch updated;
   if (edition == null) {
     if (forkName == null) return null;
-    return variants.adoptOriginalWorkDraft(
+    updated = await variants.adoptOriginalWorkDraft(
       anchor: anchor,
       draft: draft,
       name: forkName,
       token: token,
       facts: target.facts,
     );
+  } else {
+    updated = await variants.adoptWorkDraft(
+      branchId: edition.branch,
+      edition: edition.revision,
+      anchor: anchor,
+      draft: draft,
+      token: token,
+      forkName: forkName,
+      facts: target.facts,
+    );
   }
-  return variants.adoptWorkDraft(
-    branchId: edition.branch,
-    edition: edition.revision,
-    anchor: anchor,
-    draft: draft,
-    token: token,
-    forkName: forkName,
-    facts: target.facts,
-  );
+  if (target.configure) configureReading?.call();
+  return updated;
 }
 
 enum _DraftText {
@@ -88,12 +118,17 @@ final class _WorkDraftDialog extends StatefulWidget {
     this.review,
     this.replacementLength, {
     required this.fromOriginal,
+    required this.suggested,
+    required this.canConfigure,
+    this.reason,
     required this.allowed,
     required this.accessChanges,
   });
   final BookWorkDraftReview review;
   final int replacementLength;
   final bool fromOriginal;
+  final String? suggested, reason;
+  final bool canConfigure;
   final bool Function() allowed;
   final Listenable accessChanges;
 
@@ -103,6 +138,14 @@ final class _WorkDraftDialog extends StatefulWidget {
 
 final class _WorkDraftDialogState extends State<_WorkDraftDialog> {
   _DraftText _view = _DraftText.draft;
+  late final _name = TextEditingController(text: widget.suggested);
+  bool _configure = false;
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
   BookWorkDraftFactChanges _facts = const BookWorkDraftFactChanges();
 
   Future<void> _reviewFacts() async {
@@ -124,8 +167,12 @@ final class _WorkDraftDialogState extends State<_WorkDraftDialog> {
     }
   }
 
-  void _adopt(bool current) =>
-      Navigator.pop(context, (current: current, facts: _facts));
+  void _adopt(bool current) => Navigator.pop(context, (
+    current: current,
+    facts: _facts,
+    configure: _configure,
+    name: widget.fromOriginal ? _name.text.trim() : null,
+  ));
 
   Widget _text(BuildContext context) {
     final review = widget.review;
@@ -154,13 +201,52 @@ final class _WorkDraftDialogState extends State<_WorkDraftDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('对照并采用试写'),
+    constraints: const BoxConstraints(maxWidth: 1024),
+    insetPadding: const EdgeInsets.all(12),
+    title: Text(widget.reason == null ? '对照并采用试写' : '对照随读修正'),
     scrollable: true,
     content: SizedBox(
-      width: 620,
+      width: 960,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (widget.fromOriginal)
+            TextField(
+              controller: _name,
+              decoration: const InputDecoration(
+                labelText: '全书分支名称',
+                helperText: '原作会保留，之后可以继续在这条分支上改写。',
+              ),
+              maxLength: 80,
+              onChanged: (_) => setState(() {}),
+            ),
+          if (widget.reason case final reason?) ...[
+            Text(reason, style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 12),
+            _ComparisonExcerpt(
+              label: '所读版本',
+              text: widget.review.current.substring(
+                widget.review.start,
+                widget.review.end,
+              ),
+            ),
+            _ComparisonExcerpt(
+              label: '建议修改',
+              text: widget.review.draft.substring(
+                widget.review.start,
+                widget.review.start + widget.replacementLength,
+              ),
+            ),
+          ],
+          if (widget.canConfigure)
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              title: const Text('采用后设置随读修正'),
+              subtitle: const Text('读到冲突时，让 AI 只改相关句子。开启前会确认发送范围。'),
+              value: _configure,
+              onChanged: (value) => setState(() => _configure = value ?? false),
+            ),
           Wrap(
             spacing: 8,
             children: [
@@ -182,7 +268,10 @@ final class _WorkDraftDialogState extends State<_WorkDraftDialog> {
           if (widget.review.facts.review(_facts).any(_draftFactHasConflict))
             const Text('新增设定有可能冲突或需要区分同名。采用后可继续核对。'),
           const SizedBox(height: 12),
-          _text(context),
+          DefaultTextStyle.merge(
+            style: const TextStyle(height: 1.65),
+            child: _text(context),
+          ),
         ],
       ),
     ),
@@ -193,7 +282,7 @@ final class _WorkDraftDialogState extends State<_WorkDraftDialog> {
       ),
       if (widget.fromOriginal)
         FilledButton(
-          onPressed: () => _adopt(false),
+          onPressed: _name.text.trim().isEmpty ? null : () => _adopt(false),
           child: const Text('创建全书分支'),
         )
       else ...[
@@ -206,4 +295,32 @@ final class _WorkDraftDialogState extends State<_WorkDraftDialog> {
       ],
     ],
   );
+}
+
+final class _ComparisonExcerpt extends StatelessWidget {
+  const _ComparisonExcerpt({required this.label, required this.text});
+  final String label, text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: theme.textTheme.labelLarge?.copyWith(
+              color: theme.colorScheme.primary,
+            ),
+          ),
+          SelectableText(
+            text,
+            style: theme.textTheme.bodyLarge?.copyWith(height: 1.6),
+          ),
+        ],
+      ),
+    );
+  }
 }

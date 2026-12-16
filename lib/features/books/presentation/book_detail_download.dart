@@ -70,58 +70,91 @@ extension _BookDetailDownload on _BookDetailPageState {
     });
   }
 
-  List<Widget> _downloadIndicators() {
+  void _handleTaskChanged() {
     final task = _downloadTask;
-    if (task == null) return [if (_busy) const LinearProgressIndicator()];
-    return [
-      ListenableBuilder(
-        listenable: task,
-        builder: (context, _) => Column(
-          children: [
-            LinearProgressIndicator(
-              value: task.total > 0 ? task.finished / task.total : null,
-            ),
-            if (task.preparation case final preparation?)
-              Text(preparation)
-            else if (task.total > 0)
-              Text(
-                '下载进度 ${task.finished}/${task.total} · 失败 ${task.failedChapters.length} · 过滤 ${task.blockedChapters.length}',
-              ),
-            if (task.aggregationProgress case final progress?) Text(progress),
-            if (task.aggregationNotice case final notice?) Text(notice),
-          ],
+    if (task == null || !mounted || task.book.id != _book.id) return;
+    if (task.status != BookDownloadStatus.running) {
+      // A timer may fire between the last write and plan publication.
+      if (identical(widget.services.bookDownloads.active(_book), task)) return;
+      task.removeListener(_downloadChanged);
+      _offlinePaint?.cancel();
+      unawaited(_finishDownload(task));
+      return;
+    }
+
+    final catalogChanged =
+        _chapters.length != task.chapters.length ||
+        task.fetchedCatalog && !_sawFreshCatalog;
+    final hasNew = task.savedChapterIds.length != _seenDownloads;
+    _seenDownloads = task.savedChapterIds.length;
+    if (catalogChanged || hasNew && _saved.isEmpty) {
+      _updateCatalog(() {
+        if (catalogChanged) {
+          _chapters = List.of(task.chapters);
+          _sawFreshCatalog = task.fetchedCatalog;
+          if (task.fetchedCatalog) _catalogOmitted = 0;
+        }
+        _saved.addAll(task.savedChapterIds);
+      });
+      return;
+    }
+    // Online rows listen to the task themselves. Only the offline filter
+    // changes list membership and needs a coalesced catalogue update.
+    if (_offline && hasNew) {
+      _offlinePaint ??= Timer(const Duration(seconds: 1), () {
+        _offlinePaint = null;
+        if (mounted && _offline && identical(_downloadTask, task)) {
+          _updateCatalog(() => _saved.addAll(task.savedChapterIds));
+        }
+      });
+    }
+  }
+
+  Widget? _downloadBar() {
+    final task = _downloadTask;
+    if (task == null) return null;
+    return Material(
+      color: Theme.of(context).colorScheme.surfaceContainer,
+      child: SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * .32,
+          ),
+          child: SingleChildScrollView(
+            primary: false,
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: BookDownloadProgress(task: task),
+          ),
         ),
       ),
-    ];
+    );
   }
 
   Widget _downloadActions() => Wrap(
     spacing: 6,
     children: [
-      if (_plan case final plan? when _downloadTask == null)
+      if (_plan case final plan?)
         Text(
           '待续传 · ${plan.rangeDescription} · ${plan.sourceDescription}。已校验的章节会跳过。',
         ),
       if (_plan case final BookDownloadPlan plan)
         FilledButton.tonal(
-          onPressed: _busy || _downloadTask != null
-              ? null
-              : () => _download(plan),
+          onPressed: _busy ? null : () => _download(plan),
           child: const Text('继续计划内未完成章节'),
         ),
       if (_plan case final plan? when !_local && !_comic)
         TextButton(
-          onPressed: _busy || _downloadTask != null
+          onPressed: _busy
               ? null
               : () => _download(plan.withFallback(!plan.fallback)),
           child: Text(plan.fallback ? '改为仅用原源续传' : '续传并在失败后换源'),
         ),
       OutlinedButton(
-        onPressed: _busy || _downloadTask != null ? null : _chooseDownload,
+        onPressed: _busy ? null : _chooseDownload,
         child: Text(_plan == null ? '离线下载' : '新建下载计划'),
       ),
       if (_plan == null &&
-          _downloadTask == null &&
           _catalogOmitted == 0 &&
           canInspectDownloadedBook(_books, _book) &&
           hasDownloadedCatalog(_chapters, _saved))
@@ -158,6 +191,7 @@ extension _BookDetailDownload on _BookDetailPageState {
           generation != _downloadGeneration) {
         return;
       }
+      _attachDownloadTask(null);
       _updateCatalog(() {
         _saved = saved;
         _chapters = List.of(task.chapters);
@@ -168,11 +202,13 @@ extension _BookDetailDownload on _BookDetailPageState {
       if (mounted &&
           _book.id == task.book.id &&
           generation == _downloadGeneration) {
+        _attachDownloadTask(null);
         _toast('下载状态读取失败，请刷新目录');
       }
       return;
     }
-    final retry = _retryChaptersAction(task, generation);
+    if (!_pageBookAllowed || ModalRoute.of(context)?.isCurrent == false) return;
+    final retry = _retryChaptersAction(task, _downloadGeneration);
     switch (task.status) {
       case BookDownloadStatus.completed:
       case BookDownloadStatus.partial:
@@ -180,7 +216,10 @@ extension _BookDetailDownload on _BookDetailPageState {
           SnackBar(
             action: retry,
             content: Text(
-              '已保存 ${task.total - task.failures} 章，过滤跳过 ${task.blockedChapters.length} 章，其他失败 ${task.failures - task.blockedChapters.length} 章${task.failures > 0 ? '；可在下载管理中查看' : ''}'
+              '${task.total == 0 ? '本次无需重复下载' : '已保存 ${task.savedChapterIds.length} 章'}'
+              '${task.blockedChapters.isEmpty ? '' : '，过滤跳过 ${task.blockedChapters.length} 章'}'
+              '${task.failedChapters.isEmpty ? '' : '，其他失败 ${task.failedChapters.length} 章'}'
+              '${task.failures > 0 ? '，可在下载管理中查看' : ''}'
               '${task.missingChapterIds.isEmpty ? '' : '。目录缺少 ${task.missingChapterIds.length} 个目标章节，计划已保留'}'
               '${task.aggregationNotice == null ? '' : '。${task.aggregationNotice}'}',
             ),

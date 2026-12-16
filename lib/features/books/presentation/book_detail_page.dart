@@ -31,6 +31,7 @@ import 'book_edition_panel.dart';
 import 'book_links.dart';
 import 'audiobook_player_page.dart';
 import 'book_download_dialog.dart';
+import 'book_download_progress.dart';
 import 'book_chapter_writing_page.dart';
 import 'book_library_whole_translation.dart';
 import 'book_source_favorite.dart';
@@ -141,7 +142,9 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
   final _filter = TextEditingController();
   BookDownloadTask? _downloadTask;
   int _downloadGeneration = 0;
-  final _lastCatalogPaint = Stopwatch();
+  Timer? _offlinePaint;
+  int _seenDownloads = 0;
+  bool _sawFreshCatalog = false;
   CancellationToken? _token;
   late String _policySnapshot;
   BooksRepository get _books => widget.services.books;
@@ -169,6 +172,7 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
   void dispose() {
     _token?.cancel();
     _downloadTask?.removeListener(_downloadChanged);
+    _offlinePaint?.cancel();
     _books.policy.removeListener(_contentPolicyChanged);
     _books.sourceConfigurationChanges.removeListener(_policyChanged);
     _books.moduleChanges.removeListener(_contentPolicyChanged);
@@ -224,6 +228,10 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
   void _attachDownloadTask(BookDownloadTask? task) {
     if (identical(_downloadTask, task)) return;
     _downloadGeneration++;
+    _offlinePaint?.cancel();
+    _offlinePaint = null;
+    _seenDownloads = 0;
+    _sawFreshCatalog = false;
     _downloadTask?.removeListener(_downloadChanged);
     _downloadTask = task;
     task?.addListener(_downloadChanged);
@@ -231,31 +239,7 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
     if (mounted) setState(() {});
   }
 
-  void _downloadChanged() {
-    final task = _downloadTask;
-    if (task == null || !mounted) return;
-    if (task.status == BookDownloadStatus.running) {
-      // The progress strip listens directly. Avoid filtering a long catalogue
-      // on every progress tick when only the offline badges need a refresh.
-      if (_chapters.length == task.chapters.length &&
-          _lastCatalogPaint.isRunning &&
-          _lastCatalogPaint.elapsedMilliseconds < 1000) {
-        return;
-      }
-      _lastCatalogPaint
-        ..reset()
-        ..start();
-      setState(() {
-        _saved.addAll(task.savedChapterIds);
-        if (_chapters.length != task.chapters.length) {
-          _chapters = List.of(task.chapters);
-        }
-      });
-      return;
-    }
-    _attachDownloadTask(null);
-    unawaited(_finishDownload(task));
-  }
+  void _downloadChanged() => _handleTaskChanged();
 
   void _toast(String text) {
     if (mounted) {
@@ -312,6 +296,7 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
     // Detail policy must settle before showing cached titles or starting a
     // chapter request. Local metadata can be read while it settles.
     final book = _book;
+    final downloadGeneration = _downloadGeneration;
     final (allowed, existing, rawPlan) = await (
       _loadDetails(token),
       _books.store.entry(book),
@@ -344,15 +329,17 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
     setState(() {
       _channel = channel;
       _rebuilt = rebuilt;
-      _chapters = chapters.isEmpty ? existing?.chapters ?? [] : chapters;
+      if (downloadGeneration == _downloadGeneration) {
+        _chapters = chapters.isEmpty ? existing?.chapters ?? [] : chapters;
+        _catalogOmitted = existing?.catalogOmitted ?? 0;
+        _plan = BookDownloadPlan.fromJson(rawPlan);
+      }
       _savedLast = existing?.last;
       _counterpart = counterpart;
       _favorite = existing?.favorite ?? false;
       _following = existing?.following ?? false;
       _position = existing?.position ?? 0;
       _chapterUpdatedAt = existing?.chapterUpdatedAt;
-      _catalogOmitted = existing?.catalogOmitted ?? 0;
-      _plan = BookDownloadPlan.fromJson(rawPlan);
       _sourceUnavailable =
           !_local && (chapters.isEmpty || channel?.enabled != true);
     });
@@ -360,16 +347,21 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
       _initialPositionApplied = true;
       if (_last != null) _jumpToCurrent();
     }
-    _attachDownloadTask(widget.services.bookDownloads.active(_book));
+    final active = widget.services.bookDownloads.active(_book);
+    if (active != null) _attachDownloadTask(active);
+    final generation = _downloadGeneration;
     final saved = _audio
         ? await _books.savedAudio(_book)
         : _comic
         ? await _books.store.savedImages(_book)
         : await _books.store.savedText(_book);
     if (!mounted || token.isCancelled) return;
-    setState(
-      () => _saved = saved..addAll(_downloadTask?.savedChapterIds ?? const {}),
-    );
+    if (generation == _downloadGeneration) {
+      setState(
+        () =>
+            _saved = saved..addAll(_downloadTask?.savedChapterIds ?? const {}),
+      );
+    }
     if (refresh && chapters.isNotEmpty && existing != null) {
       token.check();
       if (existing.following) {
@@ -509,7 +501,10 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
                   ? _mapped
                   : null,
               offlineChapterIds: _offline && !_local
-                  ? Set.unmodifiable(_saved)
+                  ? Set.unmodifiable({
+                      ..._saved,
+                      ...?_downloadTask?.savedChapterIds,
+                    })
                   : null,
               temporaryCertificate: _temporaryCertificate,
               platform: widget.services.platform,
@@ -822,7 +817,7 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
   }
 
   Future<void> _chooseDownload() async {
-    if (!_pageBookAllowed || _choosingDownload) return;
+    if (!_pageBookAllowed || _choosingDownload || _downloadTask != null) return;
     _choosingDownload = true;
     try {
       final book = _book;
@@ -856,7 +851,7 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
         omitted: !_local && !_audio && !_comic ? _catalogOmitted : 0,
         allowAggregateLatest: !_audio && !_comic,
         allowFallback: !_comic,
-        hasDirectText: _chapters.length >= 2 && _books.hasDirectText(book),
+        hasDirectText: _chapters.length >= 2 && _books.canOfferDirectText(book),
         publicLists: publicLists,
         privateLists: privateLists,
         loadPrivateLists: () async {
@@ -893,7 +888,11 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
           (!await ensureVaultAccess(context, store) || !mounted)) {
         return false;
       }
-      await widget.services.bookDownloads.pause(book);
+      if (widget.services.bookDownloads.active(book) case final running?) {
+        _attachDownloadTask(running);
+        _toast('这本书正在下载，已保留当前任务');
+        return false;
+      }
       if (!mounted || !identical(_book, book) || !_pageBookAllowed) {
         return false;
       }
@@ -921,6 +920,11 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
   }) async {
     if (_busy || _downloadTask != null || !_pageBookAllowed) return;
     final manager = widget.services.bookDownloads;
+    if (manager.active(_book) case final existing?) {
+      _attachDownloadTask(existing);
+      _toast('这本书正在下载，已保留当前任务');
+      return;
+    }
     final BookDownloadTask task;
     try {
       task = manager.start(
@@ -1015,6 +1019,7 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
         .toList();
     return Scaffold(
       appBar: _appBar(page, visible.length),
+      bottomNavigationBar: _pageBookAllowed ? _downloadBar() : null,
       floatingActionButton:
           !_checkingDetails && _pageBookAllowed && _chapters.isNotEmpty
           ? Column(
@@ -1058,7 +1063,8 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
                   child: Column(
                     key: _catalogHeader,
                     children: [
-                      ..._downloadIndicators(),
+                      if (_busy && _downloadTask == null)
+                        const LinearProgressIndicator(),
                       _summary(last, first),
                       if (!_offline && !_local && !_audio && !_comic)
                         BookEditionPanel(
@@ -1151,16 +1157,23 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
           onPressed: _busy ? null : _removeLocal,
           icon: const Icon(Icons.delete_outline),
         ),
-      if (_busy || _downloadTask != null)
+      if (_downloadTask case final task?)
+        ListenableBuilder(
+          listenable: task,
+          builder: (context, _) => IconButton(
+            tooltip: '暂停下载',
+            onPressed:
+                task.token.isCancelled ||
+                    task.status != BookDownloadStatus.running
+                ? null
+                : task.pause,
+            icon: const Icon(Icons.pause_circle_outline),
+          ),
+        )
+      else if (_busy)
         IconButton(
-          tooltip: _downloadTask != null ? '暂停下载' : '取消当前操作',
-          onPressed: () {
-            if (_downloadTask case final task?) {
-              task.pause();
-            } else {
-              _token?.cancel();
-            }
-          },
+          tooltip: '取消当前操作',
+          onPressed: () => _token?.cancel(),
           icon: const Icon(Icons.stop_circle_outlined),
         ),
       if (_pageBookAllowed && _chapters.isNotEmpty)
@@ -1367,6 +1380,11 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
               onSelected: _busy
                   ? null
                   : (value) => setState(() {
+                      if (value) {
+                        _saved.addAll(
+                          _downloadTask?.savedChapterIds ?? const {},
+                        );
+                      }
                       _offline = value;
                       _catalogPage = 0;
                     }),
@@ -1379,7 +1397,8 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
                     ? null
                     : (_) => _toggleFollowing(),
               ),
-            if (!_local && _chapters.isNotEmpty) _downloadActions(),
+            if (!_local && _chapters.isNotEmpty && _downloadTask == null)
+              _downloadActions(),
             ..._storageActions(),
           ],
         ),

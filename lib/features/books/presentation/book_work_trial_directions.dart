@@ -77,10 +77,12 @@ final class _LocalTrialDirectionsState
   Widget build(BuildContext context) {
     if (widget.lifetime.isCancelled) return const SizedBox.shrink();
     return AlertDialog(
+      constraints: const BoxConstraints(maxWidth: 880),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
       title: const Text('选择试写方向'),
       scrollable: true,
       content: SizedBox(
-        width: 520,
+        width: 820,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

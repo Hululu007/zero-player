@@ -520,14 +520,10 @@ Future<void> _adoptWorkbenchDraft(
 }) async {
   await _tapActiveTrial(tester, '采用到分支');
   if (create) {
-    await _tapActiveTrial(tester, '创建全书分支');
-    final name = find.descendant(
-      of: find.widgetWithText(AlertDialog, '命名全书分支'),
-      matching: find.byType(TextField),
-    );
+    final name = find.widgetWithText(TextField, '全书分支名称');
     await _until(tester, () => name.hitTestable().evaluate().length == 1);
     await tester.enterText(name, _workbenchBranch);
-    await _tapActiveTrial(tester, '创建');
+    await _tapActiveTrial(tester, '创建全书分支');
   } else {
     await _tapActiveTrial(tester, '采用到当前分支');
   }

@@ -32,6 +32,10 @@ typedef _WorkChapterContinuity = ({
   String provenance,
   String? Function() stageSummary,
   VoidCallback tryChapter,
+  VoidCallback? configureReading,
+  VoidCallback? reviewPatch,
+  bool enabled,
+  String? status,
   VersionAnchor? evidence,
   Future<BookWorkStoryCitation> Function(BookWorkStoryNote, CancellationToken)
   readEvidence,
@@ -49,6 +53,10 @@ Future<BookWorkBranch?> showBookWorkChapterContinuity(
   required Listenable accessChanges,
   required String provenance,
   required VoidCallback tryChapter,
+  VoidCallback? configureReading,
+  VoidCallback? reviewPatch,
+  bool enabled = false,
+  String? status,
   required ValueChanged<BookWorkStoryCitation> openEvidence,
   VersionAnchor? evidence,
   ExtractWorkStoryFacts? extractFacts,
@@ -93,6 +101,10 @@ Future<BookWorkBranch?> showBookWorkChapterContinuity(
       stageSummary: () =>
           reading.visibleStageSummary(variants.chapter, stageSummary),
       tryChapter: tryChapter,
+      configureReading: configureReading,
+      reviewPatch: reviewPatch,
+      enabled: enabled,
+      status: status,
       evidence: evidence,
       readEvidence: reading.storyCitation,
       openEvidence: openEvidence,
@@ -464,6 +476,31 @@ final class _WorkStoryState extends State<_WorkStoryDialog> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       Text(continuity.provenance),
+      if (continuity.configureReading case final configure?)
+        Wrap(
+          spacing: 12,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (continuity.reviewPatch case final review?)
+              FilledButton.icon(
+                onPressed: () {
+                  review();
+                  Navigator.pop(context);
+                },
+                icon: const Icon(Icons.difference_outlined),
+                label: const Text('对照修正稿'),
+              ),
+            TextButton.icon(
+              onPressed: () {
+                configure();
+                Navigator.pop(context);
+              },
+              icon: const Icon(Icons.auto_fix_high_outlined),
+              label: Text(continuity.enabled ? '随读修正设置' : '开启随读修正'),
+            ),
+            if (continuity.status case final status?) Text(status),
+          ],
+        ),
       if (continuity.reading.stageInputsChangedForChapter(continuity.chapter))
         const Text('本章采用稿的依据已变化，需要重审'),
       if (continuity.stageSummary() case final summary?)
@@ -509,10 +546,12 @@ final class _WorkStoryState extends State<_WorkStoryDialog> {
     final notes = index?.notes ?? const [];
     final results = _storyResults(continuity?.chapter.id);
     return AlertDialog(
+      constraints: const BoxConstraints(maxWidth: 880),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
       title: Text(continuity == null ? '跨章设定与提纲' : '本章衔接'),
       scrollable: true,
       content: SizedBox(
-        width: 550,
+        width: 820,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [

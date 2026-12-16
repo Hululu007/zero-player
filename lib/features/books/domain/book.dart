@@ -473,7 +473,7 @@ Object? _comicMediaHosts(Map data) {
 typedef BookDiscoveryPage = ({List<Book> books, String? next});
 
 final class Book {
-  const Book(
+  Book(
     this.sourceId,
     this.kind,
     this.title,
@@ -494,7 +494,9 @@ final class Book {
   final String documentFormat;
   final BookKind kind;
   final Uri uri;
-  String get id => stableId('$sourceId:${request.isEmpty ? uri : request}');
+  late final String id = stableId(
+    '$sourceId:${request.isEmpty ? uri : request}',
+  );
 
   Map<String, Object?> toJson() => {
     'source': sourceId,
@@ -557,7 +559,7 @@ final class Book {
 }
 
 final class BookChapter {
-  const BookChapter(
+  BookChapter(
     this.title,
     this.uri, {
     this.body = '',
@@ -567,7 +569,7 @@ final class BookChapter {
   final String title;
   final Uri uri;
   final String body, request, volume;
-  String get id => stableId(request.isEmpty ? uri.toString() : request);
+  late final String id = stableId(request.isEmpty ? uri.toString() : request);
 
   Map<String, Object?> toJson() => {
     'title': title,

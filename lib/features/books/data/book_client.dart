@@ -21,6 +21,7 @@ import 'book_mixed_content.dart';
 import 'book_manga_website.dart';
 import 'book_request_guard.dart';
 import 'book_resource_limits.dart';
+import 'book_txt_volumes.dart';
 import 'bookan_audio_client.dart';
 import 'lit2go_audio_client.dart';
 import 'legado/legado_client.dart';
@@ -112,6 +113,11 @@ final class BookClient {
     dom.Document document,
   ) {
     if (onTextDownload == null || book.kind != BookKind.text) return;
+    final volumes = advertisedVolumeIndex(source, book, base, document);
+    if (volumes != null) {
+      onTextDownload!(source, book, volumes);
+      return;
+    }
     Uri? address;
     try {
       final rule =
@@ -233,6 +239,8 @@ final class BookClient {
     CancellationToken token, {
     bool media = false,
     int maxBytes = 2 * 1024 * 1024,
+    bool txtVolume = false,
+    void Function(int received)? onBytes,
     bool allowRedirects = true,
     BookRequestGuard? requestGuard,
   }) {
@@ -242,7 +250,13 @@ final class BookClient {
       headers: {...mangaWebsiteHeaders(source, uri, media: media)},
       cancellation: token,
       maxBytes: maxBytes,
-      networkTimeout: Duration(seconds: media ? 90 : 12),
+      onBytes: onBytes,
+      // Some TXT hosts pause between bursts and average only 4 KiB/s.
+      // Keep the normal connection deadline, and bound both idle and total time.
+      bodyIdleTimeout: txtVolume ? const Duration(seconds: 75) : null,
+      networkTimeout: txtVolume
+          ? const Duration(minutes: 75)
+          : Duration(seconds: media ? 90 : 12),
       validateTarget: (target) {
         source.requestTarget(target, media: media);
         requestGuard?.call(target, null);
@@ -665,6 +679,7 @@ final class BookClient {
             ? null
             : (uri, html) {
                 if (source.legado?.rules['downloadUrls'] != null ||
+                    bookVolumeIndex(book) != null ||
                     (html.contains('.txt') && html.contains('download'))) {
                   _rememberTextDownload(
                     source,

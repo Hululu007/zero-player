@@ -182,11 +182,7 @@ Future<void> _acceptFirstWorkEdition(
   await _until(tester, () => _hasWorkComparisonText(tester, expected));
   await _tap(tester, find.widgetWithText(ChoiceChip, '原作底本'));
   expect(_hasWorkComparisonText(tester, _originalBody), isTrue);
-  await _tapActiveTrial(tester, '创建全书分支');
-  await _until(
-    tester,
-    () => find.text('命名全书分支').hitTestable().evaluate().length == 1,
-  );
+  expect(find.widgetWithText(TextField, '全书分支名称'), findsOneWidget);
   await _tapActiveTrial(tester, '取消');
   expect(await variants.workBranches(token), isEmpty);
   expect(await variants.branches(token), isEmpty);
@@ -197,9 +193,8 @@ Future<void> _acceptFirstWorkEdition(
   await _tapActiveTrial(tester, '完成核对');
   expect(find.text('新增 2 条 · 废止 0 条').hitTestable(), findsOneWidget);
   expect(await variants.workBranches(token), isEmpty);
-  await _tapActiveTrial(tester, '创建全书分支');
   await _changeTxtField(tester, '全书分支名称', _originalWorkName);
-  await _tapActiveTrial(tester, '创建');
+  await _tapActiveTrial(tester, '创建全书分支');
   await _until(
     tester,
     () => _viewport(tester)?.text.contains(expected) ?? false,

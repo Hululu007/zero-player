@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../../core/network/cancellation_token.dart';
 import '../../../core/network/request_scheduler.dart';
+import '../../../core/persistence/app_database.dart' show isSqliteDiskFull;
 import '../../supervision/domain/supervision_rules.dart';
 import '../../settings/domain/book_parallelism.dart';
 import '../domain/book.dart';
@@ -16,6 +17,8 @@ import 'book_latest_aggregation.dart';
 import 'book_catalog_window.dart';
 import 'book_download_source_health.dart';
 import 'book_download_retry.dart';
+import 'book_download_slots.dart';
+import 'book_resource_limits.dart';
 import 'book_site_check.dart';
 import 'book_vault.dart';
 
@@ -51,8 +54,8 @@ final class BookDownloadTask extends ChangeNotifier {
   String? error;
   String? preparation = '正在准备下载';
   bool aggregationLimited = false;
-  bool _fetchedCatalog = false;
-  bool get fetchedCatalog => _fetchedCatalog;
+  int _freshChapterCount = 0;
+  bool get fetchedCatalog => _freshChapterCount > 0;
   String? aggregationProgress;
   ({int scheduled, int eligible})? aggregationScope;
 
@@ -72,7 +75,39 @@ final class BookDownloadTask extends ChangeNotifier {
 
   Timer? _progress;
 
-  void pause() => token.cancel();
+  CancellationToken? _textTransfer;
+  bool get canSwitchToChapters =>
+      !token.isCancelled && _textTransfer?.isCancelled == false;
+
+  /// Only interrupt the file requests. Already verified volumes can finish
+  /// committing while the remaining requests drain before chapter fallback.
+  void switchToChapters() {
+    if (!canSwitchToChapters) return;
+    preparation = '正在停止 TXT 请求，已保存的章节会保留';
+    _textTransfer!.cancel();
+    changed();
+  }
+
+  void pause() {
+    if (token.isCancelled || status != BookDownloadStatus.running) return;
+    token.cancel();
+    preparation = '正在暂停下载';
+    changed();
+  }
+
+  // Memory-backed stores and cached responses can otherwise keep replenishing
+  // the microtask queue without letting a frame or a pause gesture through.
+  final _slice = Stopwatch()..start();
+  Future<void>? _yielding;
+  Future<void> _yieldIfBusy() async {
+    if (_slice.elapsedMilliseconds >= 10) {
+      await (_yielding ??= Future<void>.delayed(Duration.zero).whenComplete(() {
+        _slice.reset();
+        _yielding = null;
+      }));
+    }
+    token.check();
+  }
 
   void changed() {
     _progress?.cancel();
@@ -127,6 +162,9 @@ final class BookDownloadCoordinator extends ChangeNotifier {
     return math.max(1, math.min(cap, chapters));
   }
 
+  late final _textSlots = BookDownloadSlots(
+    () => math.max(1, maxConcurrency ?? repository.parallelism[BookPool.text]),
+  );
   final Map<String, BookDownloadTask> _tasks = {};
   Set<BookKind> _activeKinds;
   bool _closed = false;
@@ -295,8 +333,12 @@ final class BookDownloadCoordinator extends ChangeNotifier {
           '${task.failedChapters.length} 章下载失败，可继续下载重试',
       ];
       if (messages.isNotEmpty) task.error = messages.join('；');
+    } on BookStorageFull catch (error) {
+      task.status = BookDownloadStatus.paused;
+      task.error = '${error.message}，请清理空间后继续下载';
     } on RequestCancelled {
       task.status = BookDownloadStatus.paused;
+      task.error = task._sourcePause?.pauseMessage ?? task.error;
       if (task._stoppedByPolicy) task.error = '内容策略已改变，下载已暂停';
       if (task._stoppedByModule) task.error = '阅读模块已停用，下载已暂停';
     } on VaultLockedException {
@@ -306,6 +348,11 @@ final class BookDownloadCoordinator extends ChangeNotifier {
       task.status = BookDownloadStatus.paused;
       task.error = '内容策略已改变，下载已暂停';
     } on Exception catch (error) {
+      if (isSqliteDiskFull(error)) {
+        task.status = BookDownloadStatus.paused;
+        task.error = '设备存储空间已满，请清理后重新下载';
+        return;
+      }
       task.status = BookDownloadStatus.failed;
       task.error = error is FormatException
           ? error.message
@@ -390,13 +437,13 @@ final class BookDownloadCoordinator extends ChangeNotifier {
         await repository.store.entry(book) ??
         await repository.store.detachedEntry(book);
     final current = existing?.chapters ?? const <BookChapter>[];
-    final inputIds = {for (final c in supplied) c.id};
     var catalog = supplied;
     if (current.isNotEmpty &&
         (supplied.isEmpty ||
             current.length > supplied.length &&
                 (plan.fullBook || plan.last > supplied.length) ||
-            ids != null && !inputIds.containsAll(ids))) {
+            ids != null &&
+                !supplied.map((c) => c.id).toSet().containsAll(ids))) {
       final known = {for (final c in current) c.id: c};
       if (ids != null || supplied.every((c) => known.containsKey(c.id))) {
         catalog = {...known, for (final c in supplied) c.id: c}.values.toList();
@@ -413,11 +460,12 @@ final class BookDownloadCoordinator extends ChangeNotifier {
     if ((refresh ||
             absent ||
             checkWhole ||
-            plan.preferDirect && !repository.hasDirectText(book)) &&
+            plan.preferDirect &&
+                (!repository.hasDirectText(book) ||
+                    plan.fullBook && repository.hasVolumeText(book))) &&
         repository.canRefreshDownloadCatalog &&
         downloadChapter == null &&
-        loadLatestEditions == null &&
-        !task.token.isCancelled) {
+        loadLatestEditions == null) {
       // Persist the requested range while discovering the directory. Do not
       // replace a previous resumable task until the new range is verified.
       if (keepPlan && ids == null && existing != null) {
@@ -425,12 +473,14 @@ final class BookDownloadCoordinator extends ChangeNotifier {
         final store = repository.store;
         await store.db.atomic(() async {
           if (await store.readBookValue(book, key) == null) {
-            task.token.check();
             await store.writeBookValue(book, key, plan.toJson());
           }
         });
       }
-      task.preparation = '正在独立获取完整下载目录';
+      // Never resolve an unverified numeric range against a truncated
+      // window just because Pause won the race with catalog discovery.
+      task.token.check();
+      task.preparation = '正在获取完整下载目录';
       task.changed();
       try {
         final fresh = await repository.chapters(
@@ -444,13 +494,13 @@ final class BookDownloadCoordinator extends ChangeNotifier {
         }
         _verifySelection(task, fresh);
         final merged = {for (final c in fresh) c.id: c};
+        task._freshChapterCount = merged.length;
         if (ids != null) {
           for (final c in catalog) {
             if (ids.contains(c.id)) merged.putIfAbsent(c.id, () => c);
           }
         }
         catalog = merged.values.toList();
-        task._fetchedCatalog = true;
       } on ContentBlocked {
         rethrow;
       } on Exception {
@@ -502,7 +552,12 @@ final class BookDownloadCoordinator extends ChangeNotifier {
     } on VaultLockedException {
       task.status = BookDownloadStatus.paused;
       task.error = '私密书架已锁定，解锁后将重新核对已下载章节';
-    } on Exception {
+    } on Exception catch (error) {
+      if (isSqliteDiskFull(error)) {
+        task.status = BookDownloadStatus.paused;
+        task.error = '设备存储空间已满，下载状态未保存，请清理后重试';
+        return;
+      }
       if (task.status == BookDownloadStatus.completed ||
           task.status == BookDownloadStatus.partial) {
         task.status = BookDownloadStatus.failed;
@@ -727,6 +782,7 @@ final class BookDownloadCoordinator extends ChangeNotifier {
           blockedReasons,
           failedReasons,
           scan,
+          initial: identical(batch, initial),
         );
       }
       task.token.check();
@@ -795,8 +851,9 @@ final class BookDownloadCoordinator extends ChangeNotifier {
     List<BookChapter> range,
     Map<String, String> blockedReasons,
     Map<String, String> failedReasons,
-    _BookAggregateScan? scan,
-  ) async {
+    _BookAggregateScan? scan, {
+    required bool initial,
+  }) async {
     task.preparation = '正在核对已下载章节';
     task.changed();
     final saved = plan.refreshText && task.book.kind == BookKind.text
@@ -827,42 +884,165 @@ final class BookDownloadCoordinator extends ChangeNotifier {
       blockedReasons,
       failedReasons,
       scan,
+      initial: initial,
     );
   }
 
-  Future<DirectBookText?> _tryDirectText(
+  Future<T?> _tryDirectText<T>(
     BookDownloadTask task,
-    List<BookChapter> chapters,
+    CancellationToken transfer,
     BookDownloadPlan plan,
+    Future<T?> Function() load,
+  ) async {
+    task.token.check();
+    if (transfer.isCancelled) return null;
+    try {
+      return await load();
+    } on ContentBlocked {
+      if (!task.token.isCancelled) task._stoppedByPolicy = true;
+      task.token.cancel();
+      rethrow;
+    } on Exception catch (error) {
+      task.token.check();
+      if (transfer.isCancelled) return null;
+      final refusal = task._sourceHealth.failed(task.book.sourceId, error);
+      // Direct requests have no automatic retries. Even a short Retry-After
+      // must not turn into an immediate burst of chapter requests.
+      if (refusal == null || !plan.fallback) {
+        task._sourcePause ??=
+            refusal ?? BookDownloadSourceUnavailable.fromThrottle(error);
+        if (task._sourcePause != null) transfer.cancel();
+      }
+      return null;
+    }
+  }
+
+  /// Only one phase owns the network at a time. A rejected volume leaves
+  /// its IDs pending for the ordinary, shared chapter pool.
+  Future<List<BookChapter>> _downloadDirect(
+    BookDownloadTask task,
+    BookDownloadPlan plan,
+    List<BookChapter> chapters,
+    Future<void> Function(List<BookChapter>, DirectBookText) save,
   ) async {
     final book = task.book;
     final token = task.token;
-    if (plan.fullBook &&
-        !task.otherSourcesOnly &&
-        plan.preferDirect &&
-        downloadChapter == null &&
-        chapters.length >= 2 &&
-        chapters.length * 2 >= task.chapters.length &&
-        repository.hasDirectText(book)) {
-      task.preparation = '正在下载整本 TXT 并核对目录';
-      task.changed();
-      try {
-        return await repository.directText(book, task.chapters, token);
-      } on ContentBlocked {
-        rethrow;
-      } on Exception catch (error) {
-        token.check();
-        final refusal = task._sourceHealth.failed(book.sourceId, error);
-        if (refusal != null && !plan.fallback) {
-          task._sourcePause = refusal;
-          return null;
-        }
-      } finally {
-        task.preparation = null;
-        task.changed();
-      }
+    final segmented = repository.hasVolumeText(book);
+    if (segmented
+        ? !task.fetchedCatalog
+        : chapters.length < 2 || chapters.length * 2 < task.chapters.length) {
+      return chapters;
     }
-    return null;
+    // A resumed plan may also contain chapters from supplementary sources.
+    // They must not shift the site's volume boundaries.
+    final catalog = segmented
+        ? task.chapters.sublist(0, task._freshChapterCount)
+        : task.chapters;
+    final pending = {for (final c in chapters) c.id};
+    final candidates = catalog.where((c) => pending.contains(c.id)).toList();
+    if (candidates.isEmpty) return chapters;
+    final transfer = CancellationToken();
+    final detach = token.listen(transfer.cancel);
+    task._textTransfer = transfer;
+    task.preparation = '正在核对 TXT 下载目录';
+    task.changed();
+    try {
+      final parts = await _tryDirectText(
+        task,
+        transfer,
+        plan,
+        () => _textSlots.run(
+          transfer,
+          () => repository.directTextParts(book, catalog, candidates, transfer),
+        ),
+      );
+      if (parts == null || parts.isEmpty) return chapters;
+      // Each worker can hold a 16 MiB file plus its decoded text. Never
+      // multiply this pool by the chapter concurrency setting.
+      final workers = math.min(
+        math.min(
+          BookDownloadSlots.maxVolumes,
+          repository.parallelism[BookPool.origin],
+        ),
+        _concurrencyFor(book, parts.length),
+      );
+      var cursor = 0, completed = 0;
+      final received = <int, int>{};
+      var bytes = 0;
+      final elapsed = Stopwatch()..start();
+      void progress(int index, {bool immediate = false}) {
+        if (transfer.isCancelled) return;
+        final size = bytes < 1024 * 1024
+            ? '${(bytes / 1024).ceil()} KiB'
+            : '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MiB';
+        final stage = workers == 1
+            ? parts[index].progress
+            : 'TXT 已处理 $completed/${parts.length} 卷 · 同时处理 ${received.length} 卷';
+        final seconds = elapsed.elapsedMilliseconds / 1000;
+        final speed = seconds < 1 || bytes == 0
+            ? ''
+            : ' · 平均 ${(bytes / 1024 / seconds).toStringAsFixed(1)} KiB/s';
+        task.preparation = '$stage · 已接收 $size$speed';
+        if (immediate) {
+          task.changed();
+        } else {
+          task._progressChanged();
+        }
+      }
+
+      Future<void> worker() async {
+        while (!transfer.isCancelled &&
+            cursor < parts.length &&
+            task._sourcePause == null &&
+            task._sourceHealth.unavailable(book.sourceId) == null) {
+          token.check();
+          final index = cursor++;
+          final part = parts[index];
+          try {
+            await _textSlots.run(transfer, () async {
+              received[index] = 0;
+              progress(index, immediate: true);
+              final direct = await _tryDirectText(
+                task,
+                transfer,
+                plan,
+                () => part.load((count) {
+                  if (transfer.isCancelled || !received.containsKey(index)) {
+                    return;
+                  }
+                  bytes += count - received[index]!;
+                  received[index] = count;
+                  progress(index);
+                }),
+              );
+              token.check();
+              if (direct != null) {
+                task._sourceHealth.succeeded(book.sourceId);
+                await save(part.pending, direct);
+                // Includes filtered chapters. Never retry them over the network.
+                pending.removeAll(part.pending.map((c) => c.id));
+              }
+              received.remove(index);
+              completed++;
+              progress(index);
+            }, volume: true);
+          } on RequestCancelled {
+            token.check();
+            if (!transfer.isCancelled) rethrow;
+            return;
+          }
+        }
+      }
+
+      await Future.wait(List.generate(workers, (_) => worker()));
+      token.check();
+      return chapters.where((c) => pending.contains(c.id)).toList();
+    } finally {
+      detach();
+      task._textTransfer = null;
+      if (!token.isCancelled) task.preparation = null;
+      task.changed();
+    }
   }
 
   Future<void> _downloadRange(
@@ -871,8 +1051,9 @@ final class BookDownloadCoordinator extends ChangeNotifier {
     BookDownloadPlan plan,
     Map<String, String> blockedReasons,
     Map<String, String> failedReasons,
-    _BookAggregateScan? scan,
-  ) async {
+    _BookAggregateScan? scan, {
+    required bool initial,
+  }) async {
     final book = task.book;
     final token = task.token;
     // All workers share a single lazy search. A matching verified result can
@@ -880,66 +1061,144 @@ final class BookDownloadCoordinator extends ChangeNotifier {
     _BookAggregateScan? lazyScan;
     _BookAggregateScan search() =>
         scan ?? (lazyScan ??= _startAggregateScan(task, aggregate: false));
-    final direct = await _tryDirectText(task, chapters, plan);
-    if (task._sourcePause != null) return;
     final fallback = _BookFallbackRoutes(repository, task);
-    var cursor = 0;
-    Future<void> worker(int end) async {
-      while (cursor < end && task._sourcePause == null) {
-        final chapter = chapters[cursor++];
-        token.check();
-        try {
-          if (direct != null) {
-            await direct.save(chapter, token);
-          } else {
-            await _downloadOne(task, chapter, plan, fallback, search);
+    void saved(BookChapter chapter) {
+      task.savedChapterIds.add(chapter.id);
+      blockedReasons.remove(chapter.id);
+      failedReasons.remove(chapter.id);
+    }
+
+    Future<void> process(
+      List<BookChapter> chapters,
+      DirectBookText? direct,
+    ) async {
+      var cursor = 0;
+      final workers = _concurrencyFor(book, chapters.length);
+      final probing =
+          direct == null &&
+          downloadChapter == null &&
+          workers > 2 &&
+          !task.otherSourcesOnly;
+      final ready = probing ? Completer<void>() : null;
+      var probesDone = 0;
+      Future<void> worker(int end) async {
+        while (cursor < end && (direct != null || task._sourcePause == null)) {
+          final chapter = chapters[cursor++];
+          token.check();
+          try {
+            if (direct != null) {
+              await direct.saveBatch([chapter], token);
+            } else {
+              await _downloadOne(task, chapter, plan, fallback, search);
+            }
+            saved(chapter);
+            if (ready != null && !ready.isCompleted) ready.complete();
+          } on BookStorageFull catch (error) {
+            task.error = '${error.message}，请清理空间后继续下载';
+            task.pause();
+            rethrow;
+          } on ChapterContentBlocked catch (error) {
+            token.check();
+            task.failures++;
+            task.blockedChapters[chapter.id] = error;
+            failedReasons.remove(chapter.id);
+            blockedReasons[chapter.id] = error.supervised
+                ? '监管关键词命中'
+                : '成人正文规则命中';
+            task.error = '部分章节正文触发过滤，已跳过并继续下载其他章节；可验证复核或设置替换后续传';
+          } on ContentBlocked {
+            if (!token.isCancelled) task._stoppedByPolicy = true;
+            token.cancel();
+            rethrow;
+          } on Exception catch (error) {
+            token.check();
+            task.failures++;
+            final reason = bookDownloadFailureReason(error);
+            task.failedChapters[chapter.id] = reason;
+            failedReasons[chapter.id] = reason;
+            task._sourcePause ??= error is BookDownloadSourceUnavailable
+                ? error
+                : BookDownloadSourceUnavailable.fromThrottle(error);
+            // Stop assigning network work, but do not cancel successful peer
+            // responses between validation and commit. Manual pause and
+            // policy changes still cancel the entire task immediately.
           }
-          task.savedChapterIds.add(chapter.id);
-          blockedReasons.remove(chapter.id);
-          failedReasons.remove(chapter.id);
-        } on ChapterContentBlocked catch (error) {
-          token.check();
-          task.failures++;
-          task.blockedChapters[chapter.id] = error;
-          failedReasons.remove(chapter.id);
-          blockedReasons[chapter.id] = error.supervised
-              ? '监管关键词命中'
-              : '成人正文规则命中';
-          task.error = '部分章节正文触发过滤，已跳过并继续下载其他章节；可验证复核或设置替换后续传';
-        } on ContentBlocked {
-          if (!token.isCancelled) task._stoppedByPolicy = true;
-          token.cancel();
-          rethrow;
-        } on Exception catch (error) {
-          token.check();
-          task.failures++;
-          final reason = bookDownloadFailureReason(error);
-          task.failedChapters[chapter.id] = reason;
-          failedReasons[chapter.id] = reason;
-          task._sourcePause ??= error is BookDownloadSourceUnavailable
-              ? error
-              : BookDownloadSourceUnavailable.fromThrottle(error);
+          task.finished++;
+          if (task.finished == 1 && task.total > 1 && !token.isCancelled) {
+            task.changed();
+          } else {
+            task._progressChanged();
+          }
+          if (ready != null && !ready.isCompleted) return;
+          await task._yieldIfBusy();
         }
-        task.finished++;
-        task._progressChanged();
       }
+
+      if (direct != null) {
+        for (final batch in direct.batches(chapters)) {
+          token.check();
+          try {
+            await direct.saveBatch(batch, token);
+            batch.forEach(saved);
+            task.finished += batch.length;
+            cursor += batch.length;
+            task._progressChanged();
+            await task._yieldIfBusy();
+          } on BookStorageFull catch (error) {
+            task.error = '${error.message}，请清理空间后继续下载';
+            task.pause();
+            rethrow;
+          } on Exception catch (error) {
+            token.check();
+            if (error is ContentBlocked && error is! ChapterContentBlocked) {
+              task._stoppedByPolicy = true;
+              token.cancel();
+              rethrow;
+            }
+            // Isolate a filtered or malformed chapter without refetching.
+            await worker(cursor + batch.length);
+          }
+        }
+        return;
+      }
+      // Only two requests probe a new source. A single successful chapter
+      // releases the rest of the pool, even if its peer is stalled or retrying.
+      Future<void> run(int slot) async {
+        if (ready != null) {
+          if (slot < 2) {
+            try {
+              await worker(2);
+            } finally {
+              if (++probesDone == 2 && !ready.isCompleted) ready.complete();
+            }
+          }
+          await ready.future;
+        }
+        await worker(chapters.length);
+      }
+
+      await Future.wait(List.generate(workers, run));
     }
 
     try {
-      final workers = _concurrencyFor(book, chapters.length);
-      // Check the first pair before filling a wide pool. Two refusals open
-      // the circuit and a rate limit pauses the remaining queue immediately.
-      if (direct == null &&
+      final preferDirect =
+          initial &&
+          plan.fullBook &&
+          !task.otherSourcesOnly &&
+          plan.preferDirect &&
           downloadChapter == null &&
-          workers > 2 &&
-          chapters.length > 2 &&
-          !task.otherSourcesOnly) {
-        await Future.wait([worker(2), worker(2)]);
-      }
-      if (task._sourcePause == null && cursor < chapters.length) {
-        await Future.wait(
-          List.generate(workers, (_) => worker(chapters.length)),
-        );
+          repository.hasDirectText(book);
+      final remaining = preferDirect
+          ? await _downloadDirect(task, plan, chapters, process)
+          : chapters;
+      if (task._sourcePause == null && remaining.isNotEmpty) {
+        token.check();
+        if (preferDirect) {
+          task.preparation = '正在逐章补齐剩余 ${remaining.length} 章';
+          task.changed();
+        }
+        await process(remaining, null);
+        if (preferDirect && !token.isCancelled) task.preparation = null;
       }
     } finally {
       await lazyScan?.close();
@@ -955,10 +1214,21 @@ final class BookDownloadCoordinator extends ChangeNotifier {
   ) async {
     final book = task.book;
     final token = task.token;
+    Future<void> attempt(Future<void> Function() load) =>
+        retryBookChapter(token, plan.retryCount, () {
+          Future<void> guarded() {
+            if (task._sourcePause case final refusal?) throw refusal;
+            return load();
+          }
+
+          return book.kind == BookKind.text
+              ? _textSlots.run(token, guarded)
+              : guarded();
+        });
     Exception original = const BookDownloadChapterUnmatched();
     if (!task.otherSourcesOnly) {
       try {
-        await retryBookChapter(token, plan.retryCount, () {
+        await attempt(() {
           if (downloadChapter case final callback?) {
             return callback(book, chapter, token);
           }
@@ -970,11 +1240,17 @@ final class BookDownloadCoordinator extends ChangeNotifier {
           );
         });
         return;
+      } on BookStorageFull {
+        rethrow;
       } on ContentBlocked {
         rethrow;
       } on Exception catch (error) {
         token.check();
-        if (!plan.fallback || book.kind == BookKind.comic) rethrow;
+        if (task._sourcePause != null ||
+            !plan.fallback ||
+            book.kind == BookKind.comic) {
+          rethrow;
+        }
         original = error;
       }
     }
@@ -997,9 +1273,7 @@ final class BookDownloadCoordinator extends ChangeNotifier {
       if (routes.isNotEmpty) {
         attempted.addAll(routes.map((route) => route.$1.id));
         try {
-          await retryBookChapter(
-            token,
-            plan.retryCount,
+          await attempt(
             () => repository.download(
               book,
               chapter,
@@ -1010,6 +1284,8 @@ final class BookDownloadCoordinator extends ChangeNotifier {
             ),
           );
           return;
+        } on BookStorageFull {
+          rethrow;
         } on ContentBlocked {
           rethrow;
         } on Exception catch (failure) {

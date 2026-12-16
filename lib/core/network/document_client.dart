@@ -141,6 +141,8 @@ final class DocumentClient {
     CancellationToken? cancellation,
     RequestPriority? priority,
     bool gzip = false,
+    void Function(int received)? onBytes,
+    Duration? bodyIdleTimeout,
     void Function(bool active)? onActivity,
     Duration networkTimeout = const Duration(seconds: 25),
     void Function(Uri target)? validateTarget,
@@ -159,6 +161,8 @@ final class DocumentClient {
             cancellation: token,
             priority: priority ?? currentRequestPriority,
             gzip: gzip,
+            onBytes: onBytes,
+            bodyIdleTimeout: bodyIdleTimeout,
             onActivity: budget.activity,
             validateTarget: validateTarget,
             mapRedirect: mapRedirect,
@@ -230,6 +234,8 @@ final class DocumentClient {
     CancellationToken? cancellation,
     RequestPriority priority = RequestPriority.interactive,
     bool gzip = false,
+    void Function(int received)? onBytes,
+    Duration? bodyIdleTimeout,
     void Function(bool active)? onActivity,
     void Function(Uri target)? validateTarget,
     Uri Function(Uri target)? mapRedirect,
@@ -241,6 +247,7 @@ final class DocumentClient {
         cancellation: cancellation,
         priority: priority,
         onActivity: onActivity,
+        bodyIdleTimeout: bodyIdleTimeout,
         validateTarget: validateTarget,
         mapRedirect: mapRedirect,
         certificate: sourceCertificates ? SourceCertificate.current : null,
@@ -256,7 +263,7 @@ final class DocumentClient {
           ),
         );
       }
-      return await _readDocument(response, maxBytes, gzip);
+      return await _readDocument(response, maxBytes, gzip, onBytes: onBytes);
     } on RequestCancelled {
       throw const RemoteFailure(FailureKind.cancelled, '操作已取消');
     } on TimeoutException {
@@ -276,8 +283,9 @@ final class DocumentClient {
   Future<Document> _readDocument(
     HttpPayload response,
     int maxBytes,
-    bool gzipFile,
-  ) async {
+    bool gzipFile, {
+    void Function(int received)? onBytes,
+  }) async {
     final encodings =
         (response.response.headers.value('content-encoding') ?? '')
             .toLowerCase()
@@ -304,6 +312,7 @@ final class DocumentClient {
         throw const RemoteFailure(FailureKind.invalid, '文件超过大小限制');
       }
       bytes.add(chunk);
+      onBytes?.call(bytes.length);
     }
     return Document(
       response.uri,

@@ -6,6 +6,50 @@ extension BookStoreTextBatch on BookStore {
   static const chapterLimit = 32;
   static const _inlineRecordBytes = 64 * 1024;
 
+  /// Publish a bounded group of plain TXT proofs and their current pointers
+  /// together. Identical records consume no extra quota, and older versions
+  /// remain addressable by pinned readers.
+  Future<void> savePublicTextBatch(
+    Book book,
+    List<({String body, BookDownloadEvidence evidence})> rows, {
+    required Future<void> Function() validate,
+    required void Function() check,
+  }) async {
+    if (rows.isEmpty || rows.length > chapterLimit) {
+      throw ArgumentError('Invalid text batch size');
+    }
+    final pairs = <String>[];
+    for (final row in rows) {
+      final proof = row.evidence;
+      final chapter = proof.targetChapter;
+      if (!proof.describes(book, chapter)) {
+        throw const FormatException('离线内容与来源记录不一致');
+      }
+      final encoded = jsonEncode({
+        'body': row.body,
+        'evidence': proof.toJson(),
+      });
+      final hash = sha256.convert(utf8.encode(encoded)).toString();
+      pairs.addAll([
+        _provenRecord('text', book, chapter, hash),
+        encoded,
+        _provenPointer('text', book, chapter),
+        jsonEncode({'hash': hash}),
+      ]);
+    }
+    void requirePublic() {
+      check();
+      if (vault.isPrivate(book.id)) throw const VaultLockedException();
+    }
+
+    await _commitProofs(() async {
+      requirePublic();
+      await validate();
+      await _writePublicTextProofs(pairs);
+      db.beforeCommit(requirePublic);
+    });
+  }
+
   /// Visits current or pinned public proofs inside the caller's transaction. Large
   /// records are loaded one at a time to bound the buffered SQLite response.
   /// With [pinnedProofs], chapters outside the map have no eligible proof.
@@ -71,7 +115,8 @@ extension BookStoreTextBatch on BookStore {
     };
     final keys = chaptersByPointer.keys.toList(growable: false);
     final pointers = await db.rows(
-      'SELECT key,value FROM app_meta WHERE key IN (${_markers(keys)})',
+      'SELECT key,value FROM app_meta WHERE key IN (${_markers(keys)}) '
+      "AND typeof(value)='text'",
       keys,
     );
     final fingerprints = <String, String>{};
@@ -92,7 +137,8 @@ extension BookStoreTextBatch on BookStore {
     if (records.isEmpty) return const {};
     final rows = await db.rows(
       'SELECT key, CASE WHEN length(CAST(value AS BLOB)) <= ? THEN value END AS value '
-      'FROM app_meta WHERE key IN (${_markers(records)})',
+      'FROM app_meta WHERE key IN (${_markers(records)}) '
+      "AND typeof(value)='text'",
       [_inlineRecordBytes, ...records],
     );
     return {

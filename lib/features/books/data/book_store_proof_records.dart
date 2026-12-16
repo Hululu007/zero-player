@@ -16,62 +16,71 @@ extension _BookStoreProofRecords on BookStore {
     Book book,
     BookChapter chapter,
     Map<String, Object?> value,
-    Future<void> Function() validate,
-  ) async {
+    Future<void> Function() validate, {
+    void Function()? checkBeforeCommit,
+  }) async {
     final encoded = jsonEncode(value);
-    final bytes = utf8.encode(encoded);
-    final hash = sha256.convert(bytes).toString();
+    final hash = sha256.convert(utf8.encode(encoded)).toString();
+    final key = _provenRecord(type, book, chapter, hash);
+    final pointer = _provenPointer(type, book, chapter);
+    await _commitProofs(() async {
+      final private = vault.isPrivate(book.id);
+      if (private && !vault.unlocked) throw const VaultLockedException();
+      await validate();
+      if (private) {
+        await vault.write(key, value);
+        await vault.write(pointer, {'hash': hash});
+        await _requirePrivateCapacity();
+      } else if (type == 'text') {
+        await _writePublicTextProofs([
+          key,
+          encoded,
+          pointer,
+          jsonEncode({'hash': hash}),
+        ]);
+      } else {
+        await db.write(
+          'INSERT OR IGNORE INTO app_meta(key,value) VALUES(?,?)',
+          [key, encoded],
+        );
+        await write(pointer, {'hash': hash});
+      }
+      if (checkBeforeCommit == null) {
+        await validate();
+      } else {
+        db.beforeCommit(checkBeforeCommit);
+      }
+    });
+  }
+
+  Future<void> _commitProofs(Future<void> Function() publish) async {
     await vault.ensureLoaded();
-    await db.atomic(
-      () async {
-        final private = vault.isPrivate(book.id);
-        if (private && !vault.unlocked) throw const VaultLockedException();
-        await validate();
-        if (type == 'text') {
-          final key = _provenRecord(type, book, chapter, hash);
-          if (private) {
-            await vault.write(key, value);
-            await vault.write(_provenPointer(type, book, chapter), {
-              'hash': hash,
-            });
-            await _requirePrivateCapacity();
-          } else {
-            final existing = await db.rows(
-              'SELECT 1 FROM app_meta WHERE key=?',
-              [key],
-            );
-            if (existing.isEmpty) {
-              final used = await _offlineTextBytes();
-              if (used + bytes.length > BookResourceLimits.offlineTextBytes) {
-                throw const FormatException('离线正文空间已满');
-              }
-            }
-            await db.write(
-              'INSERT OR IGNORE INTO app_meta(key,value) VALUES(?,?)',
-              [key, encoded],
-            );
-            await write(_provenPointer(type, book, chapter), {'hash': hash});
-          }
-        } else {
-          if (private) {
-            await vault.write(_provenRecord(type, book, chapter, hash), value);
-            await vault.write(_provenPointer(type, book, chapter), {
-              'hash': hash,
-            });
-            await _requirePrivateCapacity();
-          } else {
-            await db.write(
-              'INSERT OR IGNORE INTO app_meta(key,value) VALUES(?,?)',
-              [_provenRecord(type, book, chapter, hash), encoded],
-            );
-            await write(_provenPointer(type, book, chapter), {'hash': hash});
-          }
-        }
-        await validate();
-      },
-      tables: {'app_meta'},
-      metadataDomains: {MetadataDomain.books},
+    try {
+      await db.atomic(
+        publish,
+        tables: {'app_meta'},
+        metadataDomains: {MetadataDomain.books},
+      );
+    } catch (error) {
+      if (isSqliteDiskFull(error)) throw const BookStorageFull.disk();
+      rethrow;
+    }
+  }
+
+  /// Every four values are a content-addressed record and its pointer.
+  /// A retry can repair damaged bytes under the same hash, while distinct
+  /// versions stay pinned. Count the resulting bytes before committing.
+  Future<void> _writePublicTextProofs(List<String> pairs) async {
+    final values = List.filled(pairs.length ~/ 2, '(?,?)').join(',');
+    await db.customStatement(
+      'INSERT INTO app_meta(key,value) VALUES $values '
+      'ON CONFLICT(key) DO UPDATE SET value=excluded.value '
+      'WHERE app_meta.value <> excluded.value',
+      pairs,
     );
+    if (await _offlineTextBytes() > BookResourceLimits.offlineTextBytes) {
+      throw const BookStorageFull();
+    }
   }
 
   Future<int> _offlineTextBytes() async =>

@@ -15,6 +15,7 @@ typedef RunScopedBookTrial =
       BuildContext,
       CancellationToken,
       Widget Function(Widget),
+      String?,
     );
 
 Future<void> showBookCreativeDraft(
@@ -27,7 +28,7 @@ Future<void> showBookCreativeDraft(
   Future<void> Function(BuildContext context, String draft)? exportDraft,
   GenerateBookCreativeDraft? generate,
   RunScopedBookTrial? scopedTrial,
-  bool startScopedTrial = false,
+  String? initialInstruction,
   bool closeOnAdoption = false,
   String exportLabel = '另存修改版 TXT',
   String adoptionMessage = '已采用到本章分支',
@@ -98,7 +99,7 @@ Future<void> showBookCreativeDraft(
         exportDraft,
         generate,
         scopedTrial,
-        startScopedTrial,
+        initialInstruction,
         closeOnAdoption,
         exportLabel,
         adoptionMessage,
@@ -116,7 +117,7 @@ final class _BookCreativeDialog extends StatefulWidget {
     this.exportDraft,
     this.generate,
     this.scopedTrial,
-    this.startScopedTrial,
+    this.initialInstruction,
     this.closeOnAdoption,
     this.exportLabel,
     this.adoptionMessage,
@@ -128,7 +129,7 @@ final class _BookCreativeDialog extends StatefulWidget {
   final Future<void> Function(BuildContext, String)? exportDraft;
   final GenerateBookCreativeDraft? generate;
   final RunScopedBookTrial? scopedTrial;
-  final bool startScopedTrial;
+  final String? initialInstruction;
   final bool closeOnAdoption;
   final String exportLabel;
   final String adoptionMessage;
@@ -144,6 +145,10 @@ final class _BookCreativeDialogState extends State<_BookCreativeDialog>
   late final _text = TextEditingController(
     text: _saved ?? widget.drafts.selection.quote,
   );
+  late final _instruction = TextEditingController(
+    text: widget.initialInstruction,
+  );
+  String? _previous;
   String? _message;
   bool _saving = false;
   CancellationToken? _generation;
@@ -152,7 +157,7 @@ final class _BookCreativeDialogState extends State<_BookCreativeDialog>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (widget.startScopedTrial && widget.scopedTrial != null) {
+    if (widget.initialInstruction != null && widget.scopedTrial != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(_scopedTrial());
       });
@@ -235,6 +240,7 @@ final class _BookCreativeDialogState extends State<_BookCreativeDialog>
       } else {
         setState(() {
           _text.text = choice.text;
+          _previous = null;
           _message = '已载入历史草稿，保存后成为当前版本';
         });
       }
@@ -259,8 +265,20 @@ final class _BookCreativeDialogState extends State<_BookCreativeDialog>
     });
   }
 
-  Future<void> _scopedTrial() =>
-      _applyTrial((token) => widget.scopedTrial!(context, token, widget.guard));
+  Future<void> _scopedTrial() async {
+    FocusScope.of(context).unfocus();
+    final input = widget.initialInstruction == null
+        ? null
+        : _instruction.text.trim();
+    if (input != null &&
+        (input.isEmpty || input.length > BookReadingAssistant.maxInputLength)) {
+      setState(() => _message = '请在「调整改写要求」里填写有效的改写要求');
+      return;
+    }
+    await _applyTrial(
+      (token) => widget.scopedTrial!(context, token, widget.guard, input),
+    );
+  }
 
   Future<void> _applyTrial(
     Future<String?> Function(CancellationToken) generate,
@@ -281,6 +299,7 @@ final class _BookCreativeDialogState extends State<_BookCreativeDialog>
         throw const FormatException('试写字数超出当前选区的编辑范围');
       }
       setState(() {
+        _previous = _text.text != draft ? _text.text : null;
         _text.text = draft;
         _message = widget.adopt == null ? '试写已生成，可编辑后保存' : '试写已生成，可编辑后保存或采用';
       });
@@ -331,80 +350,169 @@ final class _BookCreativeDialogState extends State<_BookCreativeDialog>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _generation?.cancel();
+    _instruction.dispose();
     _text.dispose();
     super.dispose();
+  }
+
+  Widget _compare(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final wide = size.width >= 880;
+    final theme = Theme.of(context);
+    final original = Material(
+      borderRadius: BorderRadius.circular(14),
+      color: theme.colorScheme.surfaceContainerLow,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              widget.scopedTrial == null ? '原作选区' : '当前版本选区',
+              style: theme.textTheme.labelLarge,
+            ),
+            const SizedBox(height: 6),
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: size.height * (wide ? .50 : .16),
+              ),
+              child: SingleChildScrollView(
+                primary: false,
+                child: SelectableText(
+                  widget.drafts.selection.quote,
+                  style: theme.textTheme.bodyLarge?.copyWith(height: 1.6),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    final editor = TextField(
+      controller: _text,
+      enabled: !_saving,
+      minLines: wide ? 7 : 4,
+      maxLines: wide ? 16 : 9,
+      maxLength: BookCreativeDrafts.maxTextLength,
+      style: theme.textTheme.bodyLarge?.copyWith(height: 1.6),
+      onChanged: widget.exportDraft == null ? null : (_) => setState(() {}),
+      decoration: const InputDecoration(
+        labelText: '本机试写',
+        alignLabelWithHint: true,
+        border: OutlineInputBorder(),
+      ),
+    );
+    if (!wide) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [original, const SizedBox(height: 18), editor],
+      );
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(child: original),
+        const SizedBox(width: 18),
+        Expanded(child: editor),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: const Text('扇动蝴蝶的翅膀'),
+    constraints: const BoxConstraints(maxWidth: 1180),
+    insetPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
     scrollable: true,
     content: SizedBox(
-      width: 560,
+      width: 1120,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(widget.scopedTrial == null ? '原作选区' : '当前版本选区'),
-          SelectableText(widget.drafts.selection.quote),
-          const SizedBox(height: 16),
-          TextField(
-            controller: _text,
-            enabled: !_saving,
-            minLines: 3,
-            maxLines: 8,
-            maxLength: BookCreativeDrafts.maxTextLength,
-            onChanged: widget.exportDraft == null
-                ? null
-                : (_) => setState(() {}),
-            decoration: const InputDecoration(labelText: '本机试写'),
-          ),
+          if (widget.initialInstruction != null)
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text('调整改写要求'),
+              children: [
+                TextField(
+                  controller: _instruction,
+                  enabled: !_saving,
+                  minLines: 2,
+                  maxLines: 6,
+                  maxLength: BookReadingAssistant.maxInputLength,
+                  decoration: const InputDecoration(
+                    labelText: '改写要求',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          const SizedBox(height: 12),
+          _compare(context),
           if (_generation != null) const LinearProgressIndicator(),
           if (_message case final message?) Text(message),
+          if (_previous case final previous?)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                icon: const Icon(Icons.swap_horiz),
+                onPressed: _saving
+                    ? null
+                    : () => setState(() {
+                        _previous = _text.text;
+                        _text.text = previous;
+                        _message = '已切换试写，当前内容可编辑后保存';
+                      }),
+                label: const Text('切换到上一次试写'),
+              ),
+            ),
         ],
       ),
     ),
+    actionsPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
     actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('关闭'),
-      ),
-      if (_saved != null)
-        TextButton(
-          onPressed: _saving ? null : _showHistory,
-          child: const Text('查看草稿历史'),
-        ),
-      if (_generation != null)
-        TextButton(onPressed: _generation!.cancel, child: const Text('停止试写'))
-      else ...[
-        if (widget.generate != null)
-          TextButton(
-            onPressed: _saving ? null : _generate,
-            child: const Text('按方向试写'),
-          ),
-        if (widget.scopedTrial != null)
-          TextButton(
-            onPressed: _saving ? null : _scopedTrial,
-            child: const Text('核对试写材料'),
-          ),
-      ],
-      FilledButton(
-        onPressed: _saving ? null : _save,
-        child: const Text('保存草稿'),
-      ),
-      if (widget.adopt != null)
-        FilledButton.tonal(
-          onPressed: _saving ? null : _adopt,
-          child: const Text('采用到分支'),
-        ),
-      if (widget.exportDraft != null)
-        FilledButton.tonal(
-          onPressed: _saving || _saved == null || _text.text != _saved
-              ? null
-              : _export,
-          child: Text(widget.exportLabel),
-        ),
+      Wrap(alignment: WrapAlignment.end, spacing: 6, children: _actions()),
     ],
   );
+
+  List<Widget> _actions() => [
+    TextButton(
+      onPressed: () => Navigator.pop(context),
+      child: const Text('关闭'),
+    ),
+    if (_saved != null)
+      TextButton(
+        onPressed: _saving ? null : _showHistory,
+        child: const Text('查看草稿历史'),
+      ),
+    if (_generation != null)
+      TextButton(onPressed: _generation!.cancel, child: const Text('停止试写'))
+    else ...[
+      if (widget.generate != null && widget.initialInstruction == null)
+        TextButton(
+          onPressed: _saving ? null : _generate,
+          child: const Text('按方向试写'),
+        ),
+      if (widget.scopedTrial != null)
+        TextButton(
+          onPressed: _saving ? null : _scopedTrial,
+          child: Text(widget.initialInstruction == null ? '核对试写材料' : '重新生成'),
+        ),
+    ],
+    FilledButton(onPressed: _saving ? null : _save, child: const Text('保存草稿')),
+    if (widget.adopt != null)
+      FilledButton.tonal(
+        onPressed: _saving ? null : _adopt,
+        child: const Text('采用到分支'),
+      ),
+    if (widget.exportDraft != null)
+      FilledButton.tonal(
+        onPressed: _saving || _saved == null || _text.text != _saved
+            ? null
+            : _export,
+        child: Text(widget.exportLabel),
+      ),
+  ];
 }
 
 final class _CreativeDirectionDialog extends StatefulWidget {
@@ -425,10 +533,12 @@ final class _CreativeDirectionState extends State<_CreativeDirectionDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
+    constraints: const BoxConstraints(maxWidth: 800),
+    insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
     title: const Text('试写方向'),
     scrollable: true,
     content: SizedBox(
-      width: 480,
+      width: 740,
       child: TextField(
         controller: _direction,
         autofocus: true,

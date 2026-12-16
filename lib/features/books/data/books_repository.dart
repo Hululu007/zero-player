@@ -38,6 +38,7 @@ import '../domain/legado_source.dart';
 import 'aoaostar_book_catalog.dart';
 import 'audiobook_files.dart';
 import 'book_client.dart';
+import 'book_txt_volumes.dart';
 import 'book_chapter_policy.dart';
 import 'book_reading_cleanup.dart';
 import 'reader_fonts.dart';
@@ -47,6 +48,7 @@ import 'book_manga_website.dart';
 import 'book_download_evidence.dart';
 import 'book_download_guard.dart';
 import 'book_download_source_health.dart';
+import 'book_download_retry.dart' show waitForBookSource;
 import 'book_latest_aggregation.dart';
 import 'book_discovery_paging.dart';
 import 'book_import.dart';
@@ -996,19 +998,48 @@ final class BooksRepository {
       if (pending.isEmpty) return result;
       await ensureSourceRiskLoaded();
       final lease = downloadGuard.lease();
-      for (var start = 0; start < pending.length; start += 32) {
+      const limit = BookStoreTextBatch.chapterLimit;
+      final slice = Stopwatch()..start();
+      for (var start = 0; start < pending.length; start += limit) {
         token.check();
-        final end = math.min(start + 32, pending.length);
+        final end = math.min(start + limit, pending.length);
+        Future<void> yieldForReader() async {
+          if (slice.elapsedMilliseconds < 10) return;
+          await Future<void>.delayed(Duration.zero);
+          token.check();
+          slice.reset();
+        }
+
         await downloadGuard.withReadValidation(lease, (validate) async {
+          Future<void> verify(BookChapter chapter, ProvenBookText? text) async {
+            await yieldForReader();
+            if (text == null) return;
+            await validate(text.evidence);
+            chapterPolicy.prepare(book, chapter, text.body);
+            result.add(chapter.id);
+          }
+
+          if (!await store.isPrivateBook(book.id)) {
+            final batch = pending.sublist(start, end);
+            await store.visitPublicProvenTextBatch(book, batch, token.check, (
+              index,
+              version,
+            ) async {
+              try {
+                await verify(batch[index], version?.text);
+              } on RequestCancelled {
+                rethrow;
+              } on Exception {
+                token.check();
+              }
+            });
+            return;
+          }
           for (var index = start; index < end; index++) {
             token.check();
             final chapter = pending[index];
             try {
-              final text = await store.provenText(book, chapter);
-              if (text == null) continue;
-              await validate(text.evidence);
-              chapterPolicy.prepare(book, chapter, text.body);
-              result.add(chapter.id);
+              await verify(chapter, await store.provenText(book, chapter));
             } on RequestCancelled {
               rethrow;
             } on Exception {
@@ -1017,6 +1048,7 @@ final class BooksRepository {
           }
         });
         onProgress?.call(end, pending.length);
+        await yieldForReader();
       }
       return result;
     }
@@ -1126,9 +1158,15 @@ final class BooksRepository {
     BookChapter chapter,
     CancellationToken token, {
     bool offlineOnly = false,
+    bool cacheOnly = false,
     void Function(RebuiltPositions)? onPositions,
   }) async {
     token.check();
+    if (cacheOnly &&
+        (isRebuiltBookChapter(chapter) ||
+            BookLatestAggregation.isAggregated(chapter))) {
+      throw const FormatException('章节需要重新解析');
+    }
     if (book.sourceId != 'local') await ensureSourceRiskLoaded();
     requireBook(book, chapter);
     if (await _blocked(book.sourceId)) throw const ContentBlocked();
@@ -1192,6 +1230,7 @@ final class BooksRepository {
     }
 
     if (body != null) return finish(body, token);
+    if (cacheOnly) throw const FormatException('章节尚未缓存');
     final source = await _active(book);
     return _withBookRequestGuard(source, book, token, (active, guard) async {
       final fresh = await client.text(

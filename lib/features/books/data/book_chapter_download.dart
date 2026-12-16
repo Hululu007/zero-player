@@ -36,24 +36,29 @@ extension _BookChapterDownload on BooksRepository {
     for (final (candidate, part) in candidates) {
       token.check();
       final sourceId = candidate.sourceId;
+      if (sourceHealth != null) {
+        await waitForBookSource(sourceHealth, sourceId, token);
+      }
       if (sourceHealth?.unavailable(sourceId) case final unavailable?) {
         refused = unavailable;
         continue;
       }
       try {
-        final evidence = await downloadGuard.capture(
+        final request = await downloadGuard.captureRequest(
           book,
           chapter,
           candidate,
           part,
         );
-        final lease = downloadGuard.lease();
-        final source = await _active(candidate);
+        final (:evidence, :source, :lease) = request;
+        if (!comicAccess.allowed(source)) throw const ContentBlocked();
         void authorize() {
           token.check();
           if (lease != downloadGuard.lease()) throw const ContentBlocked();
           requireBook(book, chapter);
-          requireBook(candidate, part);
+          if (!identical(book, candidate) || !identical(chapter, part)) {
+            requireBook(candidate, part);
+          }
           requireDownloadEvidence(evidence);
         }
 
@@ -63,8 +68,8 @@ extension _BookChapterDownload on BooksRepository {
           authorize();
         }
 
-        await validate();
         if (book.kind == BookKind.text) {
+          authorize();
           await _downloadTextChapter(
             source,
             book,
@@ -73,9 +78,11 @@ extension _BookChapterDownload on BooksRepository {
             part,
             evidence,
             token,
+            authorize,
             validate,
           );
         } else {
+          await validate();
           await _guardedAudioDownload(
             source,
             book,
@@ -90,16 +97,25 @@ extension _BookChapterDownload on BooksRepository {
         }
         sourceHealth?.succeeded(sourceId);
         return;
+      } on BookStorageFull {
+        rethrow;
       } on ContentBlocked {
         rethrow;
       } on Exception catch (error) {
         token.check();
-        refused = sourceHealth?.failed(sourceId, error) ?? refused;
-        last = error;
+        if (isSqliteDiskFull(error)) throw const BookStorageFull.disk();
+        final refusal = sourceHealth?.failed(sourceId, error);
+        if (refusal == null) {
+          last = error;
+        } else {
+          refused = refusal;
+        }
       }
     }
     token.check();
-    throw refused ?? last ?? const FormatException('没有可用章节');
+    // A refused route is no reason to discard a retryable error from
+    // another edition. Subsequent attempts skip the refused route.
+    throw last ?? refused ?? const FormatException('没有可用章节');
   }
 
   Future<void> _downloadComicWithHealth(
@@ -148,6 +164,7 @@ extension _BookChapterDownload on BooksRepository {
     BookChapter part,
     BookDownloadEvidence evidence,
     CancellationToken token,
+    void Function() authorize,
     Future<void> Function() validate,
   ) async {
     await _withBookRequestGuard(source, candidate, token, (
@@ -173,8 +190,7 @@ extension _BookChapterDownload on BooksRepository {
             )
           : await downloadText!(source, candidate, freshChapter, active);
       active.check();
-      await validate();
-      active.check();
+      authorize();
       chapterPolicy.prepare(book, chapter, body);
       if (body.trim().isEmpty) throw const FormatException('章节正文为空');
       final segments =
@@ -195,17 +211,36 @@ extension _BookChapterDownload on BooksRepository {
                   512 * 1024
           ? mixed!
           : const <BookChapterSegment>[];
-      await store.saveProvenText(book, chapter, body, evidence, () async {
+      void check() {
         active.check();
-        await validate();
-        active.check();
+        authorize();
         chapterPolicy.prepare(book, chapter, body);
         if (!segments.whereType<BookTextSegment>().every(
           (part) => policy.textAllowed(part.text),
         )) {
           throw const ContentBlocked();
         }
-      }, segments: segments);
+      }
+
+      // Give each completed response its own event before hashing, filtering
+      // and committing. Several fast worker responses can finish in one turn.
+      await Future<void>.delayed(Duration.zero);
+      active.check();
+      // The store validates persisted policy and source revisions in the write
+      // transaction. Recheck live permissions and cancellation at commit.
+      await store.saveProvenText(
+        book,
+        chapter,
+        body,
+        evidence,
+        () async {
+          active.check();
+          await validate();
+          check();
+        },
+        segments: segments,
+        checkBeforeCommit: check,
+      );
       active.check();
     }, invalidationIsBlocked: true);
   }

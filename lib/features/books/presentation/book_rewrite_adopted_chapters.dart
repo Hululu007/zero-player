@@ -217,10 +217,12 @@ final class _AdoptedChaptersDialogState extends State<_AdoptedChaptersDialog> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _field.changes,
     builder: (context, _) => AlertDialog(
+      constraints: const BoxConstraints(maxWidth: 880),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
       title: const Text('选择已采用的前文改写'),
       scrollable: true,
       content: SizedBox(
-        width: 520,
+        width: 820,
         child: _field.allowed()
             ? Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,

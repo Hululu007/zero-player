@@ -74,6 +74,7 @@ final class BookWorkReading {
   final Set<String> _readable;
   final Map<String, String> _evidenceVersions;
   final Map<String, String> _pinnedProofs;
+  final _readingProofs = <String, String>{};
   final List<BookWorkStageCheckpointRef> _stageCheckpoints;
   final Map<BookWorkStageFactKey, BookStoryEntry> _stageFacts;
   final BookWorkReading Function(int version)? _openArchivedStageEdition;
@@ -396,8 +397,74 @@ final class BookWorkReading {
   }
 
   bool canOpen(BookChapter chapter) =>
-      _readable.contains(chapter.id) &&
+      (_readable.contains(chapter.id) ||
+          _readingProofs.containsKey(chapter.id)) &&
       books.policy.textAllowed(_chapterById[chapter.id]!.chapter.title);
+
+  BookWorkReadingProof? readingProof(BookChapter chapter) {
+    final edition = live;
+    final fingerprint = _readingProofs[chapter.id];
+    if (edition == null || fingerprint == null) return null;
+    return (
+      bookId: book.id,
+      chapterId: chapter.id,
+      branch: edition.branch,
+      edition: edition.revision,
+      fingerprint: fingerprint,
+    );
+  }
+
+  bool canSupplement(BookChapter chapter) =>
+      live != null &&
+      canEditStory &&
+      allowed &&
+      book.sourceId != 'local' &&
+      !books.store.vault.isPrivate(book.id) &&
+      !_readable.contains(chapter.id) &&
+      _chapterById.containsKey(chapter.id) &&
+      books.policy.textAllowed(_chapterById[chapter.id]!.chapter.title);
+
+  /// Only an explicit foreground page turn may bring in another original.
+  /// No history entry, background download, or change to earlier editions.
+  Future<void> includeForReading(
+    BookChapter requested,
+    CancellationToken token, {
+    required Future<bool> Function() allowDownload,
+  }) async {
+    if (canOpen(requested)) return;
+    if (!canSupplement(requested)) {
+      throw const FormatException('此版本没有固定本章底本，请打开分支的最新版本');
+    }
+    final chapter = _chapterById[requested.id]!.chapter;
+    final variants = BookChapterVariants(books, book, chapter);
+    Future<void> verify() async {
+      token.check();
+      if (!canSupplement(chapter) ||
+          await variants.editableWorkBranch(
+                live!.branch,
+                live!.revision,
+                token,
+              ) ==
+              null) {
+        throw const FormatException('分支已更新，请重新打开最新版本');
+      }
+      token.check();
+    }
+
+    await verify();
+    if (await books.store.provenTextFingerprint(book, chapter) == null) {
+      if (!await allowDownload()) {
+        throw const FormatException('本章还没有可用的离线正文');
+      }
+      await verify();
+      await books.download(book, chapter, token);
+    }
+    final snapshot = await BookReadingSnapshotReader(
+      books,
+    ).read(book, chapter, token);
+    await verify();
+    _readingProofs.putIfAbsent(chapter.id, () => snapshot.proofFingerprint);
+  }
 
   static BookWorkReading fromWork({
     required BookChapterVariants variants,
@@ -635,7 +702,9 @@ final class BookWorkReading {
   ) async {
     token.check();
     final chapter = _chapterById[requested.id]?.chapter;
-    if (chapter == null || !_readable.contains(chapter.id)) {
+    if (chapter == null ||
+        !_readable.contains(chapter.id) &&
+            !_readingProofs.containsKey(chapter.id)) {
       throw const FormatException('此版本缺少本章底本，可在全书分支中补齐后打开新版本。');
     }
     final vault = books.store.vault;
@@ -661,7 +730,18 @@ final class BookWorkReading {
     }
 
     require();
-    final text = await _load(chapter, token);
+    final BookWorkReadText text;
+    if (_readingProofs[chapter.id] case final proof?) {
+      final variants = BookChapterVariants(books, book, chapter);
+      await variants.requireReadableWorkBranch(live!.branch, token);
+      final snapshot = await BookReadingSnapshotReader(
+        books,
+      ).readBranch(book, chapter, token, fingerprint: proof);
+      await variants.requireReadableWorkBranch(live!.branch, token);
+      text = (body: snapshot.body, adopted: false, stageSummary: null);
+    } else {
+      text = await _load(chapter, token);
+    }
     require();
     if (!books.policy.textAllowed(text.body)) throw const ContentBlocked();
     return (
@@ -724,7 +804,8 @@ final class BookWorkReading {
       pinnedProofs: {
         for (final chapter in chapters)
           if (!_evidenceVersions.containsKey(chapter.id))
-            chapter.id: ?_pinnedProofs[chapter.id],
+            chapter.id:
+                ?(_pinnedProofs[chapter.id] ?? _readingProofs[chapter.id]),
       },
     );
     await variants.requireReadableWorkBranch(branchId, token);

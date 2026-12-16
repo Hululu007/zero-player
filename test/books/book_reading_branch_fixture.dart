@@ -18,14 +18,9 @@ Future<void> _verifyBranch(
     tester,
     () => find.text('对照并采用试写').evaluate().isNotEmpty,
   );
-  await tester.tap(find.text('创建全书分支'));
-  await fixture.waitFor(
-    tester,
-    () => find.text('全书分支名称').evaluate().isNotEmpty,
-  );
   await tester.enterText(find.widgetWithText(TextField, '全书分支名称'), '第二处试写');
   await tester.pump();
-  await tester.tap(find.text('创建'));
+  await tester.tap(find.text('创建全书分支'));
   await fixture.waitFor(
     tester,
     () =>
@@ -141,7 +136,11 @@ Future<void> _checkWorkBranchHistory(
   await tester.tap(chapter);
   await fixture.waitFor(
     tester,
-    () => find.textContaining('B Revision😊 tail').evaluate().isNotEmpty,
+    () => find
+        .textContaining('B Revision😊 tail')
+        .hitTestable()
+        .evaluate()
+        .isNotEmpty,
   );
   await tester.tap(find.widgetWithText(TextButton, '关闭').hitTestable());
   await tester.pumpAndSettle();

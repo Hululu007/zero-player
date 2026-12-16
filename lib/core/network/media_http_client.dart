@@ -99,6 +99,7 @@ final class MediaHttpClient {
     Future<void> Function()? beforeSend,
     Uri Function(Uri target)? mapRedirect,
     SourceCertificate? certificate,
+    Duration? bodyIdleTimeout,
     bool followRedirects = true,
     bool legacyQueryEncoding = false,
   }) async {
@@ -143,6 +144,7 @@ final class MediaHttpClient {
         cancellation: cancellation,
         onActivity: onActivity,
         beforeSend: beforeSend,
+        bodyIdleTimeout: bodyIdleTimeout,
         certificate: scoped,
         legacyQueryTarget: uri == legacyQueryTarget ? uri : null,
       );
@@ -177,6 +179,7 @@ final class MediaHttpClient {
     required CancellationToken? cancellation,
     required void Function(bool)? onActivity,
     required Future<void> Function()? beforeSend,
+    required Duration? bodyIdleTimeout,
     required SourceCertificate? certificate,
     required Uri? legacyQueryTarget,
   }) async {
@@ -241,6 +244,7 @@ final class MediaHttpClient {
           remove,
           cancellation,
           permit,
+          idleTimeout: bodyIdleTimeout ?? timeout,
           onRelease: scopedClient == null
               ? null
               : () => scopedClient.close(force: true),
@@ -326,6 +330,7 @@ final class MediaHttpClient {
     void Function()? remove,
     CancellationToken? cancellation,
     RequestPermit permit, {
+    required Duration idleTimeout,
     void Function()? onRelease,
   }) {
     StreamSubscription<List<int>>? upstream;
@@ -339,7 +344,7 @@ final class MediaHttpClient {
     body = StreamController<List<int>>(
       onListen: () {
         upstream = response
-            .timeout(timeout)
+            .timeout(idleTimeout)
             .listen(
               (chunk) {
                 if (cancellation?.isCancelled == true) {

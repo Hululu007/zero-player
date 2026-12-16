@@ -73,6 +73,20 @@ final class BookDownloadSourceUnavailable implements Exception {
 /// requested for every remaining chapter. A single 403 may be chapter-specific.
 final class BookDownloadSourceHealth {
   final _refusals = <String, int>{};
+  final _clock = Stopwatch()..start();
+  final _retryAfter = <String, Duration>{};
+
+  // A short Retry-After applies to other workers on the same source too.
+  // A response from an already running chapter cannot shorten that delay.
+  Duration remainingDelay(String sourceId) {
+    final until = _retryAfter[sourceId];
+    if (until == null) return Duration.zero;
+    final remaining = until - _clock.elapsed;
+    if (remaining > Duration.zero) return remaining;
+    _retryAfter.remove(sourceId);
+    return Duration.zero;
+  }
+
   final _unavailable = <String, BookDownloadSourceUnavailable>{};
 
   BookDownloadSourceUnavailable? unavailable(String sourceId) =>
@@ -87,6 +101,10 @@ final class BookDownloadSourceHealth {
       return null;
     }
     if (retryableBookThrottle(error)) {
+      final delay = error.retryAfter!;
+      if (delay > remainingDelay(sourceId)) {
+        _retryAfter[sourceId] = _clock.elapsed + delay;
+      }
       _refusals.remove(sourceId);
       return null;
     }

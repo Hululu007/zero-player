@@ -29,6 +29,7 @@ part 'book_work_archive_export.dart';
 part 'book_work_branches.dart';
 part 'book_work_catalog.dart';
 part 'book_work_management.dart';
+part 'book_work_merge.dart';
 part 'book_work_stage_adoption.dart';
 part 'book_work_stage_fact_records.dart';
 part 'book_work_story.dart';
@@ -60,11 +61,16 @@ final class BookChapterVariants {
     this.book,
     this.chapter, {
     this.stillAllowed,
+    this.readingProof,
   });
   final BooksRepository books;
   final Book book;
   final BookChapter chapter;
   final bool Function()? stillAllowed;
+
+  /// A verified original opened after the latest edition was created.
+  /// Only used to fill a missing base when an edit is actually committed.
+  final BookWorkReadingProof? readingProof;
   static const maxReplacementLength = 12000;
   String get _prefix => _chapterVariantPrefix(chapter.id);
   String _chapterVariantPrefix(String chapterId) =>

@@ -38,6 +38,7 @@ import '../../test_support/mobile_app_fixture.dart';
 part 'book_work_branch_fixture.dart';
 part 'book_work_draft_adoption_fixture.dart';
 part 'book_work_draft_facts_fixture.dart';
+part 'book_work_merge_cases.dart';
 part 'book_work_story_index_fixture.dart';
 
 void main() {
@@ -59,6 +60,7 @@ void main() {
     _verifyFork,
   );
   _registerWorkDraftAdoptionTests();
+  _registerWorkMergeTests();
   test(
     'draft facts retire prior evidence, invalidate dependencies and recover offline',
     _verifyWorkDraftFactChanges,

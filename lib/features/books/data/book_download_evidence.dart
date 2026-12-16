@@ -1,13 +1,20 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 
 import '../domain/book.dart';
+
+// Source objects and their nested rules are immutable. Key by object so a
+// replacement with the same source ID is always fingerprinted independently.
+final _fingerprints = Expando<String>();
 
 /// Identity and exact configuration of both ends of an offline download.
 /// A fingerprint identifies a revision; it does not certify its content.
 String bookDownloadSourceFingerprint(BookSource source) =>
-    sha256.convert(utf8.encode(jsonEncode(source.toJson()))).toString();
+    _fingerprints[source] ??= sha256
+        .convert(utf8.encode(jsonEncode(source.toJson())))
+        .toString();
 
 final class BookDownloadEvidence {
   const BookDownloadEvidence({
@@ -60,10 +67,20 @@ final class BookDownloadEvidence {
       throw const FormatException('离线内容来源记录损坏');
     }
     try {
-      final target = Book.fromJson(raw['target'] as Map);
-      final origin = Book.fromJson(raw['origin'] as Map);
-      final targetChapter = BookChapter.fromJson(raw['targetChapter'] as Map);
-      final originChapter = BookChapter.fromJson(raw['originChapter'] as Map);
+      // Restore shared identity only for exact copies. A matching ID alone
+      // does not cover the title, request, category or other policy inputs.
+      final targetData = raw['target'] as Map;
+      final originData = raw['origin'] as Map;
+      final chapterData = raw['targetChapter'] as Map;
+      final partData = raw['originChapter'] as Map;
+      final target = Book.fromJson(targetData);
+      final origin = mapEquals(targetData, originData)
+          ? target
+          : Book.fromJson(originData);
+      final targetChapter = BookChapter.fromJson(chapterData);
+      final originChapter = mapEquals(chapterData, partData)
+          ? targetChapter
+          : BookChapter.fromJson(partData);
       if (target.sourceId.isEmpty ||
           origin.sourceId.isEmpty ||
           target.kind != origin.kind ||

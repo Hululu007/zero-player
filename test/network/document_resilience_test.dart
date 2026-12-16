@@ -36,6 +36,81 @@ void main() {
       await server.close();
     }
   });
+  test(
+    'attachment idle allowance and byte counts are scoped to one request',
+    () async {
+      final stalled = Completer<void>();
+      final server = await HttpTestServer.start((request) async {
+        // Never reuse a partially delivered connection for the next case.
+        request.response.persistentConnection = false;
+        request.response.bufferOutput = false;
+        request.response.write('abc');
+        await request.response.flush();
+        if (request.uri.path == '/stall') {
+          await stalled.future;
+          return;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+        request.response.write('defg');
+      });
+      final http = MediaHttpClient(
+        allowPrivateNetworks: true,
+        timeout: const Duration(milliseconds: 500),
+      );
+      try {
+        final client = DocumentClient(http);
+        final bytes = <int>[];
+        final data = await client.get(
+          server.baseUri,
+          bodyIdleTimeout: const Duration(seconds: 4),
+          onBytes: bytes.add,
+        );
+        expect(data.text, 'abcdefg');
+        expect(bytes, [3, 7]);
+        final received = <int>[];
+        await expectLater(
+          withoutDocumentRetries(
+            () => client.get(
+              server.baseUri.resolve('stall'),
+              onBytes: received.add,
+            ),
+          ),
+          throwsA(
+            isA<RemoteFailure>().having(
+              (e) => e.kind,
+              'kind',
+              FailureKind.timeout,
+            ),
+          ),
+        );
+        expect(received, [3]);
+        final cancel = CancellationToken();
+        await expectLater(
+          client.get(
+            server.baseUri.resolve('stall'),
+            cancellation: cancel,
+            bodyIdleTimeout: const Duration(seconds: 4),
+            onBytes: (n) {
+              received.add(n);
+              cancel.cancel();
+            },
+          ),
+          throwsA(
+            isA<RemoteFailure>().having(
+              (e) => e.kind,
+              'kind',
+              FailureKind.cancelled,
+            ),
+          ),
+        );
+        expect(received, [3, 3]);
+      } finally {
+        stalled.complete();
+        http.close();
+        await server.close();
+      }
+    },
+  );
   test('cancelling during backoff stops retries', () async {
     final backoff = Completer<Timer>();
     const retryDelay = Duration(seconds: 2);

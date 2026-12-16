@@ -14,8 +14,53 @@ typedef _WorkCatalog = ({
   Map<String, String> proofs,
 });
 
+/// An original verified in a reader session, scoped to the current head.
+typedef BookWorkReadingProof = ({
+  String bookId,
+  String chapterId,
+  String branch,
+  String edition,
+  String fingerprint,
+});
+
 extension BookWorkCatalog on BookChapterVariants {
   static const _invalidCatalog = FormatException('全书分支底本目录损坏');
+
+  String? _readingFingerprint(
+    BookWorkBranch branch,
+    String edition,
+    String chapterId,
+  ) {
+    final proof = readingProof;
+    if (proof == null ||
+        proof.bookId != book.id ||
+        chapterId != chapter.id ||
+        proof.chapterId != chapterId ||
+        proof.branch != branch.id ||
+        proof.edition != edition ||
+        branch.head != edition ||
+        branch.state != BookWorkBranchState.active ||
+        book.sourceId == 'local' ||
+        books.store.vault.isPrivate(book.id) ||
+        !_workHash.hasMatch(proof.fingerprint)) {
+      return null;
+    }
+    return proof.fingerprint;
+  }
+
+  Future<String?> _catalogAfterEdit(
+    String? previous,
+    List<BookChapter> chapters,
+    Map<String, String>? proofs,
+    String? fingerprint,
+    void Function() check,
+  ) async {
+    if (fingerprint == null || proofs?[chapter.id] != null) return previous;
+    return _writeWorkCatalog(chapters, {
+      ...?proofs,
+      chapter.id: fingerprint,
+    }, check);
+  }
 
   Future<BookWorkBranch> fillMissingWorkCatalog(
     BookWorkBranch branch,

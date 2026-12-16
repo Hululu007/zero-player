@@ -61,6 +61,7 @@ extension _ReaderSession on _BookReaderPageState {
 
   void _resetChapterView(BookChapter chapter) {
     _update(() {
+      _neighbors.clear();
       _chapter = chapter;
       _viewport = GlobalKey();
       _imageViewport = GlobalKey();

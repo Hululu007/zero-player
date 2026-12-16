@@ -156,7 +156,7 @@ final class _BookDownloadDialogState extends State<_BookDownloadDialog> {
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: const Text('优先整本下载 TXT'),
-              subtitle: const Text('目录核对不一致时，自动改为逐章下载。'),
+              subtitle: const Text('优先下载并核对 TXT，缺少的章节会逐章补齐。等待过久时，可在下载中改为逐章下载。'),
               value: _preferDirect,
               onChanged: (value) => setState(() => _preferDirect = value),
             ),
@@ -250,6 +250,20 @@ final class _BookDownloadDialogState extends State<_BookDownloadDialog> {
               ),
             ),
           ],
+        ),
+      if (!_all &&
+          (_first < 1 ||
+              _last < 1 ||
+              _first > _rangeLimit ||
+              _last > _rangeLimit))
+        Text(
+          '请输入 1 到 $_rangeLimit 之间的章节序号',
+          style: TextStyle(color: Theme.of(context).colorScheme.error),
+        )
+      else if (!_all && _first > _last)
+        Text(
+          '结束章节不能早于起始章节',
+          style: TextStyle(color: Theme.of(context).colorScheme.error),
         ),
       if (widget.omitted > 0)
         Text('本地目录不完整，约 $_rangeLimit 章。下载时会重新获取目录，序号按完整目录计算。')

@@ -33,6 +33,8 @@ extension _TextReaderWorkTrial on _BookReaderPageState {
     CancellationToken caller,
     Widget Function(Widget) guard, {
     BookAiRewrite? rewrite,
+    bool adviceOnly = false,
+    String? input,
   }) => withLinkedCancellation(source.token, caller, (token) async {
     final work = source.work;
     final through =
@@ -85,6 +87,7 @@ extension _TextReaderWorkTrial on _BookReaderPageState {
         work: work,
         through: through,
         rewrite: rewrite,
+        input: input,
       );
       if (choice == null || !dialog.mounted) return null;
       check(choice.direction);
@@ -104,14 +107,24 @@ extension _TextReaderWorkTrial on _BookReaderPageState {
         token: token,
         prompt: rewrite?.prompt,
       );
-      return choice.channel == BookWorkTrialChannel.configured
-          ? await _runConfiguredWorkTrial(
-              dialog,
-              trial,
-              changes,
-              wholeChapter: rewrite?.wholeChapter == true,
-            )
-          : await _runLocalWorkTrial(dialog, local!, trial, guard);
+      if (choice.channel == BookWorkTrialChannel.configured) {
+        return await _runConfiguredWorkTrial(
+          dialog,
+          trial,
+          changes,
+          wholeChapter: rewrite?.wholeChapter == true,
+          adviceOnly: adviceOnly,
+        );
+      }
+      if (adviceOnly) {
+        return await _completeLocalWorkTrial(
+          local!,
+          trial,
+          choice.direction,
+          BookAssistantPurpose.creativeDirections,
+        );
+      }
+      return await _runLocalWorkTrial(dialog, local!, trial, guard);
     } finally {
       if (identical(_activeWorkTrial, token)) _activeWorkTrial = null;
       changes.removeListener(invalidate);
@@ -147,18 +160,27 @@ extension _TextReaderWorkTrial on _BookReaderPageState {
     required BookWorkReading? work,
     required int through,
     required BookAiRewrite? rewrite,
+    required String? input,
   }) async {
     final configured = _configuredTrialAvailable(work);
     if (rewrite != null) {
+      if (!rewrite.local && !configured) {
+        throw const FormatException('改写服务不可用，请重新检查本书模型用途');
+      }
+      if (rewrite.local &&
+          _books.readingAssistant?.supports(BookAssistantPurpose.creative) !=
+              true) {
+        throw const FormatException('本机助手暂时无法改写');
+      }
       final first = rewrite.adoptedChapters.contains(through - 1)
           ? through - 1
           : through;
       return (
-        channel: configured
-            ? BookWorkTrialChannel.configured
-            : BookWorkTrialChannel.local,
+        channel: rewrite.local
+            ? BookWorkTrialChannel.local
+            : BookWorkTrialChannel.configured,
         start: first,
-        direction: rewrite.instruction,
+        direction: input ?? rewrite.instruction,
         suggestDirections: false,
         material: await load(first, token),
       );
@@ -256,6 +278,7 @@ extension _TextReaderWorkTrial on _BookReaderPageState {
     _ReviewedWorkTrial trial,
     Listenable changes, {
     bool wholeChapter = false,
+    bool adviceOnly = false,
   }) async {
     final (:source, :choice, :check, :verifyMaterial, :token, :prompt) = trial;
     final assistant = _books.configuredAssistant!;
@@ -309,7 +332,7 @@ extension _TextReaderWorkTrial on _BookReaderPageState {
           check,
           storyContext: choice.material,
           suggestDirections: suggestions,
-          wholeChapterRewrite: wholeChapter,
+          wholeChapterRewrite: !suggestions && wholeChapter,
           rewritePrompt: suggestions ? null : prompt,
         );
         final result = await showBookConfiguredFixedRequest(
@@ -318,6 +341,7 @@ extension _TextReaderWorkTrial on _BookReaderPageState {
           updates,
           input: direction,
           canDispatch: _canDispatchReaderTask,
+          returnDirections: adviceOnly,
         );
         if (result == null || !dialog.mounted) return null;
         await selection.revalidate();
@@ -325,6 +349,7 @@ extension _TextReaderWorkTrial on _BookReaderPageState {
         return result;
       }
 
+      if (adviceOnly) return await request(choice.direction, suggestions: true);
       final direction = choice.suggestDirections
           ? await request(choice.direction, suggestions: true)
           : choice.direction;

@@ -39,7 +39,9 @@ extension _TextReaderWorkContinuity on _BookReaderPageState {
             ),
             onPressed: _openChapterContinuity,
             child: Text(
-              needsReview ? '阶段待重审 · $_workProvenance' : _workProvenance!,
+              needsReview
+                  ? '阶段待重审 · $_workProvenance'
+                  : _continuityStatus ?? _workProvenance!,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.right,
@@ -91,6 +93,7 @@ extension _TextReaderWorkContinuity on _BookReaderPageState {
       if (!mounted || !allowed()) return;
       _stopAutomation();
       var tryChapter = false;
+      var configure = false, review = false;
       BookWorkStoryCitation? citation;
       final changed = await showBookWorkChapterContinuity(
         context,
@@ -100,19 +103,31 @@ extension _TextReaderWorkContinuity on _BookReaderPageState {
           widget.book,
           chapter,
           stillAllowed: allowed,
+          readingProof: reading.readingProof(chapter),
         ),
         token: token,
         allowed: allowed,
         accessChanges: _excerptChanges,
         provenance: provenance.replaceAll('\n', ' · '),
         tryChapter: () => tryChapter = true,
+        configureReading:
+            _canConfigureReadAlong(reading) && reading.canEditStory
+            ? () => configure = true
+            : null,
+        enabled: _readAlong != null,
+        status: _continuityStatus,
+        reviewPatch: _continuityPatch == null ? null : () => review = true,
         openEvidence: (source) => citation = source,
         evidence: evidence,
         extractFacts: _workStoryExtractor(reading, evidence, check, visible),
         generateStage: _workStageGenerator(reading, check),
       );
       if (!mounted || !allowed()) return;
-      if (citation case final source?) {
+      if (configure) {
+        await _configureReadAlong();
+      } else if (review) {
+        await _reviewReadAlong(reading, token, allowed);
+      } else if (citation case final source?) {
         await _openStoryCitation(reading, source, token, allowed);
       } else if (changed != null && changed.head != reading.live?.revision) {
         final offset =

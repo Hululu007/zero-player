@@ -25,6 +25,7 @@ final class ChapterWriterFixture {
       BookChapter('第$i章', source.endpoint.resolve('/chapter/$i')),
   ];
   final local = <String>[], requests = <String>[];
+  String reply = '信纸上画着一艘帆船。';
   final token = CancellationToken();
   late final AppServices app;
   late final writer = BookChapterWriter(app.books, book, token, () => true);
@@ -44,7 +45,7 @@ final class ChapterWriterFixture {
       configuredBookAssistant: BookConfiguredAssistant(
         completeLocally: (request, _, _) async {
           requests.add(request.jsonBody);
-          return chatCompletionFixture('信纸上画着一艘帆船。');
+          return chatCompletionFixture(reply);
         },
       ),
     );

@@ -296,6 +296,8 @@ final class _ReaderLayout {
   }
 }
 
+typedef ReaderNeighbor = ({String text, int titleLength});
+
 class ReaderViewport extends StatefulWidget {
   const ReaderViewport({
     super.key,
@@ -311,6 +313,9 @@ class ReaderViewport extends StatefulWidget {
     required this.onProgress,
     required this.canCross,
     required this.onBoundary,
+    this.previous,
+    this.next,
+    this.onJoin,
     required this.onSelection,
     this.onReadSelection,
     this.onCreativeSelection,
@@ -341,6 +346,8 @@ class ReaderViewport extends StatefulWidget {
   final ValueChanged<ReaderProgress> onProgress;
   final bool Function(int direction) canCross;
   final ValueChanged<int> onBoundary;
+  final ReaderNeighbor? previous, next;
+  final bool Function(int, ReaderProgress)? onJoin;
   final ValueChanged<String> onSelection;
   final ValueChanged<ReadingRange>? onReadSelection;
   final ValueChanged<ReadingRange>? onCreativeSelection;
@@ -365,6 +372,106 @@ class ReaderViewportState extends State<ReaderViewport> {
   PageController? _pager;
   ScrollController? _scroller;
   _ReaderLayout? _layout;
+  _ReaderLayout? _before, _after;
+  double? _joinedPixels;
+  final _pendingNeighbors = <int, _ReaderLayout>{};
+
+  void _syncNeighbor(int direction, ReaderNeighbor? chapter) {
+    final base = _layout!;
+    final existing = direction < 0 ? _before : _after;
+    bool matches(_ReaderLayout? item) =>
+        item != null &&
+        chapter != null &&
+        item.text == chapter.text &&
+        item.headingEnd == chapter.titleLength &&
+        item.style == base.style &&
+        item.size == base.size &&
+        item.scaler == base.scaler &&
+        item.direction == base.direction &&
+        item.paragraphSpacing == base.paragraphSpacing &&
+        item.textAlign == base.textAlign;
+    if (matches(existing)) return;
+    if (direction < 0) {
+      _before = null;
+    } else {
+      _after = null;
+    }
+    if (chapter == null) {
+      _pendingNeighbors.remove(direction);
+      return;
+    }
+    if (matches(_pendingNeighbors[direction])) return;
+    final layout = _ReaderLayout.pending(
+      chapter.text,
+      base.style,
+      base.size,
+      base.scaler,
+      base.direction,
+      headingEnd: chapter.titleLength,
+      paragraphSpacing: base.paragraphSpacing,
+      textAlign: base.textAlign,
+    );
+    _pendingNeighbors[direction] = layout;
+    unawaited(
+      Future<void>(() async {
+        bool current() => mounted && _pendingNeighbors[direction] == layout;
+        if (!current() || !await layout.complete(current) || !current()) return;
+        setState(() {
+          _pendingNeighbors.remove(direction);
+          if (direction < 0) {
+            _before = layout;
+          } else {
+            _after = layout;
+          }
+        });
+      }),
+    );
+  }
+
+  // Keep the scroll origin at chapter zero. Prepending a chapter therefore
+  // never changes the pixels under a finger. Rebase only once motion stops.
+  void _joinAtRest(ScrollMetrics metrics) {
+    final origin = _layout!;
+    final controller = _scroller;
+    final pixels = metrics.pixels;
+    final direction = pixels < -.5 ? -1 : 1;
+    final target = direction < 0 ? _before : _after;
+    if (target == null || widget.onJoin == null) return;
+    if (direction > 0 &&
+        pixels < origin.totalHeight &&
+        (pixels < metrics.maxScrollExtent - .5 || pixels <= origin.maxScroll)) {
+      return;
+    }
+    final local = direction < 0
+        ? pixels + target.totalHeight
+        : pixels - origin.totalHeight;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          controller != _scroller ||
+          controller == null ||
+          !controller.hasClients ||
+          controller.position.isScrollingNotifier.value ||
+          controller.offset != pixels ||
+          widget.selecting ||
+          _hasSelection ||
+          target != (direction < 0 ? _before : _after)) {
+        return;
+      }
+      final progress = _scrollProgress(
+        target,
+        math.max(0, local),
+        target.maxScroll,
+      );
+      if (widget.onJoin?.call(direction, progress) != true) return;
+      _progress = progress;
+      _joinedPixels = local;
+      _layout = target;
+      _before = direction > 0 ? origin : null;
+      _after = direction < 0 ? origin : null;
+      _pendingNeighbors.clear();
+    });
+  }
+
   Object? _layoutKey;
   Object? _pendingLayoutKey;
   int _layoutGeneration = 0;
@@ -558,6 +665,7 @@ class ReaderViewportState extends State<ReaderViewport> {
         _overscroll += notification.overscroll;
       }
     } else if (notification is ScrollEndNotification) {
+      if (_scrolling && widget.onJoin != null) _joinAtRest(metrics);
       final distance = _overscroll;
       _overscroll = 0;
       _startEdge = _endEdge = false;
@@ -574,7 +682,7 @@ class ReaderViewportState extends State<ReaderViewport> {
         layout != null &&
         notification is ScrollUpdateNotification) {
       _publish(
-        _scrollProgress(layout, metrics.pixels, metrics.maxScrollExtent),
+        _scrollProgress(layout, math.max(0, metrics.pixels), layout.maxScroll),
       );
     }
     return false;
@@ -620,11 +728,14 @@ class ReaderViewportState extends State<ReaderViewport> {
         : layout.indexForOffset(offset);
     final previousPager = _pager;
     final previousScroller = _scroller;
-    final initialScroll = _scrolling
-        ? offset == null
-              ? _progress.fraction * layout.maxScroll
-              : layout.pixelsForOffset(offset)
-        : 0.0;
+    final initialScroll =
+        _joinedPixels ??
+        (_scrolling
+            ? offset == null
+                  ? _progress.fraction * layout.maxScroll
+                  : layout.pixelsForOffset(offset)
+            : 0.0);
+    _joinedPixels = null;
     _pager = widget.mode == ReaderTurnMode.curl || _scrolling
         ? null
         : PageController(initialPage: _index, keepPage: false);
@@ -687,15 +798,15 @@ class ReaderViewportState extends State<ReaderViewport> {
     );
   }
 
-  Widget _text(int index) {
-    final layout = _layout!;
+  Widget _text(int index, [_ReaderLayout? adjacent]) {
+    final layout = adjacent ?? _layout!;
     final page = layout.slices[index];
     // Keep paragraph continuation in the paragraph layout, then clip at the
     // page's line count. Otherwise Flutter treats every page as a paragraph end
     // and leaves its last soft-wrapped line unjustified.
     final continues =
         widget.align == TextAlign.justify &&
-        page.end < widget.text.length &&
+        page.end < layout.text.length &&
         page.visibleEnd == page.end;
     final end = continues
         ? layout.slices[index + 1].visibleEnd
@@ -704,7 +815,7 @@ class ReaderViewportState extends State<ReaderViewport> {
       layout.span(
         page.start,
         end,
-        highlight: widget.highlight,
+        highlight: adjacent == null ? widget.highlight : null,
         highlightColor: widget.palette.accent.withValues(alpha: .28),
       ),
       // Match the TextPainter without inheriting the surrounding UI font.
@@ -713,6 +824,7 @@ class ReaderViewportState extends State<ReaderViewport> {
       maxLines: page.lines,
       overflow: TextOverflow.clip,
     );
+    if (adjacent != null) return SelectionContainer.disabled(child: text);
     return MouseRegion(
       cursor: SystemMouseCursors.text,
       child:
@@ -836,6 +948,10 @@ class ReaderViewportState extends State<ReaderViewport> {
         direction,
         widget.align,
       );
+      if (_joinedPixels != null) {
+        _layoutKey = key;
+        _laidOutMode = null;
+      }
       if (_pendingLayoutKey != null && _pendingLayoutKey != key) {
         _pendingLayoutKey = null;
         _layoutGeneration++;
@@ -855,9 +971,27 @@ class ReaderViewportState extends State<ReaderViewport> {
         }
         _laidOutMode = widget.mode;
       }
+      _syncNeighbor(-1, _scrolling ? widget.previous : null);
+      _syncNeighbor(1, _scrolling ? widget.next : null);
       return _renderViewport(_layout!, pagePadding);
     },
   );
+
+  Widget _chapterSliver(_ReaderLayout layout, int direction) {
+    int page(int index) =>
+        direction < 0 ? layout.slices.length - 1 - index : index;
+    return SliverVariedExtentList.builder(
+      key: ValueKey(direction),
+      itemCount: layout.slices.length,
+      itemExtentBuilder: (index, _) => index < layout.slices.length
+          ? layout.slices[page(index)].height
+          : null,
+      itemBuilder: (_, index) => Align(
+        alignment: Alignment.topLeft,
+        child: _text(page(index), direction == 0 ? null : layout),
+      ),
+    );
+  }
 
   Widget _renderViewport(_ReaderLayout layout, EdgeInsets pagePadding) {
     // The scroll or curl recognizer receives a horizontal drag before the
@@ -907,18 +1041,34 @@ class ReaderViewportState extends State<ReaderViewport> {
               onNotification: _onScroll,
               child: Scrollbar(
                 controller: _scroller,
-                child: ListView.builder(
-                  key: ValueKey(_scroller),
-                  controller: _scroller,
-                  physics: _physics,
-                  padding: EdgeInsets.zero,
-                  itemCount: layout.slices.length,
-                  itemExtentBuilder: (index, _) => index < layout.slices.length
-                      ? layout.slices[index].height
-                      : null,
-                  itemBuilder: (_, index) =>
-                      Align(alignment: Alignment.topLeft, child: _text(index)),
-                ),
+                child: widget.onJoin != null
+                    ? CustomScrollView(
+                        key: ValueKey(_scroller),
+                        controller: _scroller,
+                        physics: _physics,
+                        center: const ValueKey(0),
+                        slivers: [
+                          if (_before case final previous?)
+                            _chapterSliver(previous, -1),
+                          _chapterSliver(layout, 0),
+                          if (_after case final next?) _chapterSliver(next, 1),
+                        ],
+                      )
+                    : ListView.builder(
+                        key: ValueKey(_scroller),
+                        controller: _scroller,
+                        physics: _physics,
+                        padding: EdgeInsets.zero,
+                        itemCount: layout.slices.length,
+                        itemExtentBuilder: (index, _) =>
+                            index < layout.slices.length
+                            ? layout.slices[index].height
+                            : null,
+                        itemBuilder: (_, index) => Align(
+                          alignment: Alignment.topLeft,
+                          child: _text(index),
+                        ),
+                      ),
               ),
             ),
           ),

@@ -162,6 +162,9 @@ extension _TextReaderExcerpt on _BookReaderPageState {
     _stopAutomation();
     final reader = BookReadingSnapshotReader(_books);
     try {
+      if (initialAction == _ExcerptAction.creative) {
+        await _prepareRewriteSource(token);
+      }
       final snapshot = await reader.readLocal(widget.book, chapter, token);
       if (!current()) return;
       final rendered = _chapterPresentation(chapter.title, snapshot.body);

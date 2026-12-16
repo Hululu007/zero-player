@@ -11,6 +11,7 @@ import '../domain/book.dart';
 import '../domain/book_download_plan.dart';
 import 'book_batch_actions.dart';
 import 'book_detail_page.dart';
+import 'book_download_progress.dart';
 import 'book_library_whole_translation.dart';
 import 'book_vault_dialogs.dart';
 import 'book_page_route.dart';
@@ -52,7 +53,10 @@ final class BookDownloadManagementPage extends StatefulWidget {
 final class _BookDownloadManagementPageState
     extends State<BookDownloadManagementPage> {
   List<_DownloadItem> _items = [];
-  Set<String> _activeIds = {};
+  final _active = <String, BookDownloadTask>{};
+  final _taskChanges = ValueNotifier<int>(0);
+  final _settling = <String>{};
+  final _interruptions = <String, String>{};
   final Set<String> _busyIds = {};
   final _selection = <String>{};
   bool _selecting = false, _batchBusy = false;
@@ -70,6 +74,9 @@ final class _BookDownloadManagementPageState
   void initState() {
     super.initState();
     _manager.addListener(_tasksChanged);
+    for (final task in _manager.activeTasks) {
+      _active[task.book.id] = task;
+    }
     widget.services.books.store.vault.addListener(_vaultChanged);
     widget.services.contentPolicy.addListener(_policyChanged);
     widget.services.books.sourceRiskChanges.addListener(_policyChanged);
@@ -79,6 +86,7 @@ final class _BookDownloadManagementPageState
   @override
   void dispose() {
     _manager.removeListener(_tasksChanged);
+    _taskChanges.dispose();
     widget.services.books.store.vault.removeListener(_vaultChanged);
     widget.services.contentPolicy.removeListener(_policyChanged);
     widget.services.books.sourceRiskChanges.removeListener(_policyChanged);
@@ -91,7 +99,7 @@ final class _BookDownloadManagementPageState
     setState(() {
       _items = [];
       _selection.clear();
-      _activeIds = {};
+      _interruptions.clear();
     });
     unawaited(_reload());
   }
@@ -112,9 +120,42 @@ final class _BookDownloadManagementPageState
 
   void _tasksChanged() {
     if (!mounted) return;
-    final ids = _manager.activeTasks.map((task) => task.book.id).toSet();
-    if (ids.length != _activeIds.length || !_activeIds.containsAll(ids)) {
-      _activeIds = ids;
+    final running = _manager.activeTasks;
+    if (_active.length == running.length &&
+        running.every((task) => identical(_active[task.book.id], task))) {
+      return;
+    }
+
+    // Chapter and byte progress are observed by their own rows. Only a
+    // membership change can affect the filters and the stored plan summaries.
+    final next = {for (final task in running) task.book.id: task};
+    var reload = false;
+    for (final task in _active.values) {
+      final id = task.book.id;
+      if (identical(task, next[id]) || !_bookVisible(task.book)) continue;
+      _settling.add(id);
+      reload = true;
+      if ((task.status == BookDownloadStatus.paused ||
+              task.status == BookDownloadStatus.failed) &&
+          task.error != null) {
+        _interruptions[id] = task.error!;
+      }
+    }
+    for (final task in running) {
+      final id = task.book.id;
+      if (identical(_active[id], task)) continue;
+      _interruptions.remove(id);
+      _settling.remove(id);
+      if (_bookVisible(task.book) &&
+          !_items.any((item) => item.entry.book.id == id)) {
+        reload = true;
+      }
+    }
+    _active
+      ..clear()
+      ..addAll(next);
+    _taskChanges.value++;
+    if (reload) {
       unawaited(_reload());
     } else {
       setState(() {});
@@ -203,7 +244,12 @@ final class _BookDownloadManagementPageState
       setState(() {
         _items = items;
         _selection.retainAll(items.map((item) => item.entry.book.id));
-        _activeIds = _manager.activeTasks.map((task) => task.book.id).toSet();
+        _settling.clear();
+        _interruptions.removeWhere(
+          (id, _) => !items.any(
+            (item) => item.entry.book.id == id && item.plan != null,
+          ),
+        );
         _loading = false;
         _error = null;
       });
@@ -260,7 +306,7 @@ final class _BookDownloadManagementPageState
       books.policy,
       books.sourceRiskChanges,
       vault,
-      _manager,
+      _taskChanges,
     ]);
     final retry = await showDialog<String>(
       context: context,
@@ -564,7 +610,7 @@ final class _BookDownloadManagementPageState
                     ),
                   )
                 : visible.isEmpty
-                ? const Center(child: Text('暂无符合条件的下载'))
+                ? Center(child: Text(_loading ? '正在读取下载记录…' : '暂无符合条件的下载'))
                 : RefreshIndicator(
                     onRefresh: _reload,
                     child: ListView.builder(
@@ -653,11 +699,13 @@ final class _BookDownloadManagementPageState
   Widget _tile(_DownloadItem item) {
     final book = item.entry.book;
     final task = _manager.active(book);
-    final busy = _busyIds.contains(book.id);
+    final settling = _settling.contains(book.id);
+    final busy = _busyIds.contains(book.id) || settling;
     final count = item.saved.length;
     final plan = item.plan;
     final canResume =
         task == null &&
+        !settling &&
         plan != null &&
         (item.entry.chapters.isNotEmpty ||
             book.kind == BookKind.text && book.sourceId != 'local');
@@ -673,7 +721,7 @@ final class _BookDownloadManagementPageState
                   )
                   .map((chapter) => chapter.id)
                   .toSet();
-    final savedInPlan = item.saved.intersection(planned).length;
+    final savedInPlan = planned.where(item.saved.contains).length;
     final missing =
         task?.missingChapterIds.length ??
         (plan?.chapterIds == null
@@ -681,9 +729,8 @@ final class _BookDownloadManagementPageState
             : planned.difference({
                 for (final chapter in item.entry.chapters) chapter.id,
               }).length);
-    final status = task != null
-        ? task.preparation ??
-              '下载中 ${task.finished}/${task.total} · 已离线 $count 章'
+    final status = settling
+        ? '正在更新下载记录…'
         : plan != null
         ? '待续传 · 计划 $savedInPlan/${planned.length} 章 · 全书离线 $count 章'
         : count > 0
@@ -705,7 +752,16 @@ final class _BookDownloadManagementPageState
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(status, maxLines: 2, overflow: TextOverflow.ellipsis),
+          if (task != null)
+            BookDownloadProgress(
+              task: task,
+              controls: !_selecting && !busy,
+              showPause: true,
+            )
+          else
+            Text(status),
+          if (_interruptions[book.id] case final reason? when canResume)
+            Text(reason),
           if (canResume && !_selecting)
             Text(
               '${plan.rangeDescription} · ${plan.sourceDescription} · 每章最多重试 ${plan.retryCount} 次',
@@ -718,21 +774,18 @@ final class _BookDownloadManagementPageState
               icon: const Icon(Icons.play_arrow, size: 18),
               label: const Text('继续计划内未完成章节'),
             ),
-          if (task?.aggregationProgress case final progress?) Text(progress),
-          if (task?.aggregationNotice case final notice?) Text(notice),
-          if (missing > 0) Text('目录缺少 $missing 个目标章节，计划已保留'),
-          if (item.blocked.isNotEmpty)
-            Text('过滤跳过 ${item.blocked.length} 章，可在管理菜单复核'),
-          if ((task?.failedChapters.length ?? item.failed.length) > 0)
-            Text('下载失败 ${task?.failedChapters.length ?? item.failed.length} 章'),
+          if (task == null && !settling) ...[
+            if (missing > 0) Text('目录缺少 $missing 个目标章节，计划已保留'),
+            if (item.blocked.isNotEmpty)
+              Text('过滤跳过 ${item.blocked.length} 章，可在管理菜单复核'),
+            if (item.failed.isNotEmpty) Text('下载失败 ${item.failed.length} 章'),
+          ],
           if (task == null && item.failed.isNotEmpty && !_selecting && !busy)
             TextButton.icon(
               icon: const Icon(Icons.refresh, size: 18),
               label: const Text('查看并重试失败章节'),
               onPressed: () => _failureReport(item),
             ),
-          if (task != null && task.total > 0)
-            LinearProgressIndicator(value: task.finished / task.total),
         ],
       ),
       onTap: _batchBusy
@@ -746,6 +799,12 @@ final class _BookDownloadManagementPageState
               tooltip: '管理下载',
               enabled: !busy,
               onSelected: (action) {
+                if (!mounted ||
+                    !_bookVisible(book) ||
+                    _settling.contains(book.id) ||
+                    !identical(task, _manager.active(book))) {
+                  return;
+                }
                 switch (action) {
                   case 'failures':
                     unawaited(_failureReport(item));
@@ -784,12 +843,12 @@ final class _BookDownloadManagementPageState
                     value: 'translate_whole',
                     child: Text(translateDownloadedBookLabel),
                   ),
-                if (item.failed.isNotEmpty)
+                if (task == null && item.failed.isNotEmpty)
                   const PopupMenuItem(
                     value: 'failures',
                     child: Text('失败章节与重试'),
                   ),
-                if (item.blocked.isNotEmpty)
+                if (task == null && item.blocked.isNotEmpty)
                   const PopupMenuItem(
                     value: 'blocked',
                     child: Text('过滤原因与章节复核'),

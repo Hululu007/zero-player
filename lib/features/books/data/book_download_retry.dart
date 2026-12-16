@@ -87,6 +87,19 @@ bool _transient(Exception error) => switch (error) {
   _ => false,
 };
 
+Future<void> waitForBookSource(
+  BookDownloadSourceHealth health,
+  String sourceId,
+  CancellationToken token,
+) async {
+  while (health.unavailable(sourceId) == null) {
+    token.check();
+    final remaining = health.remainingDelay(sourceId);
+    if (remaining <= Duration.zero) return;
+    await _wait(remaining, token);
+  }
+}
+
 Future<void> _wait(Duration duration, CancellationToken token) async {
   final done = Completer<void>();
   final timer = Timer(duration, done.complete);

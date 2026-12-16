@@ -12,7 +12,7 @@ typedef _WorkStoryText = ({
 typedef _StoryEdit = ({
   Map<String, BookWorkBranch> index,
   BookWorkBranch work,
-  _WorkChange head,
+  String? catalogDigest,
   int chapterCount,
   int chapterNumber,
   BookChapterVariants scope,
@@ -78,7 +78,7 @@ extension BookWorkStoryEditing on BookChapterVariants {
         :pins,
         :key,
         index: _,
-        head: _,
+        catalogDigest: _,
         chapterCount: _,
         chapterNumber: _,
       ) = edit;
@@ -170,7 +170,7 @@ extension BookWorkStoryEditing on BookChapterVariants {
       :pins,
       :key,
       index: _,
-      head: _,
+      catalogDigest: _,
       chapterCount: _,
       chapterNumber: _,
     ) = edit;
@@ -232,11 +232,10 @@ extension BookWorkStoryEditing on BookChapterVariants {
       item,
       stillAllowed: stillAllowed,
     );
-    final text = await scope._storyTextForEdit(
-      selected,
-      base?.proofs[chapterId],
-      token,
-    );
+    final proof =
+        base?.proofs[chapterId] ??
+        _readingFingerprint(work, work.head!, chapterId);
+    final text = await scope._storyTextForEdit(selected, proof, token);
     final key = scope._storyKey(text.branch);
     final pins = selected?.story == null
         ? <String, String>{}
@@ -245,7 +244,13 @@ extension BookWorkStoryEditing on BookChapterVariants {
     return (
       index: index,
       work: work,
-      head: head,
+      catalogDigest: await scope._catalogAfterEdit(
+        head.catalog,
+        catalog,
+        base?.proofs,
+        selected == null ? proof : null,
+        require,
+      ),
       scope: scope,
       text: text,
       pins: pins,
@@ -275,7 +280,7 @@ extension BookWorkStoryEditing on BookChapterVariants {
     final (
       :index,
       :work,
-      :head,
+      :catalogDigest,
       :scope,
       :text,
       :pins,
@@ -291,7 +296,7 @@ extension BookWorkStoryEditing on BookChapterVariants {
       branch: text.branch,
       revision: text.revision,
       story: pinned,
-      catalog: head.catalog,
+      catalog: catalogDigest,
       restoredFrom: null,
       baseOnly: text.baseOnly,
       stage: null,

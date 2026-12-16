@@ -128,7 +128,12 @@ extension BookWorkAdoption on BookChapterVariants {
     final index = await _workIndex();
     final branch = _requireWorkBranch(index, branchId);
     final pinned = await _loadWorkDraftEdition(index, branch, edition, require);
-    final source = await _loadWorkDraftChapter(pinned, token, require);
+    final source = await _loadWorkDraftChapter(
+      pinned,
+      token,
+      require,
+      _readingFingerprint(branch, edition, chapter.id),
+    );
     final updated = _replaceWorkSelection(
       branchId,
       edition,
@@ -194,7 +199,12 @@ extension BookWorkAdoption on BookChapterVariants {
     String? stageSummary,
     _WorkStageAdoption? stage,
   }) async {
-    final source = await _loadWorkDraftChapter(pinned, token, require);
+    final source = await _loadWorkDraftChapter(
+      pinned,
+      token,
+      require,
+      _readingFingerprint(branch, parent.id, chapter.id),
+    );
     _replaceWorkSelection(branch.id, parent.id, source.body, anchor, draft);
     final summary = stageSummary == null
         ? null
@@ -265,7 +275,13 @@ extension BookWorkAdoption on BookChapterVariants {
       branch: chapterBranch,
       revision: revision,
       story: story,
-      catalog: pinned.revision.catalog,
+      catalog: await _catalogAfterEdit(
+        pinned.revision.catalog,
+        pinned.catalog,
+        pinned.proofs,
+        source.proof,
+        check,
+      ),
       restoredFrom: null,
       baseOnly: false,
       stage: checkpoint,
@@ -331,6 +347,7 @@ extension BookWorkAdoption on BookChapterVariants {
     _WorkDraftEdition pinned,
     CancellationToken token,
     void Function() require,
+    String? supplementalProof,
   ) async {
     if (!pinned.catalog.any((item) => item.id == chapter.id)) {
       throw const FormatException('所选版本的目录缺少此章');
@@ -350,7 +367,7 @@ extension BookWorkAdoption on BookChapterVariants {
         display: null,
       );
     }
-    final proof = pinned.proofs?[chapter.id];
+    final proof = pinned.proofs?[chapter.id] ?? supplementalProof;
     if (proof == null) throw const FormatException('此版本缺少本章底本');
     final snapshot = await BookReadingSnapshotReader(
       books,

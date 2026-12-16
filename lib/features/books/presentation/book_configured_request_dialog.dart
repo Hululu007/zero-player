@@ -59,6 +59,7 @@ Future<String?> showBookConfiguredFixedRequest(
   Listenable changes, {
   required String input,
   required Future<bool> Function() canDispatch,
+  bool returnDirections = false,
 }) => showDialog<String>(
   context: context,
   builder: (_) => _ConfiguredRequestDialog(
@@ -66,6 +67,7 @@ Future<String?> showBookConfiguredFixedRequest(
     changes,
     canDispatch,
     fixedInput: input,
+    returnDirections: returnDirections,
   ),
 );
 
@@ -75,6 +77,7 @@ final class _ConfiguredRequestDialog extends StatefulWidget {
     this.changes,
     this.canDispatch, {
     this.fixedInput,
+    this.returnDirections = false,
     this.questionChapter,
     this.questionThread,
   });
@@ -82,6 +85,7 @@ final class _ConfiguredRequestDialog extends StatefulWidget {
   final Listenable changes;
   final Future<bool> Function()? canDispatch;
   final String? fixedInput;
+  final bool returnDirections;
   final String? questionChapter;
   final BookQuestionThread? questionThread;
 
@@ -148,6 +152,13 @@ final class _ConfiguredRequestState extends State<_ConfiguredRequestDialog>
         .changesFor(const {'app_meta'})
         .listen((_) => _checkSavedView());
     _checkAccess();
+    if (_directions && widget.returnDirections) {
+      // The workbench has already asked to prepare the request. Only preview
+      // locally here, leaving dispatch behind the usual explicit confirmation.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _current) unawaited(_prepare());
+      });
+    }
   }
 
   void _checkAccess() {
@@ -248,7 +259,12 @@ final class _ConfiguredRequestState extends State<_ConfiguredRequestDialog>
           );
           token.check();
           if (!mounted || !_current) return;
-          if (_thread == null) {
+          if (_directions && widget.returnDirections) {
+            await _selection.revalidate();
+            token.check();
+            _selection.checkReply(reply);
+            if (mounted && _current) Navigator.pop(context, reply.result.text);
+          } else if (_thread == null) {
             setState(() => _reply = reply);
           } else {
             _recordQuestion(
@@ -421,7 +437,12 @@ final class _ConfiguredRequestState extends State<_ConfiguredRequestDialog>
           maxLines: 4,
           overflow: TextOverflow.ellipsis,
         ),
-      if (_directions) const Text('写作范围 · 本次选区'),
+      if (_directions)
+        Text(
+          widget.returnDirections
+              ? '这一步只提出改写建议。回到工作台选好方向后，再确认生成正文。'
+              : '写作范围 · 本次选区',
+        ),
       if (_online)
         BookOnlineTranslationFields(
           source: _source,
@@ -455,6 +476,12 @@ final class _ConfiguredRequestState extends State<_ConfiguredRequestDialog>
       _primaryAction(draft, enabled: !busy && _foreground),
     ];
     return AlertDialog(
+      insetPadding: _selection.purpose.isCreative
+          ? const EdgeInsets.symmetric(horizontal: 12, vertical: 16)
+          : null,
+      constraints: _selection.purpose.isCreative
+          ? const BoxConstraints(maxWidth: 940)
+          : null,
       title: Text(
         _online
             ? '在线翻译选区'
@@ -472,7 +499,7 @@ final class _ConfiguredRequestState extends State<_ConfiguredRequestDialog>
       ),
       scrollable: true,
       content: SizedBox(
-        width: 520,
+        width: _selection.purpose.isCreative ? 880 : 520,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: content,

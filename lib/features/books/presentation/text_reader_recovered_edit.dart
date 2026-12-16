@@ -98,9 +98,15 @@ extension _TextReaderRecoveredEdit on _BookReaderPageState {
       location: '${reading.label} · ${source.chapter.title}',
       accessChanges: _excerptChanges,
       confirmCopy: recovered != null || widget.book.sourceId == 'local',
-      scopedTrial: (dialog, caller, guard) =>
-          _runScopedWorkTrial(dialog, source, caller, guard, rewrite: rewrite),
-      startScopedTrial: rewrite != null,
+      scopedTrial: (dialog, caller, guard, input) => _runScopedWorkTrial(
+        dialog,
+        source,
+        caller,
+        guard,
+        rewrite: rewrite,
+        input: input,
+      ),
+      initialInstruction: rewrite?.instruction,
       closeOnAdoption: live != null,
       adoptionMessage: '已将改写采用到恢复分支',
       adopt: (dialog, draft) async {
@@ -155,13 +161,19 @@ extension _TextReaderRecoveredEdit on _BookReaderPageState {
     bool active() => route?.isActive == true && dialog.mounted && allowed();
     await source.verifyDisplay();
     if (!dialog.mounted || !active()) return null;
+    _configureAfterAdoption = false;
     return confirmBookWorkDraft(
       dialog,
+      configureReading:
+          _readAlong == null && _canConfigureReadAlong(source.work)
+          ? () => _configureAfterAdoption = true
+          : null,
       variants: BookChapterVariants(
         _books,
         widget.book,
         source.chapter,
         stillAllowed: active,
+        readingProof: source.work?.readingProof(source.chapter),
       ),
       edition: edition,
       anchor: source.anchor,
@@ -180,7 +192,10 @@ extension _TextReaderRecoveredEdit on _BookReaderPageState {
     required int offset,
     BookAiRewrite? rewrite,
     int? continueAiWritingThrough,
+    bool replaceReading = false,
   }) async {
+    final configure = _configureAfterAdoption;
+    _configureAfterAdoption = false;
     final variants = BookChapterVariants(
       _books,
       widget.book,
@@ -201,8 +216,15 @@ extension _TextReaderRecoveredEdit on _BookReaderPageState {
       ),
       edition: edition,
     );
-    if (rewrite == null && continueAiWritingThrough == null) {
-      await _readWorkEdition(context, reading, offset: offset);
+    if (!replaceReading &&
+        rewrite == null &&
+        continueAiWritingThrough == null) {
+      await _readWorkEdition(
+        context,
+        reading,
+        offset: offset,
+        configureReadAlong: configure,
+      );
       return;
     }
     final nextIndex = reading.chapterNumber(chapter);
@@ -210,7 +232,8 @@ extension _TextReaderRecoveredEdit on _BookReaderPageState {
         rewrite?.continueToNext == true &&
             nextIndex > 0 &&
             nextIndex < reading.chapters.length &&
-            reading.canOpen(reading.chapters[nextIndex])
+            (reading.canOpen(reading.chapters[nextIndex]) ||
+                reading.canSupplement(reading.chapters[nextIndex]))
         ? reading.chapters[nextIndex]
         : null;
     if (rewrite?.continueToNext == true && next == null) {
@@ -223,6 +246,11 @@ extension _TextReaderRecoveredEdit on _BookReaderPageState {
       offset: next == null ? offset : 0,
       platform: widget.platform,
       replace: true,
+      offlineChapterIds: widget.offlineChapterIds,
+      readAlong: _readAlong?.branch == branch.id ? _readAlong : null,
+      cacheAsRead:
+          _cacheAsRead && widget.workReading?.live?.branch == branch.id,
+      configureReadAlong: configure,
       continueAiRewrite: next != null,
       continueAiWritingThrough: continueAiWritingThrough,
     );

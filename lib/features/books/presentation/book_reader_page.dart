@@ -40,6 +40,7 @@ import '../application/book_whole_translation.dart';
 import '../application/book_chapter_variants.dart';
 import '../application/book_work_outline_plan.dart';
 import '../application/book_work_reading.dart';
+import '../application/book_read_along.dart';
 import '../application/book_work_stage.dart';
 import '../application/book_work_stage_repair.dart';
 import '../application/book_work_stage_task_open.dart';
@@ -64,6 +65,7 @@ import '../data/book_mixed_content.dart';
 import '../domain/book.dart';
 import '../domain/book_adopted_translation.dart' show AdoptedChapterTranslation;
 import '../domain/book_assistant.dart';
+import '../domain/book_continuity_patch.dart';
 import '../domain/book_prompt_template.dart';
 import '../domain/book_question_answer.dart';
 import '../domain/book_story_candidate.dart';
@@ -129,8 +131,10 @@ part 'text_reader_translation_navigation.dart';
 part 'text_reader_bilingual_speech.dart';
 part 'text_reader_local_export.dart';
 part 'reader_session.dart';
+part 'reader_neighbors.dart';
 part 'text_reader_work_edition.dart';
 part 'text_reader_work_continuity.dart';
+part 'text_reader_read_along.dart';
 part 'text_reader_work_stage.dart';
 part 'text_reader_work_story_candidates.dart';
 part 'text_reader_recovered_edit.dart';
@@ -154,6 +158,9 @@ final class BookReaderPage extends StatefulWidget {
     this.temporaryCertificate,
     this.initialTranslation,
     this.workReading,
+    this.readAlong,
+    this.cacheAsRead = false,
+    this.configureReadAlong = false,
     this.initialWorkOffset,
     this.openAiWorkbench = false,
     this.continuingAiRewrite = false,
@@ -171,6 +178,9 @@ final class BookReaderPage extends StatefulWidget {
   final SourceCertificateFailure? temporaryCertificate;
   final BookTranslationTask? initialTranslation;
   final BookWorkReading? workReading;
+  final BookReadAlong? readAlong;
+  final bool cacheAsRead;
+  final bool configureReadAlong;
   final int? initialWorkOffset;
   final bool openAiWorkbench, continuingAiRewrite;
   final int? continuingAiWritingThrough;
@@ -196,14 +206,22 @@ final class _BookReaderPageState extends State<BookReaderPage>
   SourceCertificateFailure? _certificateError;
   CancellationToken? _endToken;
   CancellationToken? _activeWorkTrial;
+  late BookReadAlong? _readAlong = widget.readAlong;
+  CancellationToken? _checkingContinuity;
+  BookContinuityPatch? _continuityPatch;
+  String? _continuityStatus;
+  late bool _cacheAsRead = widget.cacheAsRead;
+  bool _configureAfterAdoption = false;
   Timer? _saveTimer, _clock;
   final _minute = ValueNotifier<DateTime>(DateTime.now());
   late final _releaseReading = ForegroundWorkload.instance.beginReading();
+  final _neighbors = <BookChapter, String>{};
   late final _preloader = ReaderPreloader((chapter, token) async {
-    await withRequestPriority(
+    final text = await withRequestPriority(
       RequestPriority.background,
       () => _books.readText(widget.book, chapter, token),
     );
+    await _prepareNeighbor(chapter, token, text);
   });
   bool _foreground = true;
   bool _resumeAutomation = false;
@@ -273,6 +291,7 @@ final class _BookReaderPageState extends State<BookReaderPage>
         AppLifecycleState.resumed;
     _releaseReading;
     _books.readingCleanup.addListener(_policyChanged);
+    _books.store.vault.addListener(_policyChanged);
     _books.policy.addListener(_policyChanged);
     _books.sourceRiskChanges.addListener(_policyChanged);
     unawaited(_refreshChapterTranslationProvider());
@@ -294,6 +313,7 @@ final class _BookReaderPageState extends State<BookReaderPage>
       _restoreAutomation();
     } else {
       _activeWorkTrial?.cancel();
+      _checkingContinuity?.cancel();
       _speechChapterHandoff?.cancel();
       unawaited(_speech?.stopOwned(_speechOwner));
       _preloader.cancel();
@@ -326,6 +346,9 @@ final class _BookReaderPageState extends State<BookReaderPage>
     }
     if (mounted && _token == null) {
       await _openInitialChapter();
+      if (mounted && widget.configureReadAlong && _workContinuityReady) {
+        await _configureReadAlong();
+      }
       _scheduleInitialAiWorkbench();
       if (widget.initialTranslation case final previous?
           when mounted && _verifiedChapterReady) {
@@ -693,6 +716,12 @@ final class _BookReaderPageState extends State<BookReaderPage>
 
   void _cross(int direction, {bool lastPage = true}) {
     if (_canCross(direction)) {
+      if (_enterNeighbor(
+        direction,
+        readerProgress(direction < 0 && lastPage ? 1 : 0),
+      )) {
+        return;
+      }
       if (_selection.isNotEmpty) _readerNotice('已离开选区所在章节');
       unawaited(
         _open(
@@ -899,6 +928,7 @@ final class _BookReaderPageState extends State<BookReaderPage>
     onCleanupRules: () => showReadingCleanupRules(context, _books, widget.book),
     onClearCache: () async {
       _preloader.cancel();
+      setState(_neighbors.clear);
       try {
         await _books.store.clearReadingCache(widget.book);
         if (mounted) _readerNotice('本书临时阅读缓存已清除，离线下载保留');
@@ -912,6 +942,15 @@ final class _BookReaderPageState extends State<BookReaderPage>
       cleanPreparedReadingText(_books, widget.book, book, chapter, original);
 
   void _schedulePreload() {
+    if (_canJoin && _foreground) {
+      for (final direction in [-1, 1]) {
+        if (!_canCross(direction)) continue;
+        final chapter = _chapters[_index + direction];
+        if (!_neighbors.containsKey(chapter)) {
+          unawaited(_prepareNeighbor(chapter, _token!));
+        }
+      }
+    }
     if (widget.offlineOnly ||
         !_ready ||
         widget.workReading != null ||
@@ -926,7 +965,14 @@ final class _BookReaderPageState extends State<BookReaderPage>
     final next = _chapters
         .skip(_index + 1)
         .take(_style.preloadChapters)
+        .where((chapter) => !_neighbors.containsKey(chapter))
         .toList();
+    if (_canJoin &&
+        _style.mode == ReaderTurnMode.scroll &&
+        _canCross(-1) &&
+        !_neighbors.containsKey(_chapters[_index - 1])) {
+      next.add(_chapters[_index - 1]);
+    }
     _preloader.schedule(
       next,
       refillAt: _style.preloadRefillAt.clamp(0, _style.preloadChapters - 1),
@@ -958,7 +1004,8 @@ final class _BookReaderPageState extends State<BookReaderPage>
     }
     setState(() => _style = settings);
     if (previous.status != settings.status) _syncClock();
-    if (previous.preloadChapters != settings.preloadChapters ||
+    if (previous.mode != settings.mode ||
+        previous.preloadChapters != settings.preloadChapters ||
         previous.preloadRefillAt != settings.preloadRefillAt ||
         previous.preloadUnmeteredOnly != settings.preloadUnmeteredOnly) {
       _preloader.cancel();
@@ -1033,6 +1080,7 @@ final class _BookReaderPageState extends State<BookReaderPage>
     _preloader.dispose();
     _releaseReading();
     _books.readingCleanup.removeListener(_policyChanged);
+    _books.store.vault.removeListener(_policyChanged);
     _savePosition();
     _speechChapterHandoff?.cancel();
     _token?.cancel();
@@ -1339,6 +1387,12 @@ final class _BookReaderPageState extends State<BookReaderPage>
     onMenu: _toggleControls,
     child: ReaderViewport(
       key: _viewport,
+      previous: _neighbor(-1),
+      next: _neighbor(1),
+      onJoin: _canJoin
+          ? (direction, progress) =>
+                _enterNeighbor(direction, progress, continuous: true)
+          : null,
       text: _text,
       titleLength: _chapter.title.length,
       style: _style.bodyStyle.copyWith(color: palette.ink),

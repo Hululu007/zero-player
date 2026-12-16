@@ -28,6 +28,8 @@ final class _BookCreativeRevisionState
     final revisions = widget.revisions;
     final selected = _selected;
     return AlertDialog(
+      constraints: const BoxConstraints(maxWidth: 920),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
       title: Text(selected == null ? '草稿历史' : '草稿版本 ${selected + 1}'),
       scrollable: selected != null,
       content: selected == null
@@ -64,7 +66,7 @@ final class _BookCreativeRevisionState
   Widget _list(List<String> revisions) {
     if (revisions.isEmpty) return const Text('尚无此前保存的草稿');
     return SizedBox(
-      width: 520,
+      width: 860,
       height: 240,
       child: ListView.builder(
         itemCount: revisions.length,
@@ -85,7 +87,7 @@ final class _BookCreativeRevisionState
   }
 
   Widget _compare(String revision) => SizedBox(
-    width: 520,
+    width: 860,
     child: Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,

@@ -91,6 +91,7 @@ final class BookEditionsFixture {
   }
 
   bool get slowWaiting => http.slowWaiting;
+  set chapterBody(String body) => http.chapterBody = body;
   int get targetChapterRequests => http.targetChapterRequests;
   Map<int, int> get targetAttempts => Map.unmodifiable(http.targetAttempts);
   set targetChapterCount(int count) => http.targetChapterCount = count;
@@ -122,9 +123,16 @@ final class _Client implements HttpClient {
   int fastChapterCount = 5;
   String? directText;
   int directRequests = 0;
+  bool stallDirect = false;
+  int? stallTargetChapter;
+  final stalled = Completer<void>();
+  final resumed = Completer<void>();
+  int transientWait = 0;
+  final throttled = Completer<void>();
   int fastSearches = 0;
   final requests = <Uri>[];
   int targetChapterRequests = 0;
+  String chapterBody = '替代渠道的正文';
   final targetAttempts = <int, int>{};
   final targetTransientFailures = <int, List<int>>{};
   int targetChapterCount = 3;
@@ -178,6 +186,7 @@ final class _Request implements HttpClientRequest {
     if (uri.host == 'failed.example') return _Response('', 404);
     if (uri.host == 'target.example' && uri.path == '/book.txt') {
       client.directRequests++;
+      if (client.stallDirect) await _stall();
       final response = _Response(client.directText!, 200);
       response.headers.set('content-type', 'text/plain; charset=utf-8');
       return response;
@@ -219,11 +228,18 @@ final class _Request implements HttpClientRequest {
           (value) => value + 1,
           ifAbsent: () => 1,
         );
+        if (index == client.stallTargetChapter) await _stall();
         final failures = client.targetTransientFailures[index];
         if (failures != null && failures.isNotEmpty) {
           final status = failures.removeAt(0);
           final response = _Response('', status);
-          if (status == 429) response.headers.set('retry-after', '0');
+          if (status == 429) {
+            if (!client.throttled.isCompleted) client.throttled.complete();
+            response.headers.set(
+              'retry-after',
+              client.transientWait.toString(),
+            );
+          }
           return response;
         }
       }
@@ -239,9 +255,16 @@ final class _Request implements HttpClientRequest {
             client.serveTargetChapters &&
                 (uri.host == 'target.example' || uri.host == 'slow.example')) &&
         uri.path.startsWith('/chapter/')) {
-      return _Response('<div class="content">替代渠道的正文</div>', 200);
+      return _Response('<div class="content">${client.chapterBody}</div>', 200);
     }
     return _Response('', 404);
+  }
+
+  Future<void> _stall() async {
+    if (!client.stalled.isCompleted) client.stalled.complete();
+    await Future.any([client.gate.future, _aborted.future]);
+    if (!client.resumed.isCompleted) client.resumed.complete();
+    if (_aborted.isCompleted) throw const RequestCancelled();
   }
 
   _Response _catalogPage() {

@@ -63,15 +63,16 @@ extension _TextReaderOriginalCreative on _BookReaderPageState {
       confirmCopy: false,
       generate: _quickOriginalTrial(source, assistant),
       scopedTrial: scoped
-          ? (dialog, caller, guard) => _runScopedWorkTrial(
+          ? (dialog, caller, guard, input) => _runScopedWorkTrial(
               dialog,
               source,
               caller,
               guard,
               rewrite: rewrite,
+              input: input,
             )
           : null,
-      startScopedTrial: rewrite != null,
+      initialInstruction: rewrite?.instruction,
       closeOnAdoption: true,
       adopt: (dialog, draft) async {
         adopted = await _adoptWorkDraft(

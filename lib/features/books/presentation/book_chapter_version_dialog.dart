@@ -41,6 +41,7 @@ part 'book_work_branch_dialog.dart';
 part 'book_work_draft_dialog.dart';
 part 'book_work_draft_facts_dialog.dart';
 part 'book_work_management_dialog.dart';
+part 'book_work_merge_dialog.dart';
 part 'book_work_stage_dialog.dart';
 part 'book_work_stage_redo_dialog.dart';
 part 'book_work_stage_scope_dialog.dart';
@@ -105,10 +106,12 @@ Future<void> showBookChapterVersions(
       allowed,
       accessChanges,
       AlertDialog(
+        constraints: const BoxConstraints(maxWidth: 880),
+        insetPadding: const EdgeInsets.all(12),
         title: const Text('本章版本'),
         scrollable: true,
         content: SizedBox(
-          width: 520,
+          width: 820,
           child: branches.isEmpty
               ? const Text('本章还没有分支。可从正文选区开始试写。')
               : Column(
@@ -429,10 +432,12 @@ final class _VersionCompareState extends State<_VersionCompare> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
+    constraints: const BoxConstraints(maxWidth: 1024),
+    insetPadding: const EdgeInsets.all(12),
     title: Text(widget.name, maxLines: 1, overflow: TextOverflow.ellipsis),
     scrollable: true,
     content: SizedBox(
-      width: 620,
+      width: 960,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

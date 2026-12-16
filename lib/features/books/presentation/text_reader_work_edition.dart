@@ -7,15 +7,22 @@ Future<void> openBookWorkReader(
   BuildContext context,
   BookWorkReading work, {
   BookChapter? preferred,
+  Set<String>? offlineChapterIds,
   int? offset,
   PlatformServices? platform,
   bool replace = false,
   bool continueAiRewrite = false,
+  BookReadAlong? readAlong,
+  bool cacheAsRead = false,
+  bool configureReadAlong = false,
   int? continueAiWritingThrough,
 }) async {
   if (!work.allowed) return;
   final available = work.chapters.where(work.canOpen);
   final initial =
+      (continueAiRewrite && preferred != null && work.canSupplement(preferred)
+          ? preferred
+          : null) ??
       available.where((item) => item.id == preferred?.id).firstOrNull ??
       available.firstOrNull;
   if (initial == null) {
@@ -36,6 +43,10 @@ Future<void> openBookWorkReader(
         initial: initial,
         initialWorkOffset: initial.id == preferred?.id ? offset : null,
         workReading: work,
+        offlineChapterIds: offlineChapterIds,
+        readAlong: readAlong,
+        cacheAsRead: cacheAsRead,
+        configureReadAlong: configureReadAlong,
         platform: platform,
         openAiWorkbench: continueAiRewrite,
         continuingAiRewrite: continueAiRewrite,
@@ -83,7 +94,11 @@ extension _TextReaderWorkEdition on _BookReaderPageState {
     final chapter = saved == null
         ? null
         : work.chapters
-              .where((item) => item.id == saved.chapterId && work.canOpen(item))
+              .where(
+                (item) =>
+                    item.id == saved.chapterId &&
+                    (work.canOpen(item) || work.canSupplement(item)),
+              )
               .firstOrNull;
     await _open(
       chapter ?? widget.initial,
@@ -99,11 +114,20 @@ extension _TextReaderWorkEdition on _BookReaderPageState {
     CancellationToken token,
     ReaderProgress? location,
   ) async {
+    if (!work.canOpen(chapter) && work.canSupplement(chapter)) {
+      await work.includeForReading(
+        chapter,
+        token,
+        allowDownload: () => _allowChapterCache(token, follow: true),
+      );
+    }
     final current = await work.read(chapter, token);
     if (!mounted || token.isCancelled) return;
     final text = _chapterPresentation(chapter.title, current.body).text;
     _progress.value = location ?? readerProgress(0);
     _update(() {
+      _continuityStatus = null;
+      _continuityPatch = null;
       _text = text;
       _setTextMarkVersion(chapter);
       _sourceStatus = '${work.label} · ${current.adopted ? '分支正文' : '原作底本'}';
@@ -117,6 +141,7 @@ extension _TextReaderWorkEdition on _BookReaderPageState {
     unawaited(_reloadTextMarks());
     _restoreAutomation();
     _savePosition();
+    unawaited(_checkReadAlong());
   }
 
   bool Function()? _editionPositionAccess() {

@@ -136,6 +136,7 @@ final class BookConfiguredAssistant {
     bool wholeChapterRewrite = false,
     ChapterWritingPrompt? chapterWriting,
     BookPromptOverride? rewritePrompt,
+    void Function(String)? validateRewrite,
   }) {
     if (!supports(
           plan,
@@ -174,9 +175,18 @@ final class BookConfiguredAssistant {
     if (authorization.questionScope != null && questionHistory == null) {
       throw const FormatException('请选择跨章问答的会话范围');
     }
-    if ((wholeChapterRewrite || rewritePrompt != null) &&
+    if ((wholeChapterRewrite ||
+            rewritePrompt != null ||
+            validateRewrite != null) &&
         purpose != BookAssistantPurpose.creative) {
       throw const FormatException('整章或指定模板需要选择改写用途');
+    }
+    if (validateRewrite != null &&
+        (storyContext == null ||
+            wholeChapterRewrite ||
+            rewritePrompt == null ||
+            rewritePrompt.revision != null)) {
+      throw const FormatException('随读修正需要前文设定和局部改写指令');
     }
     if (stageRecipe != null && rewritePrompt != null) {
       throw const FormatException('阶段写作已固定提示词版本');
@@ -201,6 +211,7 @@ final class BookConfiguredAssistant {
       wholeChapterRewrite || chapterWriting != null,
       chapterWriting,
       rewritePrompt,
+      validateRewrite,
     );
   }
 
@@ -231,6 +242,7 @@ final class BookConfiguredSelection {
     this._wholeChapterRewrite,
     this.chapterWriting,
     this._rewritePrompt,
+    this._validateRewrite,
   );
 
   final BookConfiguredAssistant _assistant;
@@ -247,6 +259,7 @@ final class BookConfiguredSelection {
   final bool _wholeChapterRewrite;
   final ChapterWritingPrompt? chapterWriting;
   final BookPromptOverride? _rewritePrompt;
+  final void Function(String)? _validateRewrite;
   ModelService get service => plan.binding!.service!;
   bool get onlineTranslation => plan.scene == ModelScene.onlineTranslation;
   VersionAnchor get selection => authorization.selection;
@@ -274,6 +287,9 @@ final class BookConfiguredSelection {
         : configuration;
     if (chapterWriting case final writing?) {
       return '$binding:chapter-writing-v1:${writing.digest}';
+    }
+    if (_validateRewrite != null) {
+      return '$binding:read-along-v1:${_storyContext!.digest}';
     }
     if (summaryScope case final scope?) {
       return '$binding:volume-summary-v1:${scope.digest}';
@@ -373,6 +389,7 @@ final class BookConfiguredSelection {
 
   void _checkReplyText(String text) {
     _checkAssistantResult(purpose, text, selection, _checkText);
+    _validateRewrite?.call(text);
     if (_questionHistory != null) questionAnswer(text);
     if (summaryScope case final scope?) {
       BookSummarySynthesisAnswer.decode(text, scope);
@@ -605,6 +622,12 @@ final class BookConfiguredSelection {
           input: prompt.input,
           glossary: prompt.glossary,
         );
+    if (_validateRewrite != null) {
+      return (
+        prompt: prompt,
+        rendered: '$instruction\n\n仅输出符合上述冲突检查要求的 JSON 对象，不附加解释或全文。',
+      );
+    }
     if (_outlineRecipe case final outline?) {
       return (
         prompt: prompt,

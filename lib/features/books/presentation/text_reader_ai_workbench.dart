@@ -48,6 +48,13 @@ extension _TextReaderAiWorkbench on _BookReaderPageState {
     final reading = widget.workReading;
     final configured = _configuredTrialAvailable(reading);
     final local = _books.readingAssistant;
+    final localGuidance =
+        local?.supports(BookAssistantPurpose.creativeDirections) == true &&
+        local!.supports(BookAssistantPurpose.creative);
+    final changes = _excerptChanges;
+    final visible = _text;
+    final bodyStart = _chapterPresentation(_chapter.title, visible).bodyStart;
+    final progress = _progress.value;
     _stopAutomation();
     ScaffoldMessenger.maybeOf(context)?.removeCurrentSnackBar();
     final command = await Navigator.of(context, rootNavigator: true)
@@ -58,11 +65,27 @@ extension _TextReaderAiWorkbench on _BookReaderPageState {
               edition: reading?.label ?? '原作',
               reading: reading,
               chapterNumber: reading?.chapterNumber(_chapter) ?? _index + 1,
+              text: visible,
+              bodyStart: bodyStart,
+              position:
+                  progress.offset ??
+                  (progress.fraction * visible.length).round(),
+              localGuidance: localGuidance,
+              advise: configured || localGuidance
+                  ? (dialog, rewrite, caller) => withLinkedCancellation(
+                      token,
+                      caller,
+                      (request) =>
+                          _suggestRewrite(dialog, rewrite, request, allowed),
+                    )
+                  : null,
+              sharingChanges: configured ? _books.modelSharingPolicy!() : null,
               wholeChapterAvailable:
-                  _text.length <= BookCreativeDrafts.maxTextLength,
+                  visible.length - bodyStart <=
+                  BookCreativeDrafts.maxTextLength,
               hasNext: _index + 1 < _chapters.length,
               allowed: allowed,
-              accessChanges: _excerptChanges,
+              accessChanges: changes,
               canGenerate:
                   configured ||
                   local?.supports(BookAssistantPurpose.creative) == true,
@@ -97,13 +120,15 @@ extension _TextReaderAiWorkbench on _BookReaderPageState {
         final rewrite = command.rewrite!;
         if (reading == null) {
           await _openTextExcerpt(
-            null,
+            rewrite.range,
             initialAction: _ExcerptAction.creative,
-            wholeChapter: rewrite.wholeChapter,
+            // A contiguous range can cross paragraph boundaries. Keep the
+            // chapter-relative anchor even when only a few lines are shared.
+            wholeChapter: true,
             rewrite: rewrite,
           );
         } else {
-          await _openWorkDraft(null, rewrite: rewrite);
+          await _openWorkDraft(rewrite.range, rewrite: rewrite);
         }
       case BookAiAction.question:
         if (reading == null) {
@@ -130,6 +155,78 @@ extension _TextReaderAiWorkbench on _BookReaderPageState {
     }
   }
 
+  Future<List<BookWorkTrialDirection>?> _suggestRewrite(
+    BuildContext dialog,
+    BookAiRewrite rewrite,
+    CancellationToken token,
+    bool Function() allowed,
+  ) async {
+    final reading = widget.workReading;
+    final chapter = _chapter;
+    final visible = _text;
+    final book = widget.book;
+    final range = rewrite.range;
+    if (!allowed()) return null;
+    if (reading == null) await _prepareRewriteSource(token);
+    if (!mounted || !dialog.mounted || !allowed()) return null;
+    final checkAccess = _captureWorkEdit(chapter, visible, token);
+    void check(String text) {
+      token.check();
+      if (!allowed() || !_foreground) throw const RequestCancelled();
+      checkAccess(text);
+    }
+
+    Future<VersionAnchor> resolve(CancellationToken request) async {
+      check(visible);
+      if (reading != null) {
+        final pinned = (await reading.read(chapter, request)).body;
+        check(pinned);
+        return _workDraftAnchor(reading, chapter, pinned, visible, range);
+      }
+      final snapshot = await BookReadingSnapshotReader(
+        _books,
+      ).readLocal(book, chapter, request);
+      final shown = _chapterPresentation(chapter.title, snapshot.body);
+      if (shown.text != visible ||
+          range.start < shown.bodyStart ||
+          range.end > shown.text.length) {
+        throw const FormatException('显示正文已变化，请重新打开章节');
+      }
+      final offset = shown.sourceStart - shown.bodyStart;
+      return snapshot.chapterAnchor(range.start + offset, range.end + offset);
+    }
+
+    final anchor = await resolve(token);
+    check(anchor.quote);
+    if (!dialog.mounted) return null;
+    final _WorkDraftSource source = (
+      work: reading,
+      chapter: chapter,
+      anchor: anchor,
+      check: check,
+      verifyDisplay: ([CancellationToken? request]) async {
+        final current = await resolve(request ?? token);
+        if (current.displayVersion != anchor.displayVersion ||
+            current.quote != anchor.quote ||
+            current.start != anchor.start) {
+          throw const FormatException('改写选区已变化，请重新选择');
+        }
+      },
+      token: token,
+    );
+    final response = await _runScopedWorkTrial(
+      dialog,
+      source,
+      token,
+      (child) => child,
+      rewrite: rewrite,
+      adviceOnly: true,
+    );
+    if (response == null) return null;
+    check(response);
+    return BookWorkTrialDirection.decode(response);
+  }
+
   Future<List<BookPromptTemplate>> _rewritePromptVersions(
     bool Function() allowed,
   ) async {
@@ -153,12 +250,30 @@ extension _TextReaderAiWorkbench on _BookReaderPageState {
     bool Function() allowed,
   ) async {
     try {
+      var anchor = _chapter;
+      if (widget.workReading == null &&
+          await _books.store.provenTextFingerprint(widget.book, anchor) ==
+              null) {
+        final proofs = await _books.store.provenTextFingerprints(widget.book);
+        final available = _chapters
+            .where(
+              (item) =>
+                  proofs.containsKey(item.id) &&
+                  _books.policy.textAllowed(item.title),
+            )
+            .firstOrNull;
+        if (available == null) {
+          throw const FormatException('采用第一段改写后，就能在这里查看剧情时间线');
+        }
+        anchor = available;
+      }
+      if (!mounted || !allowed()) return;
       await showBookWorkBranches(
         context,
         variants: BookChapterVariants(
           _books,
           widget.book,
-          _chapter,
+          anchor,
           stillAllowed: allowed,
         ),
         catalog: _chapters,

@@ -4,32 +4,43 @@ const _catalogPageSize = 120;
 
 extension _BookDetailCatalog on _BookDetailPageState {
   Widget _chapter(BookChapter chapter) {
-    final saved = _saved.contains(chapter.id);
+    final task = _downloadTask;
     return ListTile(
       title: Text(chapter.title, maxLines: 1, overflow: TextOverflow.ellipsis),
       selected: chapter.id == _last,
       onTap: _busy ? null : () => _open(chapter),
       trailing: _local || isRebuiltBookChapter(chapter)
           ? null
-          : IconButton(
-              tooltip: !saved
-                  ? '下载章节'
-                  : _canRefreshChapter
-                  ? '管理离线章节'
-                  : '删除离线章节',
-              icon: Icon(saved ? Icons.download_done : Icons.download_outlined),
-              onPressed: _busy || _downloadTask != null
-                  ? null
-                  : saved
-                  ? () => _manageOfflineChapter(chapter)
-                  : () => _download(
-                      BookDownloadPlan(1, 1, false, chapterIds: [chapter.id]),
-                      keepPlan: false,
-                      selectedChapter: chapter,
-                    ),
+          : task == null
+          ? _chapterAction(chapter, _saved.contains(chapter.id))
+          : ListenableBuilder(
+              listenable: task,
+              builder: (context, _) => _chapterAction(
+                chapter,
+                _saved.contains(chapter.id) ||
+                    task.savedChapterIds.contains(chapter.id),
+              ),
             ),
     );
   }
+
+  Widget _chapterAction(BookChapter chapter, bool saved) => IconButton(
+    tooltip: !saved
+        ? '下载章节'
+        : _canRefreshChapter
+        ? '管理离线章节'
+        : '删除离线章节',
+    icon: Icon(saved ? Icons.download_done : Icons.download_outlined),
+    onPressed: _busy || _downloadTask != null
+        ? null
+        : saved
+        ? () => _manageOfflineChapter(chapter)
+        : () => _download(
+            BookDownloadPlan(1, 1, false, chapterIds: [chapter.id]),
+            keepPlan: false,
+            selectedChapter: chapter,
+          ),
+  );
 
   bool _canList(BookChapter chapter) =>
       _books.policy.textAllowed(chapter.title) &&

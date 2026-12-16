@@ -164,10 +164,16 @@ final class _BookModelPreflightState extends State<_BookModelPreflightDialog> {
         final waiting = snapshot.connectionState != ConnectionState.done;
         final plan = waiting ? null : snapshot.data;
         return AlertDialog(
+          constraints: _scene == ModelScene.rewrite
+              ? const BoxConstraints(maxWidth: 820)
+              : null,
+          insetPadding: _scene == ModelScene.rewrite
+              ? const EdgeInsets.symmetric(horizontal: 12, vertical: 16)
+              : null,
           title: const Text('模型授权检查'),
           scrollable: true,
           content: SizedBox(
-            width: 480,
+            width: _scene == ModelScene.rewrite ? 760 : 480,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,

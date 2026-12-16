@@ -83,6 +83,9 @@ extension _BookDetailWorkReading on _BookDetailPageState {
         current,
         work,
         preferred: chapter,
+        offlineChapterIds: _offline && !_local
+            ? Set.unmodifiable(_saved)
+            : null,
         platform: widget.services.platform,
       );
     }

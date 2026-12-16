@@ -710,7 +710,7 @@ final class BookStore {
             )).single['bytes']
             as int;
     if (used > BookResourceLimits.privateVaultBytes) {
-      throw const FormatException('私密书架存储空间已满');
+      throw const BookStorageFull(private: true);
     }
   }
 
@@ -1074,22 +1074,30 @@ final class BookStore {
     BookDownloadEvidence evidence,
     Future<void> Function() validate, {
     List<BookChapterSegment> segments = const [],
+    void Function()? checkBeforeCommit,
   }) {
     if (!evidence.describes(book, chapter)) {
       throw const FormatException('离线内容与来源记录不一致');
     }
-    return _writeProven('text', book, chapter, {
-      'body': body,
-      'evidence': evidence.toJson(),
-      if (segments.isNotEmpty)
-        'segments': [
-          for (final segment in segments)
-            switch (segment) {
-              BookTextSegment text => {'text': text.text},
-              BookImageSegment image => {'image': image.address.toString()},
-            },
-        ],
-    }, validate);
+    return _writeProven(
+      'text',
+      book,
+      chapter,
+      {
+        'body': body,
+        'evidence': evidence.toJson(),
+        if (segments.isNotEmpty)
+          'segments': [
+            for (final segment in segments)
+              switch (segment) {
+                BookTextSegment text => {'text': text.text},
+                BookImageSegment image => {'image': image.address.toString()},
+              },
+          ],
+      },
+      validate,
+      checkBeforeCommit: checkBeforeCommit,
+    );
   }
 
   Future<ProvenBookText?> provenText(

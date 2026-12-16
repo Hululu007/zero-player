@@ -2,6 +2,16 @@ part of 'book_reading_selection_test.dart';
 
 void _registerWorkbenchTests() {
   testWidgets(
+    'reviewing a paragraph asks for directions before a separately confirmed rewrite',
+    _guidedConfiguredRewrite,
+    variant: const TargetPlatformVariant({TargetPlatform.windows}),
+  );
+  testWidgets(
+    'a small-screen reader can edit the selected direction and discard it on scope changes',
+    _guidedLocalRewrite,
+    variant: const TargetPlatformVariant({TargetPlatform.android}),
+  );
+  testWidgets(
     'workbench restores edits when switching rewrite workflows',
     _workbenchWorkflowDrafts,
   );
@@ -17,15 +27,11 @@ void _registerWorkbenchTests() {
   }
 }
 
-Future<MobileAppFixture> _enterNovelWorkbench(WidgetTester tester) async {
-  final fixture = MobileAppFixture();
-  await tester.runAsync(fixture.initialize);
-  addTearDown(() => fixture.finish(tester));
-  final policy = fixture.services.externalSharingPolicy;
-  await tester.runAsync(policy.load);
-  expect(policy.consents, isEmpty);
-  final (book, chapter) = (await tester.runAsync(() => _saveNovel(fixture)))!;
-  await _mountNovel(tester, fixture, book, chapter);
+const _directions =
+    '[{"title":"把信留下？","impact":"同伴能读到原信。","direction":"让信使留下信件。"},'
+    '{"title":"带走信件？","impact":"同伴只看见空盒。","direction":"让信使把信藏进衣袋。"}]';
+
+Future<void> _openRewritePane(WidgetTester tester) async {
   final workbench = find.byTooltip('AI 工作台');
   if (workbench.hitTestable().evaluate().isEmpty) {
     await tester.tap(find.byTooltip('阅读菜单'));
@@ -33,6 +39,171 @@ Future<MobileAppFixture> _enterNovelWorkbench(WidgetTester tester) async {
   }
   await tester.tap(workbench);
   await tester.pumpAndSettle();
+}
+
+Future<void> _tapRewrite(WidgetTester tester, String label) async {
+  final target = find.text(label);
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+  await tester.tap(target.hitTestable());
+  await tester.pump();
+}
+
+Future<void> _guidedConfiguredRewrite(WidgetTester tester) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = const Size(1280, 810);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  addTearDown(tester.view.resetPhysicalSize);
+  final calls = <String>[];
+  final fixture = await _startConfiguredReader(
+    tester,
+    BookConfiguredAssistant(
+      completeLocally: (request, _, token) async {
+        token.check();
+        calls.add(request.jsonBody);
+        return chatCompletionFixture(
+          calls.length == 1 ? _directions : '信使把信放回了盒子。',
+        );
+      },
+    ),
+    rewrite: true,
+  );
+  await _openRewritePane(tester);
+  await _tapRewrite(tester, '选段改写');
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('B $_quote tail').hitTestable());
+  await tester.pump();
+  await _tapRewrite(tester, '只改选中段落');
+  await tester.pumpAndSettle();
+  expect(find.text('B $_quote tail'), findsOneWidget);
+  await _tapRewrite(tester, '让 AI 读一读');
+  await _tapModelAction(tester, fixture, '同意此用途');
+  await _tapModelAction(tester, fixture, '准备模型请求');
+  await _waitForModelAction(tester, fixture, '确认执行一次');
+  expect(calls, isEmpty);
+  await _tapModelAction(tester, fixture, '确认执行一次');
+  await fixture.waitFor(tester, () => find.text('把信留下？').evaluate().isNotEmpty);
+  await tester.pumpAndSettle();
+  expect(calls.single, contains('B $_quote tail'));
+  expect(calls.single, isNot(contains('A $_quote')));
+  await _tapRewrite(tester, '把信留下？');
+  await _tapRewrite(tester, '接回原剧情');
+  await tester.enterText(find.widgetWithText(TextField, '直接描述你想怎么改'), '保留盒子。');
+  await tester.pump();
+  expect(calls, hasLength(1));
+  await _tapRewrite(tester, '生成改写');
+  await _tapModelAction(tester, fixture, '准备模型请求');
+  await _tapModelAction(tester, fixture, '预览请求');
+  await _waitForModelAction(tester, fixture, '确认执行一次');
+  expect(calls, hasLength(1));
+  await _tapModelAction(tester, fixture, '确认执行一次');
+  await _tapModelAction(tester, fixture, '带回草稿编辑');
+  await fixture.waitFor(
+    tester,
+    () => find.text('试写已生成，可编辑后保存或采用').evaluate().isNotEmpty,
+  );
+  await tester.pumpAndSettle();
+  expect(calls, hasLength(2));
+  expect(calls.last, contains('保留盒子。'));
+  expect(calls.last, contains('让信使留下信件。'));
+  expect(calls.last, contains('自然接回'));
+  expect(calls.last, isNot(contains('藏进衣袋')));
+  expect(calls.last, isNot(contains('A $_quote')));
+  expect(tester.getSize(find.byType(AlertDialog)).width, greaterThan(860));
+  await _tapRewrite(tester, '调整改写要求');
+  await tester.pumpAndSettle();
+  expect(
+    tester
+        .widget<TextField>(find.widgetWithText(TextField, '改写要求'))
+        .controller!
+        .text,
+    contains('让信使留下信件。'),
+  );
+  await _tapRewrite(tester, '切换到上一次试写');
+  expect(
+    tester
+        .widget<TextField>(find.widgetWithText(TextField, '本机试写'))
+        .controller!
+        .text,
+    'B $_quote tail',
+  );
+  expect(tester.takeException(), isNull);
+}
+
+Future<void> _guidedLocalRewrite(WidgetTester tester) async {
+  const platform = MethodChannel('zero_player/platform');
+  final messenger = tester.binding.defaultBinaryMessenger;
+  var metered = true;
+  messenger.setMockMethodCallHandler(
+    platform,
+    (call) async => call.method == 'isMetered' ? metered : null,
+  );
+  addTearDown(() => messenger.setMockMethodCallHandler(platform, null));
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = const Size(360, 800);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  addTearDown(tester.view.resetPhysicalSize);
+  final calls = <BookAssistantPrompt>[];
+  final provider = FakeBookAssistantProvider((request, token) async {
+    token.check();
+    calls.add(request);
+    return _directions;
+  });
+  final fixture = await _enterNovelWorkbench(
+    tester,
+    assistant: BookReadingAssistant(
+      provider,
+      purposes: const {
+        BookAssistantPurpose.creative,
+        BookAssistantPurpose.creativeDirections,
+      },
+    ),
+  );
+  await _tapRewrite(tester, '当前位置');
+  if (find.text('使用本机助手').evaluate().isNotEmpty) {
+    await _tapRewrite(tester, '使用本机助手');
+  }
+  await _tapRewrite(tester, '让 AI 读一读');
+  await fixture.waitFor(
+    tester,
+    () => find.text('当前为计费网络，试写已暂停').evaluate().isNotEmpty,
+  );
+  expect(calls, isEmpty);
+  metered = false;
+  await _tapRewrite(tester, '让 AI 读一读');
+  await fixture.waitFor(tester, () => find.text('带走信件？').evaluate().isNotEmpty);
+  expect(calls.single.purpose, BookAssistantPurpose.creativeDirections);
+  expect(calls.single.quote, 'A $_quote');
+  await _tapRewrite(tester, '带走信件？');
+  await _tapRewrite(tester, '放入输入框继续编辑');
+  final field = find.widgetWithText(TextField, '直接描述你想怎么改');
+  expect(tester.widget<TextField>(field).controller!.text, '让信使把信藏进衣袋。');
+  await tester.enterText(field, '保留视角');
+  await tester.pump();
+  await _tapRewrite(tester, '让 AI 读一读');
+  await fixture.waitFor(tester, () => find.text('把信留下？').evaluate().isNotEmpty);
+  await _tapRewrite(tester, '把信留下？');
+  await _tapRewrite(tester, '本章正文');
+  expect(find.text('把信留下？'), findsNothing);
+  expect(tester.widget<TextField>(field).controller!.text, '保留视角');
+  expect(calls, hasLength(2));
+  expect(fixture.services.externalSharingPolicy.consents, isEmpty);
+  expect(tester.takeException(), isNull);
+}
+
+Future<MobileAppFixture> _enterNovelWorkbench(
+  WidgetTester tester, {
+  BookReadingAssistant? assistant,
+}) async {
+  final fixture = MobileAppFixture();
+  await tester.runAsync(() => fixture.initialize(assistant: assistant));
+  addTearDown(() => fixture.finish(tester));
+  final policy = fixture.services.externalSharingPolicy;
+  await tester.runAsync(policy.load);
+  expect(policy.consents, isEmpty);
+  final (book, chapter) = (await tester.runAsync(() => _saveNovel(fixture)))!;
+  await _mountNovel(tester, fixture, book, chapter);
+  await _openRewritePane(tester);
   return fixture;
 }
 
@@ -357,8 +528,9 @@ Future<void> _configuredRequestBackground(WidgetTester tester) async {
 
 Future<MobileAppFixture> _startConfiguredReader(
   WidgetTester tester,
-  BookConfiguredAssistant assistant,
-) async {
+  BookConfiguredAssistant assistant, {
+  bool rewrite = false,
+}) async {
   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   final fixture = MobileAppFixture();
   await tester.runAsync(
@@ -374,7 +546,11 @@ Future<MobileAppFixture> _startConfiguredReader(
       label: '选区配置夹具',
       endpoint: Uri.https('configured.example', '/v1'),
     );
-    for (final scene in [ModelScene.translation, ModelScene.question]) {
+    for (final scene in [
+      ModelScene.translation,
+      ModelScene.question,
+      if (rewrite) ModelScene.rewrite,
+    ]) {
       await bindings.assign(
         scene: scene,
         previous: await bindings.load(() {}),
