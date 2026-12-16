@@ -13,7 +13,7 @@ final class LegadoNeedsDocument implements Exception {
 }
 
 const _bridge = r'''
-var __zpLegadoRequests;
+var __zpLegadoRequests, __zpLegadoBindings;
 const java = (() => {
   const known = __zpLegadoKnown;
   const pending = [];
@@ -24,7 +24,11 @@ const java = (() => {
     if (pending.length < 8) pending.push([method, ...args]);
     throw new Error('Rule data pending');
   };
-  const store = Object.create(null);
+  const store = Object.assign(Object.create(null),
+    typeof __zpBindings === 'object' ? __zpBindings : {});
+  __zpLegadoBindings = () => Object.entries(store).slice(0,64)
+    .filter(([k,v]) => k.length <= 128 && ['string','number','boolean'].includes(typeof v)
+      && String(v).length <= 4096).map(([k,v]) => [k,String(v)]);
   return Object.freeze({
     ajax: url => request('ajax', String(url)),
     getString: (rule, input = result) => request('string', String(rule), input),
@@ -49,6 +53,7 @@ source.getKey = () => source.bookSourceUrl;
 Object? runLegadoScript(
   String script, {
   required String library,
+  Map<String, String>? bindings,
   required Map<String, Object?> context,
   required Map<String, String> documents,
   required Object? Function(String method, String rule, Object? input) select,
@@ -69,6 +74,19 @@ Object? runLegadoScript(
     if (evaluation.requests.isEmpty) {
       if (evaluation.failed) {
         throw const FormatException('Legado 脚本接口不兼容或超过执行限制');
+      }
+      if (bindings != null && evaluation.bindings.isNotEmpty) {
+        budget.chargeJson(evaluation.bindings);
+        for (final pair in evaluation.bindings.take(64).whereType<List>()) {
+          if (pair.length == 2 &&
+              pair[0] is String &&
+              pair[1] is String &&
+              (pair[0] as String).length <= 128 &&
+              (pair[1] as String).length <= 4096 &&
+              (bindings.length < 64 || bindings.containsKey(pair[0]))) {
+            bindings[pair[0] as String] = pair[1] as String;
+          }
+        }
       }
       return evaluation.value;
     }

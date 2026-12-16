@@ -24,6 +24,7 @@ enum LegadoOperation {
   books,
   toc,
   content,
+  cleanContent,
   articles,
   audio,
   images,
@@ -80,6 +81,7 @@ final class LegadoPage {
     this.categories = const [],
     this.matches = false,
     this.lastVolume,
+    this.separateToc = false,
   });
   final List<Book> books;
   final List<BookChapter> chapters;
@@ -89,6 +91,7 @@ final class LegadoPage {
   final List<LegadoCategory> categories;
   final bool matches;
   final String? lastVolume;
+  final bool separateToc;
 }
 
 Future<LegadoPage> runLegadoJob(LegadoJob job, CancellationToken token) async {
@@ -177,6 +180,9 @@ final class _LegadoEvaluation {
     LegadoOperation.books => _books(),
     LegadoOperation.toc => _toc(),
     LegadoOperation.content => _content(),
+    LegadoOperation.cleanContent => LegadoPage(
+      content: _cleanContent(job.input),
+    ),
     LegadoOperation.articles => _articles(),
     LegadoOperation.audio => _audio(),
     LegadoOperation.images => _images(),
@@ -218,10 +224,20 @@ final class _LegadoEvaluation {
     final prefix = job.discovery && (rules['exploreList'] ?? '').isNotEmpty
         ? 'explore'
         : 'search';
-    final rows = evaluator.elements(rules['${prefix}List'] ?? '', root);
-    if (rows.isEmpty) return _detailBook();
+    final pattern = source.legado!.bookUrlPattern;
+    if (!job.discovery && pattern.isNotEmpty && _matchBookUrl().matches) {
+      return _detailBook();
+    }
+    final selector = rules['${prefix}List'] ?? '';
+    final rows = evaluator.elements(
+      selector.replaceFirst(RegExp(r'^[-+]'), ''),
+      root,
+    );
+    if (rows.isEmpty) {
+      return pattern.isEmpty ? _detailBook() : const LegadoPage();
+    }
     final result = <String, Book>{};
-    for (final row in rows) {
+    for (final row in evaluator.rows(rows)) {
       final name = bookLabel(_field('${prefix}Title', row));
       final linkRule = '${prefix}Link';
       final link = (rules[linkRule] ?? '').isEmpty
@@ -260,7 +276,9 @@ final class _LegadoEvaluation {
       );
     }
     return LegadoPage(
-      books: result.values.toList(),
+      books: selector.startsWith('-')
+          ? result.values.toList().reversed.toList()
+          : result.values.toList(),
       links: job.discovery ? _links('nextExplore', root) : const [],
     );
   }
@@ -294,15 +312,17 @@ final class _LegadoEvaluation {
 
   LegadoPage _toc() {
     final root = evaluator.root;
-    final toc = job.page == 1
+    final toc = job.page == 1 && job.address.isEmpty
         ? _link('toc', _details(root), fallback: false)
         : '';
-    final tocRequest = _request(toc);
+    final tocRequest = toc.isEmpty
+        ? null
+        : LegadoRequest.parse(source, job.uri, toc);
     if (tocRequest != null &&
         (tocRequest.uri != job.uri ||
             (tocRequest.reference.isNotEmpty &&
                 tocRequest.reference != job.book?.request))) {
-      return LegadoPage(links: [tocRequest.targetKey]);
+      return LegadoPage(links: [tocRequest.targetKey], separateToc: true);
     }
     var selector = rules['chapters'] ?? '';
     if (selector.isEmpty &&
@@ -329,10 +349,14 @@ final class _LegadoEvaluation {
     var volume = job.volume;
 
     Iterable<({Object? row, String title, String volume})> chapterRows() sync* {
-      for (final row in rows) {
+      for (final row in evaluator.rows(rows)) {
         final title = bookLabel(_field('chapterTitle', row));
         if (title.isEmpty) continue;
-        if (_optional('chapterVolume', row) == 'true') {
+        if (const {
+          'true',
+          '1',
+          'yes',
+        }.contains(_optional('chapterVolume', row).toLowerCase())) {
           volume = title;
         } else {
           yield (row: row, title: title, volume: volume);
@@ -340,9 +364,7 @@ final class _LegadoEvaluation {
       }
     }
 
-    final annotated = chapterRows();
-    for (final (:row, :title, volume: chapterVolume)
-        in reverse ? annotated.toList(growable: false).reversed : annotated) {
+    for (final (:row, :title, volume: chapterVolume) in chapterRows()) {
       final explicit = (rules['chapterUrl'] ?? '').isNotEmpty;
       final link = _link('chapterUrl', row);
       final request = _request(
@@ -417,7 +439,8 @@ final class _LegadoEvaluation {
     final root = evaluator.root;
     final rule = rules['content'] ?? '';
     final body = evaluator.field(rule, root, long: true);
-    final content = cleanLegadoContent(body, rules['replaceContent'] ?? '');
+    final links = _links('nextContent', root);
+    final content = job.page == 1 && links.isEmpty ? _cleanContent(body) : body;
     if (content.isEmpty &&
         evaluator
             .elements(rule.replaceFirst(RegExp(r'@(?:text|html)$'), ''), root)
@@ -428,7 +451,15 @@ final class _LegadoEvaluation {
             )) {
       throw const FormatException('章节仅提供图片，文本阅读器无法打开');
     }
-    return LegadoPage(content: content, links: _links('nextContent', root));
+    return LegadoPage(content: content, links: links);
+  }
+
+  String _cleanContent(String body) {
+    final rule = rules['replaceContent'] ?? '';
+    if (legadoScriptMarker.hasMatch(rule)) {
+      return evaluator.field(rule, body, long: true);
+    }
+    return cleanLegadoContent(body, rule);
   }
 
   LegadoPage _audio() {

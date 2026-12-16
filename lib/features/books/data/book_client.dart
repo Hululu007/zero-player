@@ -429,18 +429,21 @@ final class BookClient {
       final match = BookSearchQuery(query, BookSearchField.all);
       return listing.books.where((book) => match.rank(book) != null).toList();
     }
-    return _searchHtmlBooks(source, query, token);
+    return _searchHtmlBooks(source, query, token, page);
   }
 
   Future<List<Book>> _searchHtmlBooks(
     BookSource source,
     String query,
     CancellationToken token,
+    int page,
   ) async {
     final discovery = query.isEmpty;
     final path = discovery
         ? source.discover
-        : source.search.replaceAll('{key}', _encodeQuery(source, query));
+        : source.search
+              .replaceAll('{page}', '$page')
+              .replaceAll('{key}', _encodeQuery(source, query));
     if (path.isEmpty) return [];
     final target = source.resolve(source.endpoint, path);
     final response = discovery || source.searchForm.isEmpty
@@ -449,7 +452,9 @@ final class BookClient {
             target,
             {
               for (final entry in source.searchForm.entries)
-                entry.key: entry.value.replaceAll('{key}', query),
+                entry.key: entry.value
+                    .replaceAll('{page}', '$page')
+                    .replaceAll('{key}', query),
             },
             cancellation: token,
             encoding: source.searchCharset == 'utf-8' ? utf8 : gbk,
@@ -783,7 +788,13 @@ final class BookClient {
         }
       }
       final more = pages.next(
-        links.map((link) => source.resolve(response.uri, link)),
+        links
+            .map((link) => source.resolve(response.uri, link))
+            .takeWhile(
+              (uri) =>
+                  chapter.nextChapterId == null ||
+                  BookChapter('', uri).id != chapter.nextChapterId,
+            ),
         (uri) => uri.toString(),
       );
       if (more == null) break;

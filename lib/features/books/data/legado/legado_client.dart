@@ -318,6 +318,7 @@ final class LegadoBookClient {
     final scheduled = <String>{first.targetKey};
     final queue = <LegadoRequest>[first];
     var volume = '';
+    var separateToc = false;
     var index = 0;
     while (index < queue.length) {
       // Only pages with known addresses may be fetched in parallel. Parse
@@ -334,7 +335,7 @@ final class LegadoBookClient {
       ]);
       for (final document in documents) {
         token.check();
-        final page = index + 1;
+        final page = index + (separateToc ? 0 : 1);
         final html = document.text;
         if (index == 0 && !articles) onDetail?.call(document.uri, html);
         final result = await _run(
@@ -344,12 +345,23 @@ final class LegadoBookClient {
             articles ? LegadoOperation.articles : LegadoOperation.toc,
             input: html,
             page: page,
+            address: separateToc ? queue[index].targetKey : '',
             book: book,
             volume: volume,
           ),
           token,
           requestGuard: requestGuard,
         );
+        if (result.separateToc) separateToc = true;
+        if (!articles &&
+            source.kind == BookKind.text &&
+            index > 0 &&
+            result.chapters.isEmpty &&
+            result.links.isEmpty &&
+            chapters.isNotEmpty &&
+            result.lastVolume == volume) {
+          throw FormatException('目录第$page页没有可解析的章节，未覆盖原目录');
+        }
         volume = result.lastVolume ?? volume;
         for (final item in result.chapters) {
           if (chapters.containsKey(item.id)) continue;
@@ -361,8 +373,21 @@ final class LegadoBookClient {
           chapters[item.id] = item;
         }
         for (final address in result.links) {
-          final request = _link(source, document.uri, address, page + 1);
-          if (request == null || !scheduled.add(request.targetKey)) continue;
+          if (address.startsWith('#') ||
+              address.isEmpty ||
+              RegExp(
+                r'^javascript:(?:;|void\(0\);?)$',
+                caseSensitive: false,
+              ).hasMatch(address)) {
+            continue;
+          }
+          final request = LegadoRequest.parse(
+            source,
+            document.uri,
+            address,
+            page: result.separateToc ? 1 : page + 1,
+          );
+          if (!scheduled.add(request.targetKey)) continue;
           if (queue.length >= bookChapterPageLimit) {
             throw const FormatException('目录分页超过安全上限，未完整加载');
           }
@@ -371,7 +396,17 @@ final class LegadoBookClient {
         index++;
       }
     }
-    return chapters.values.toList();
+    // The leading minus applies to the complete catalog, even when the
+    // first document is a separate detail page. Preserve volume annotations.
+    final items = chapters.values.toList();
+    final ordered =
+        !articles && (source.legado!.rules['chapters'] ?? '').startsWith('-')
+        ? items.reversed.toList()
+        : items;
+    return book.kind == BookKind.text &&
+            (source.legado!.rules['nextContent'] ?? '').isNotEmpty
+        ? withChapterBoundaries(ordered)
+        : ordered;
   }
 
   Future<Book> details(
@@ -429,6 +464,7 @@ final class LegadoBookClient {
     }
     var next = _stored(source, chapter.uri, chapter.request);
     final pages = BookChapterPages<LegadoRequest>();
+    var deferredCleanup = false;
     while (true) {
       final page = pages.begin(next.targetKey);
       Future<Document> load() =>
@@ -456,18 +492,48 @@ final class LegadoBookClient {
       if (result.content.isEmpty) {
         throw const FormatException('Legado 规则未提取到正文');
       }
+      if (page == 1) {
+        deferredCleanup =
+            result.links.isNotEmpty &&
+            (source.legado!.rules['replaceContent'] ?? '').isNotEmpty;
+      }
       pages.append(result.content);
       final more = pages.next(
-        result.links.map(
-          (link) =>
-              LegadoRequest.parse(source, document.uri, link, page: page + 1),
-        ),
+        result.links
+            .map(
+              (link) => LegadoRequest.parse(
+                source,
+                document.uri,
+                link,
+                page: page + 1,
+              ),
+            )
+            .takeWhile(
+              (request) =>
+                  chapter.nextChapterId == null ||
+                  BookChapter('', request.uri, request: request.reference).id !=
+                      chapter.nextChapterId,
+            ),
         (link) => link.targetKey,
       );
       if (more == null) break;
       next = more;
     }
-    return pages.text;
+    if (!deferredCleanup) return pages.text;
+    final cleaned = await _run(
+      LegadoJob(
+        source,
+        chapter.uri,
+        LegadoOperation.cleanContent,
+        input: pages.text,
+        book: book,
+        chapter: chapter,
+      ),
+      token,
+      requestGuard: requestGuard,
+    );
+    if (cleaned.content.isEmpty) throw const FormatException('净化后章节正文为空');
+    return cleaned.content;
   }
 
   Future<List<Uri>> images(

@@ -85,9 +85,13 @@ Iterable<dom.Element> _step(dom.Node node, String rule, int limit) {
   final indexed = RegExp(
     r'^(.*?)(?:\[([!\d,:.\- ]+)\]|([.!])(-?\d+(?:[:.]?-?\d+)*))$',
   ).firstMatch(rule);
-  final selector = indexed?[1] ?? rule;
+  final selector = (indexed?[1] ?? rule).replaceFirst(RegExp(r'\.$'), '');
   final base = _css(selector);
-  final nodes = base == 'children' || base.isEmpty
+  final nodes = selector.startsWith('text.')
+      ? bookElements(node, '*', limit: limit).where(
+          (item) => _extract(item, 'ownText').contains(selector.substring(5)),
+        )
+      : base == 'children' || base.isEmpty
       ? node.children
       : bookElements(node, base, limit: limit);
   if (indexed == null) return nodes.take(limit);
@@ -102,9 +106,6 @@ Iterable<dom.Element> _step(dom.Node node, String rule, int limit) {
 
 String _css(String selector) {
   final value = selector.trim();
-  if (value.startsWith('text.')) {
-    return '*:contains(${value.substring(5)})';
-  }
   if (value.startsWith('class.')) {
     final classes = value.substring(6).trim().split(RegExp(r'\s+'));
     return '.${classes.join('.')}';

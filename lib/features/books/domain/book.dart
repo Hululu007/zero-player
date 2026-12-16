@@ -226,6 +226,13 @@ final class BookSource {
       (rules['catalogSearch'] == 'true' && hasDiscovery) ||
       (legado?.search.isNotEmpty ?? false);
 
+  bool get hasSearchPages =>
+      kind == BookKind.text &&
+      format == BookFormat.html &&
+      (legado == null
+          ? [search, ...searchForm.values].any((s) => s.contains('{page}'))
+          : LegadoCategory('', legado!.search).paginated);
+
   bool acceptsBookAddress(Uri uri) =>
       (legado?.bookUrlPattern.isNotEmpty ?? false) && uri.host == endpoint.host;
 
@@ -565,7 +572,10 @@ final class BookChapter {
     this.body = '',
     this.request = '',
     this.volume = '',
+    this.nextChapterId,
   });
+  // Keep only the identity, never a second address supplied by a rule.
+  final String? nextChapterId;
   final String title;
   final Uri uri;
   final String body, request, volume;
@@ -576,13 +586,30 @@ final class BookChapter {
     'url': uri.toString(),
     if (request.isNotEmpty) 'request': request,
     if (volume.isNotEmpty) 'volume': volume,
+    'nextChapterId': ?nextChapterId,
   };
   factory BookChapter.fromJson(Map data) => BookChapter(
     bookLabel(data['title']),
     Uri.parse(data['url'] as String),
     request: data['request'] as String? ?? '',
     volume: bookLabel(data['volume']),
+    nextChapterId: data['nextChapterId'] as String?,
   );
+}
+
+List<BookChapter> withChapterBoundaries(List<BookChapter> chapters) {
+  for (var i = 0; i + 1 < chapters.length; i++) {
+    final item = chapters[i];
+    chapters[i] = BookChapter(
+      item.title,
+      item.uri,
+      request: item.request,
+      body: item.body,
+      volume: item.volume,
+      nextChapterId: chapters[i + 1].id,
+    );
+  }
+  return chapters;
 }
 
 String bookIdentity(String value) => value.toLowerCase().replaceAll(

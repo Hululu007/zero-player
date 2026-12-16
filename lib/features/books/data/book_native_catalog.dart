@@ -66,7 +66,10 @@ extension _NativeBookCatalog on BookClient {
         if (next.isNotEmpty) schedule(source.resolve(response.uri, next));
       }
     }
-    return chapters.values.toList();
+    final result = chapters.values.toList();
+    return book.kind == BookKind.text && source.rules.containsKey('nextContent')
+        ? withChapterBoundaries(result)
+        : result;
   }
 
   void _collectNativeChapters(

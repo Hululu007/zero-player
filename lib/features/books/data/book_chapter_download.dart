@@ -177,6 +177,7 @@ extension _BookChapterDownload on BooksRepository {
         part.title,
         part.uri,
         request: part.request,
+        nextChapterId: part.nextChapterId,
       );
       List<BookChapterSegment>? mixed;
       final body = downloadText == null

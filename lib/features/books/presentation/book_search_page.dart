@@ -91,6 +91,9 @@ class _BookSearchPageState extends State<BookSearchPage> {
   final _sources = <String, BookSourceEntry>{};
   final _latencies = <String, int>{};
   final _failedSources = <String>{};
+  final _nextPage = <String, int>{};
+  final _failedPage = <String, int>{};
+  bool _loadingMore = false;
   final _certificateFailures = <String>{};
   final _certificatePrompts = <String, SourceCertificateFailure>{};
   Uri? _limitedSearchSite;
@@ -239,7 +242,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
       _updates.value++;
       if (restart && _restartPending) {
         _restartPending = false;
-        unawaited(_load(retry: retry));
+        unawaited(_load(retry: retry, more: _loadingMore));
       }
     } on Exception {
       // A suspended or unavailable policy snapshot stays hidden until the
@@ -258,6 +261,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
 
   Future<void> _load({
     Set<String>? retry,
+    bool more = false,
     Map<String, SourceCertificateFailure> temporaryCertificates = const {},
   }) async {
     _policyRevision++;
@@ -265,9 +269,13 @@ class _BookSearchPageState extends State<BookSearchPage> {
     final token = _token = CancellationToken();
     final repository = widget.repository;
     final preferred = _preferred;
+    final pages = Map.of(more ? _nextPage : _failedPage);
     setState(() {
       if (retry == null) {
         _results.clear();
+        _nextPage.clear();
+        _failedPage.clear();
+        pages.clear();
         _sources.clear();
         _latencies.clear();
         _failedSources.clear();
@@ -277,7 +285,8 @@ class _BookSearchPageState extends State<BookSearchPage> {
         _done = _total = 0;
       }
       _busy = true;
-      _retrying = retry != null;
+      _loadingMore = more;
+      _retrying = retry != null && !more;
       _cancelled = false;
       _searchStarted = false;
       _restartPending = false;
@@ -296,6 +305,9 @@ class _BookSearchPageState extends State<BookSearchPage> {
         preferred,
         retry: retry,
       );
+      pages.removeWhere(
+        (id, _) => !_nextPage.containsKey(id) && !_failedPage.containsKey(id),
+      );
       final retried = <String>{};
       await repository.find(
         widget.kind,
@@ -304,6 +316,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
         field: _field,
         sourceId: _scoped ? widget.sourceId : null,
         sourceIds: retry,
+        searchPages: pages,
         favorites: _scoped && widget.favoritesOnly,
         preferredSource: preferred?.sourceId,
         excludedSource: widget.excludedSource,
@@ -329,7 +342,25 @@ class _BookSearchPageState extends State<BookSearchPage> {
           }
         },
         onProgress: (update) {
-          if (update.sourceId case final String id) retried.add(id);
+          if (update.sourceId case final String id) {
+            retried.add(id);
+            if (mounted && !token.isCancelled) {
+              final page = pages[id] ?? 1;
+              _nextPage.remove(id);
+              if (update.failed) {
+                _failedPage[id] = page;
+              } else {
+                _failedPage.remove(id);
+                if (_sources[id]?.source.hasSearchPages == true &&
+                    !_query.contains('://') &&
+                    update.books.any(
+                      (book) => !_results.containsKey(book.id),
+                    )) {
+                  _nextPage[id] = page + 1;
+                }
+              }
+            }
+          }
           _update(update, token, retrying: retry != null);
         },
       );
@@ -337,6 +368,10 @@ class _BookSearchPageState extends State<BookSearchPage> {
         setState(() {
           final removed = retry.difference(retried);
           _failedSources.removeAll(removed);
+          for (final id in removed) {
+            _nextPage.remove(id);
+            _failedPage.remove(id);
+          }
           _certificateFailures.removeAll(removed);
         });
       }
@@ -386,6 +421,8 @@ class _BookSearchPageState extends State<BookSearchPage> {
           if (retry.contains(id)) {
             if (old == null || !sameBookDiscoverySources([old], [entry])) {
               _results.removeWhere((_, book) => book.sourceId == id);
+              _nextPage.remove(id);
+              _failedPage.remove(id);
             }
             retained[id] = entry;
           } else if (old != null && sameBookDiscoverySources([old], [entry])) {
@@ -675,6 +712,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
           _toolbar(),
           if (_busy) const LinearProgressIndicator(minHeight: 2),
           _searchStatus(groups.length),
+          if (_busy && _loadingMore) const Text('正在搜索下一页…'),
           if (!_busy &&
               _certificatePrompts.entries.any(
                 (entry) => widget.repository.canConfirmCertificate(
@@ -704,8 +742,19 @@ class _BookSearchPageState extends State<BookSearchPage> {
                 : ListView.builder(
                     keyboardDismissBehavior:
                         ScrollViewKeyboardDismissBehavior.onDrag,
-                    itemCount: groups.length,
-                    itemBuilder: (_, index) => _result(groups[index]),
+                    itemCount:
+                        groups.length +
+                        (!_busy && _nextPage.isNotEmpty ? 1 : 0),
+                    itemBuilder: (_, index) => index < groups.length
+                        ? _result(groups[index])
+                        : TextButton.icon(
+                            icon: const Icon(Icons.expand_more),
+                            onPressed: () => _load(
+                              retry: _nextPage.keys.toSet(),
+                              more: true,
+                            ),
+                            label: Text('加载更多（${_nextPage.length} 个渠道）'),
+                          ),
                   ),
           ),
         ],

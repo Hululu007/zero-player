@@ -6,7 +6,7 @@ import '../../../../core/network/document_encoding.dart';
 import '../../../sources/data/jsonc_decoder.dart';
 import '../../domain/book.dart';
 
-final _optionsStart = RegExp(r',\s*\{');
+final _optionsStart = RegExp(r',\s*\{(?!\{)');
 final _placeholders = RegExp(r'\{\{(.*?)\}\}', dotAll: true);
 
 String legadoAddressPart(String rule) {
@@ -131,6 +131,9 @@ final class LegadoRequest {
       page: page,
       base: base,
     );
+    if (address.trim().isEmpty || address.startsWith('#')) {
+      throw const FormatException('Legado 请求地址为空');
+    }
     final uri = source.resolve(base, address, media: media);
     final specificHeaders = legadoHeaders(
       options['headers'] ?? options['header'],

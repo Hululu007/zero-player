@@ -60,12 +60,12 @@ void _catalogVolumeCases() {
             expect(
               chapters.map((item) => item.title),
               reverse
-                  ? ['第一章', '序章', '第三章', '第二章']
+                  ? ['第三章', '第二章', '第一章', '序章']
                   : ['序章', '第一章', '第二章', '第三章'],
             );
             expect(
               chapters.map((item) => item.volume),
-              reverse ? ['上卷', '', '下卷', '上卷'] : ['', '上卷', '上卷', '下卷'],
+              reverse ? ['下卷', '上卷', '上卷', ''] : ['', '上卷', '上卷', '下卷'],
             );
             final second = chapters.singleWhere((item) => item.title == '第二章');
             expect(BookChapter.fromJson(second.toJson()).volume, '上卷');

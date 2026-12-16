@@ -24,6 +24,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
     LegadoCategory? category,
     int page = 1,
     int? maxSources,
+    Map<String, int> searchPages = const {},
     Set<String>? sourceIds,
     String? preferredSource,
     String? excludedSource,
@@ -88,6 +89,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
       address,
       field,
       onProgress,
+      searchPages: searchPages,
       onSourceFailure: onSourceFailure,
       temporaryCertificates: temporaryCertificates,
       certificatePins:
@@ -160,6 +162,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
     Uri? address,
     BookSearchField field,
     void Function(BookSearchUpdate)? onProgress, {
+    required Map<String, int> searchPages,
     required Map<String, List<String>> certificatePins,
     required Map<String, SourceCertificateFailure> temporaryCertificates,
     void Function(String, Exception)? onSourceFailure,
@@ -190,7 +193,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
               query,
               token,
               category,
-              page,
+              interactive ? searchPages[source.id] ?? page : page,
               address,
               interactive,
             );
