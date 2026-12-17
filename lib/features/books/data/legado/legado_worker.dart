@@ -1050,7 +1050,7 @@ final class _LegadoEvaluation {
   }
 
   Object? _details(Object? root) =>
-      evaluator.elements(rules['infoInit'] ?? '', root).firstOrNull ?? root;
+      evaluator.detailScope(rules['infoInit'] ?? '', root);
 
   bool _flag(String field, Object? row) =>
       source.kind == BookKind.text &&
@@ -1092,9 +1092,11 @@ final class _LegadoEvaluation {
     final rule = rules[name] ?? '';
     if (rule.isEmpty) return const [];
     final document = value is dom.Document
-        ? name == 'nextContent' && job.operation == LegadoOperation.content
-              ? chapterNavigation(job.input)
-              : parseBookHtml(job.input, keepNavigation: true)
+        ? evaluator.navigation(
+            chapterPage:
+                name == 'nextContent' &&
+                job.operation == LegadoOperation.content,
+          )
         : value;
     if (name == 'nextContent' && job.operation == LegadoOperation.content) {
       return evaluator.chapterLinks(rule, document);

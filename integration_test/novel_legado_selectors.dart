@@ -1,6 +1,342 @@
 part of 'novel_legado_native_test.dart';
 
 void _legadoSelectors() {
+  _scriptSelectors();
+  testWidgets(
+    'a recursive JSON catalog with per-chapter scripts keeps the first and last URL',
+    (_) async {
+      const host = 'catalog.fixture.example';
+      final s = parseBookSourceRecord({
+        'bookSourceName': '分卷',
+        'bookSourceUrl': 'https://$host',
+        'ruleToc': {
+          'chapterList': r'$..[?(@.hasContent)]',
+          'chapterName': r'$.name',
+          'chapterUrl': r'''$.id@js:
+          if(globalThis.previousId)throw Error('row state leaked');
+          globalThis.previousId=result;
+          baseUrl.replace(/index.html/,result)+'.html';''',
+        },
+        'ruleContent': {'content': r'$.data.content'},
+      });
+      final input = jsonEncode({
+        'volumes': [
+          for (var i = 0; i < 3; i++)
+            {
+              'list': [
+                {'name': '卷$i'},
+                for (var k = 1; k <= 200; k++)
+                  {
+                    'name': '第${i * 200 + k}章',
+                    'id': i * 200 + k,
+                    'hasContent': 1,
+                  },
+              ],
+            },
+        ],
+      });
+      final timer = Stopwatch()..start();
+      final page = await runLegadoJob(
+        LegadoJob(
+          s,
+          Uri.https(host, '/index.html'),
+          LegadoOperation.toc,
+          input: input,
+        ),
+        CancellationToken(),
+      );
+      debugPrint('600 scripted links in ${timer.elapsedMilliseconds} ms');
+      expect(page.chapters, hasLength(600));
+      for (final (index, item) in page.chapters.indexed) {
+        expect(item.uri.path, '/${index + 1}.html');
+        expect(item.title, '第${index + 1}章');
+      }
+    },
+  );
+  testWidgets(
+    'JSON search, unquoted Open Graph and XPath full book survive offline reload',
+    (_) async {
+      const host = 'www.wzxywj.com';
+      final source = parseBookSourceRecord(
+        Platform.isWindows
+            ? _originalRule(host, 'following-sibling::dd/a')
+            : {
+                'bookSourceName': '章节索引',
+                'bookSourceUrl': 'https://$host',
+                'searchUrl': '/api/search?q={{key}}',
+                'ruleSearch': {
+                  'bookList': r'$..search[*]',
+                  'name': r'$.book_name',
+                  'bookUrl': r'{{$.book_list_url}}',
+                },
+                'ruleBookInfo': {
+                  'author': '[property=og:novel:author]@content',
+                  'intro': '[property=og:description]@content',
+                },
+                'ruleToc': {
+                  'chapterList':
+                      '//*[@class="book"]//dt[2]/following-sibling::dd/a',
+                  'chapterName': 'text',
+                  'chapterUrl': 'href',
+                },
+                'ruleContent': {'content': 'id.content@p@html'},
+              },
+        stageSearchSites: true,
+      );
+      await _verifySelectorDownload(host, source, (req) async {
+        final path = req.uri.path;
+        req.response.headers.contentType = path == '/api/search'
+            ? ContentType.json
+            : ContentType.html;
+        req.response.write(switch (path) {
+          '/api/search' => jsonEncode({
+            'data': {
+              'search': [
+                {'book_name': '春秋', 'author': '甲', 'book_list_url': '/book'},
+              ],
+            },
+          }),
+          '/book' =>
+            '''<meta property="og:novel:book_name" content="春秋">
+          <meta property="og:novel:author" content="甲">
+          <meta property="og:description" content="故事简介">
+          <div class="book"><dl><dt>最新</dt><dd><a href="/latest">第二章</a></dd>
+          <dt>全部</dt><dd><a href="/first">第一章</a></dd><dd><a href="/second">第二章</a></dd></dl></div>''',
+          '/first' || '/second' =>
+            '<article id="content"><p>${path == '/first' ? '第一章' : '第二章'}正文</p><p>末段</p></article>',
+          _ => '',
+        });
+        await req.response.close();
+      });
+    },
+  );
+  testWidgets('onclick search links lead to a separate index and offline chapters', (
+    _,
+  ) async {
+    const host = 'm.suixkan.com';
+    final source = parseBookSourceRecord(
+      Platform.isWindows
+          ? _originalRule(host, '##="newWebView')
+          : {
+              'bookSourceName': '点击搜索结果',
+              'bookSourceUrl': 'https://$host',
+              'searchUrl':
+                  r'''/s/1.html?keyword={{key}}@js:java.put('key',key);result''',
+              'ruleSearch': {
+                'bookList':
+                    r'''class.v-list-item@js:result.toArray().filter(x=>x.text().includes(java.get('key')))''',
+                'bookUrl': r'''##="newWebView\('([^']+)'##$1###''',
+                'name': '.v-title@text',
+                'author': '.v-author@text',
+                'intro': '.v-intro@text',
+              },
+              'ruleBookInfo': {'tocUrl': 'class.sumchapter@a@href'},
+              'ruleToc': {
+                'chapterList': 'class.catalog_ls@li@a',
+                'chapterName': 'text',
+                'chapterUrl': 'href',
+              },
+              'ruleContent': {'content': 'class.con@html'},
+            },
+    );
+    await _verifySelectorDownload(host, source, (req) async {
+      final path = req.uri.path;
+      req.response.headers.contentType = ContentType.html;
+      req.response.write(switch (path) {
+        '/s/1.html' =>
+          '''<div class="v-list-item"><b class="v-title">其他</b></div>
+          <div class="v-list-item" onclick="newWebView('/book', '', '')"><b class="v-title">春秋</b>
+          <span class="v-author">甲</span><p class="v-intro">故事简介</p></div>''',
+        '/book' =>
+          '<div class="sumchapter"><a href="/toc">目录</a></div><span class="chapter-entrance">第二章</span>',
+        '/toc' =>
+          '<ul class="catalog_ls"><li><a href="/first">第一章</a></li><li><a href="/second">第二章</a></li></ul>',
+        '/first' || '/second' =>
+          '<div class="con"><p>${path == '/first' ? '第一章' : '第二章'}正文</p><p>末段</p></div>',
+        _ => '',
+      });
+      await req.response.close();
+    });
+  });
+
+  testWidgets('a meta read_url opens the original XPath index and its chapter scripts', (
+    _,
+  ) async {
+    const host = 'www.ymxxs.com';
+    final source = parseBookSourceRecord(
+      Platform.isWindows
+          ? _originalRule(host, 'read_url')
+          : {
+              'bookSourceName': '元数据目录',
+              'bookSourceUrl': 'https://$host',
+              'searchUrl': '/search.htm?keyword={{key}}',
+              'ruleSearch': {
+                'bookList': 'class.lastest@tag.li!0',
+                'name': 'class.n2@tag.a@text',
+                'bookUrl': 'class.n2@tag.a@href',
+              },
+              'ruleBookInfo': {
+                'init': 'meta',
+                'name': '[property="og:novel:book_name"]@content',
+                'intro': '[property="og:description"]@content',
+                'tocUrl': '[property="og:novel:read_url"]@content',
+              },
+              'ruleToc': {
+                'chapterList':
+                    '+//ul[@class="mulu"]/li[@class="col1 volumn"][2]/following-sibling::li/a',
+                'chapterName': 'text',
+                'chapterUrl': 'href',
+                'updateTime': 'text@js:java.put("tt",result);result=null',
+              },
+              'ruleContent': {
+                'content':
+                    'class.content@textNodes@js:result.split(java.get("tt"))[1].toUpperCase()',
+              },
+            },
+    );
+    await _verifySelectorDownload(host, source, (req) async {
+      final path = req.uri.path;
+      req.response.headers.contentType = ContentType.html;
+      req.response.write(switch (path) {
+        '/search.htm' =>
+          '<ul class="lastest"><li>书名</li><li><div class="n2"><a href="/book">春秋</a></div><div class="a2"><a>甲</a></div></li></ul>',
+        '/book' =>
+          '<meta charset="utf-8"><meta property="og:novel:book_name" content="春秋">'
+              '<meta property="og:description" content="故事简介"><meta property="og:novel:read_url" content="/toc">',
+        '/toc' =>
+          '<ul class="mulu"><li class="col1 volumn">最新</li><li><a href="/latest">第二章</a></li>'
+              '<li class="col1 volumn">全部</li><li><a href="/first">第一章</a></li><li><a href="/second">第二章</a></li></ul>',
+        '/first' || '/second' =>
+          '<div class="content">${path == '/first' ? '第一章甲' : '第二章乙'}正文end</div>',
+        _ => '',
+      });
+      await req.response.close();
+    }, expectedBody: (title) => title == '第一章' ? '甲正文END' : '乙正文END');
+  });
+}
+
+Future<void> _verifySelectorDownload(
+  String host,
+  BookSource source,
+  Future<void> Function(HttpRequest) respond, {
+  String Function(String title)? expectedBody,
+}) async {
+  String expected(String title) =>
+      expectedBody?.call(title) ?? '$title正文\n\n末段';
+  final temp = await VerifiedTempDirectory.create('legado-selectors-');
+  final token = CancellationToken();
+  try {
+    await HttpOverrides.runWithHttpOverrides(
+      () => withPublicationCatalogue(
+        (site) async {
+          final app = AppServices.scoped(temp.directory, AppDatabase.memory());
+          try {
+            await app.settings.load();
+            await app.supervision.load();
+            final repo = app.books;
+            await repo.importSources([source]);
+            final entry = (await repo.sourceEntry(BookKind.text, source.id))!;
+            await repo.setSourcesEnabled(
+              BookKind.text,
+              {source.id},
+              true,
+              reviewed: [entry],
+            );
+            final errors = <String>[];
+            final hits = await repo.find(
+              BookKind.text,
+              '春秋',
+              token,
+              sourceId: source.id,
+              onSourceFailure: (_, e) => errors.add(e.toString()),
+            );
+            expect(hits.books, hasLength(1), reason: errors.join(', '));
+            final book = await repo.details(hits.books.single, token);
+            expect(book.description, '故事简介');
+            final chapters = await repo.chapters(book, token);
+            expect(chapters.map((c) => c.title), ['第一章', '第二章']);
+            expect(chapters.map((c) => c.uri.path), ['/first', '/second']);
+            final task = app.bookDownloads.start(
+              book,
+              chapters,
+              const BookDownloadPlan(
+                1,
+                2,
+                false,
+                fullBook: true,
+                retryCount: 0,
+              ),
+            );
+            await task.done;
+            expect(
+              task.status,
+              BookDownloadStatus.completed,
+              reason: task.error,
+            );
+            expect(
+              task.savedChapterIds,
+              containsAll(chapters.map((c) => c.id)),
+            );
+            final count = site.requests.length;
+            for (final item in chapters) {
+              final part = BookChapter.fromJson(item.toJson());
+              final body = await repo.offlineText(
+                Book.fromJson(book.toJson()),
+                part,
+                token,
+              );
+              expect(body.body, expected(item.title));
+            }
+            expect(site.requests, hasLength(count));
+            expect(site.requests.where((u) => u.path == '/latest'), isEmpty);
+          } finally {
+            await app.close();
+          }
+        },
+        host: host,
+        respond: respond,
+      ),
+      _LocalNetwork(),
+    );
+  } finally {
+    await temp.delete();
+  }
+}
+
+void _scriptSelectors() {
+  testWidgets(
+    'setContent retains the chosen HTML group or response for regex and CSS',
+    (_) async {
+      final source = parseBookSourceRecord({
+        'bookSourceName': '切换页面',
+        'bookSourceUrl': 'https://catalog.fixture.example',
+        'ruleContent': {
+          'content': r'''@js:
+          const selected = java.getElement('.a&&.b');
+          const re = '##data-label="([^"]+)"##$1###';
+          java.setContent(selected);
+          const heading = java.getString('span.1@text') + java.getString(re);
+          java.setContent('<i data-label="内层"></i>');
+          const inner = java.getString(re);
+          const other=org.jsoup.Jsoup.parse('<b data-label="文档"></b>');
+          heading + inner + java.getString(re,other)''',
+        },
+      });
+      final result = await runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.content,
+          input:
+              '<span data-label="排除">其他</span><section class="b"><span>乙</span></section>'
+              '<section class="a" data-label="甲"><span>首项</span></section>',
+        ),
+        CancellationToken(),
+      );
+      expect(result.content, '乙甲内层文档');
+    },
+  );
+
   testWidgets('getElement keeps the full DOM selection for scripted catalogs', (
     _,
   ) async {
@@ -113,205 +449,6 @@ void _legadoSelectors() {
         read('https://else.example/two'),
         throwsFormatException,
       );
-    },
-  );
-
-  testWidgets(
-    'a recursive JSON catalog with per-chapter scripts keeps the first and last URL',
-    (_) async {
-      const host = 'catalog.fixture.example';
-      final s = parseBookSourceRecord({
-        'bookSourceName': '分卷',
-        'bookSourceUrl': 'https://$host',
-        'ruleToc': {
-          'chapterList': r'$..[?(@.hasContent)]',
-          'chapterName': r'$.name',
-          'chapterUrl': r'''$.id@js:
-          if(globalThis.previousId)throw Error('row state leaked');
-          globalThis.previousId=result;
-          baseUrl.replace(/index.html/,result)+'.html';''',
-        },
-        'ruleContent': {'content': r'$.data.content'},
-      });
-      final input = jsonEncode({
-        'volumes': [
-          for (var i = 0; i < 3; i++)
-            {
-              'list': [
-                {'name': '卷$i'},
-                for (var k = 1; k <= 200; k++)
-                  {
-                    'name': '第${i * 200 + k}章',
-                    'id': i * 200 + k,
-                    'hasContent': 1,
-                  },
-              ],
-            },
-        ],
-      });
-      final timer = Stopwatch()..start();
-      final page = await runLegadoJob(
-        LegadoJob(
-          s,
-          Uri.https(host, '/index.html'),
-          LegadoOperation.toc,
-          input: input,
-        ),
-        CancellationToken(),
-      );
-      debugPrint('600 scripted links in ${timer.elapsedMilliseconds} ms');
-      expect(page.chapters, hasLength(600));
-      for (final (index, item) in page.chapters.indexed) {
-        expect(item.uri.path, '/${index + 1}.html');
-        expect(item.title, '第${index + 1}章');
-      }
-    },
-  );
-  testWidgets(
-    'JSON search, unquoted Open Graph and XPath full book survive offline reload',
-    (_) async {
-      const host = 'www.wzxywj.com';
-      final source = parseBookSourceRecord(
-        Platform.isWindows
-            ? _originalRule(host, 'following-sibling::dd/a')
-            : {
-                'bookSourceName': '章节索引',
-                'bookSourceUrl': 'https://$host',
-                'searchUrl': '/api/search?q={{key}}',
-                'ruleSearch': {
-                  'bookList': r'$..search[*]',
-                  'name': r'$.book_name',
-                  'bookUrl': r'{{$.book_list_url}}',
-                },
-                'ruleBookInfo': {
-                  'author': '[property=og:novel:author]@content',
-                  'intro': '[property=og:description]@content',
-                },
-                'ruleToc': {
-                  'chapterList':
-                      '//*[@class="book"]//dt[2]/following-sibling::dd/a',
-                  'chapterName': 'text',
-                  'chapterUrl': 'href',
-                },
-                'ruleContent': {'content': 'id.content@p@html'},
-              },
-        stageSearchSites: true,
-      );
-      final temp = await VerifiedTempDirectory.create('legado-selectors-');
-      final token = CancellationToken();
-      try {
-        await HttpOverrides.runWithHttpOverrides(
-          () => withPublicationCatalogue(
-            (site) async {
-              final app = AppServices.scoped(
-                temp.directory,
-                AppDatabase.memory(),
-              );
-              try {
-                await app.settings.load();
-                await app.supervision.load();
-                final repo = app.books;
-                await repo.importSources([source]);
-                final entry = (await repo.sourceEntry(
-                  BookKind.text,
-                  source.id,
-                ))!;
-                await repo.setSourcesEnabled(
-                  BookKind.text,
-                  {source.id},
-                  true,
-                  reviewed: [entry],
-                );
-                final errors = <String>[];
-                final hits = await repo.find(
-                  BookKind.text,
-                  '春秋',
-                  token,
-                  sourceId: source.id,
-                  onSourceFailure: (_, e) => errors.add(e.toString()),
-                );
-                expect(hits.books, hasLength(1), reason: errors.join(', '));
-                final book = await repo.details(hits.books.single, token);
-                expect(book.description, '故事简介');
-                final chapters = await repo.chapters(book, token);
-                expect(chapters.map((c) => c.title), ['第一章', '第二章']);
-                expect(chapters.map((c) => c.uri.path), ['/first', '/second']);
-                final task = app.bookDownloads.start(
-                  book,
-                  chapters,
-                  const BookDownloadPlan(
-                    1,
-                    2,
-                    false,
-                    fullBook: true,
-                    retryCount: 0,
-                  ),
-                );
-                await task.done;
-                expect(
-                  task.status,
-                  BookDownloadStatus.completed,
-                  reason: task.error,
-                );
-                expect(
-                  task.savedChapterIds,
-                  containsAll(chapters.map((c) => c.id)),
-                );
-                final count = site.requests.length;
-                for (final item in chapters) {
-                  final part = BookChapter.fromJson(item.toJson());
-                  final body = await repo.offlineText(
-                    Book.fromJson(book.toJson()),
-                    part,
-                    token,
-                  );
-                  expect(body.body, '${item.title}正文\n\n末段');
-                }
-                expect(site.requests, hasLength(count));
-                expect(
-                  site.requests.where((u) => u.path == '/latest'),
-                  isEmpty,
-                );
-              } finally {
-                await app.close();
-              }
-            },
-            host: host,
-            respond: (req) async {
-              final path = req.uri.path;
-              req.response.headers.contentType = path == '/api/search'
-                  ? ContentType.json
-                  : ContentType.html;
-              req.response.write(switch (path) {
-                '/api/search' => jsonEncode({
-                  'data': {
-                    'search': [
-                      {
-                        'book_name': '春秋',
-                        'author': '甲',
-                        'book_list_url': '/book',
-                      },
-                    ],
-                  },
-                }),
-                '/book' =>
-                  '''<meta property="og:novel:book_name" content="春秋">
-          <meta property="og:novel:author" content="甲">
-          <meta property="og:description" content="故事简介">
-          <div class="book"><dl><dt>最新</dt><dd><a href="/latest">第二章</a></dd>
-          <dt>全部</dt><dd><a href="/first">第一章</a></dd><dd><a href="/second">第二章</a></dd></dl></div>''',
-                '/first' || '/second' =>
-                  '<article id="content"><p>${path == '/first' ? '第一章' : '第二章'}正文</p><p>末段</p></article>',
-                _ => '',
-              });
-              await req.response.close();
-            },
-          ),
-          _LocalNetwork(),
-        );
-      } finally {
-        await temp.delete();
-      }
     },
   );
 }

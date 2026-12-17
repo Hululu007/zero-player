@@ -24,6 +24,7 @@ Future<LegadoPage> parse(BookSource s, LegadoOperation op, String input) =>
     );
 
 void main() {
+  _detailAndRegexTests();
   test(
     'catalog indexes retain long lists and reject overflow before loading',
     () {
@@ -323,4 +324,149 @@ void main() {
       expect(r.cleanContent('甲 广告乙', '## 广告'), '甲乙');
     },
   );
+}
+
+void _detailAndRegexTests() {
+  test(
+    'book info keeps all meta tags for direct matches and a separate TOC',
+    () async {
+      final s = source(
+        details: {
+          'init': 'meta',
+          'name': '[property="og:novel:book_name"]@content',
+          'author': '[property="og:novel:author"]@content',
+          'intro': '[property="og:description"]@content',
+          'tocUrl': '[property="og:novel:read_url"]@content',
+        },
+      );
+      const input =
+          '<meta charset="UTF-8"><meta property="og:novel:book_name" content="雪">'
+          '<meta property="og:novel:author" content="羽">'
+          '<meta property="og:description" content="无声">'
+          '<meta property="og:novel:read_url" content="/catalog/7">';
+      final result = await parse(s, LegadoOperation.books, input);
+      final book = result.books.single;
+      expect(book.title, '雪');
+      expect(book.author, '羽');
+      expect(book.description, '无声');
+      final toc = await parse(s, LegadoOperation.toc, input);
+      expect(toc.separateToc, isTrue);
+      expect(toc.links.single, 'https://books.example.org/catalog/7');
+    },
+  );
+
+  test(
+    'combined detail sections keep order, limit scope and preserve original catalog',
+    () async {
+      final s = source(
+        details: {
+          'init': '.BookInfo&&.AuthorInfo&&dl.NewsChapter',
+          'name': 'img.0@alt',
+          'author': 'img.1@alt',
+          'lastChapter': 'li:last-of-type a@text',
+        },
+        toc: {
+          'chapterList': '.outside a',
+          'chapterName': 'text',
+          'chapterUrl': 'href',
+        },
+      );
+      const html =
+          '<img alt="干扰"><div class="outside"><a href="/1">首章</a></div>'
+          '<section class="AuthorInfo"><img alt="作者"></section>'
+          '<section class="BookInfo"><img alt="书名"></section>'
+          '<dl class="NewsChapter"><dd><ul><li><a>最新</a></li></ul></dd></dl>';
+      final book = (await parse(s, LegadoOperation.details, html)).books.single;
+      expect(book.title, '书名');
+      expect(book.author, '作者');
+      expect(book.latestChapter, '最新');
+      expect(
+        (await parse(s, LegadoOperation.toc, html)).chapters.single.uri.path,
+        '/1',
+      );
+    },
+  );
+
+  test(
+    'JSON detail initialization retains arrays for indexed fields',
+    () async {
+      final s = source(
+        details: {
+          'init': r'$.data',
+          'name': r'$[0].name',
+          'author': r'$[1].author',
+        },
+      );
+      final page = await parse(
+        s,
+        LegadoOperation.details,
+        '{"data":[{"name":"新书"},{"author":"风"}]}',
+      );
+      expect(page.books.single.title, '新书');
+      expect(page.books.single.author, '风');
+    },
+  );
+
+  test(
+    'bare regex sees raw HTML attributes, details, TOC links and next page variables',
+    () async {
+      final s = source(
+        search: {
+          'bookList': 'li',
+          'name': 'b@text',
+          'author': r'##作者：([^<]+)<##$1###',
+          'bookUrl': r'##data-url="([^"]+)"##$1###',
+        },
+        details: {'name': 'h1@text', 'wordCount': r'##(\d+)字</span>##$1###'},
+        toc: {
+          'chapterList': 'ul a',
+          'chapterName': r'text##(?<=\d章\h)\d+、',
+          'chapterUrl': 'href',
+          'nextTocUrl': r'##href="([^"]+)">&gt;</a>##$1###',
+        },
+        content: {
+          'content': 'p@text',
+          'nextContentUrl': r'##var nextpage="([^"]*)"##$1###',
+        },
+      );
+      final results = await parse(
+        s,
+        LegadoOperation.books,
+        '<li data-url="/a"><b>寒</b>作者：甲<i></i></li>'
+        '<li data-url="/b"><b>春</b>作者：乙<i></i></li>',
+      );
+      expect(results.books.map((b) => b.uri.path), ['/a', '/b']);
+      expect(results.books.map((b) => b.author), ['甲', '乙']);
+      final book = (await parse(
+        s,
+        LegadoOperation.details,
+        '<h1>寒</h1><span>320字</span>',
+      )).books.single;
+      expect(book.wordCount, '320');
+      final toc = await parse(
+        s,
+        LegadoOperation.toc,
+        '<ul><li><a href="/r1">第1章　1、回家</a></li></ul><a href="/p2">&gt;</a>',
+      );
+      expect(toc.chapters.single.title, isNot(contains('1、')));
+      expect(toc.links, ['/p2']);
+      final page = await parse(
+        s,
+        LegadoOperation.content,
+        '<script>var nextpage="/next";throw Error()</script><p>正文</p>',
+      );
+      expect(page.content, '正文');
+      expect(page.links, ['/next']);
+    },
+  );
+
+  test('Android regex whitespace, symbols, escapes and capture delimiters', () {
+    final s = source();
+    final rules = LegadoRules(s, s.endpoint, '');
+    expect(rules.cleanContent('a　b\u00a0c\\hd', r'##[\h，]+##-'), 'a-b-c\\hd');
+    expect(rules.cleanContent('a\\h b', r'##\\h##-'), 'a- b');
+    expect(rules.cleanContent('第1章❄', r'##[\p{So}+]'), '第1章');
+    expect(rules.cleanContent('前\r\n后', r'##\R##/'), '前/后');
+    expect(rules.field(r'''##["'](\d+)##$1###''', 'a"77'), '77');
+  });
 }

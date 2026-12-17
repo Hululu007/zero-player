@@ -154,6 +154,18 @@ final class LegadoRules {
     return BookChapterPages.checkedLinks(selected.map(_asText));
   }
 
+  // Navigation may need a second copy of the page, with chapter links
+  // filtered from "next page" buttons. It shares the original response.
+  dom.Document? _navigation;
+  dom.Document navigation({required bool chapterPage}) =>
+      _navigation ??= chapterPage
+      ? chapterNavigation(input)
+      : parseBookHtml(input, keepNavigation: true);
+
+  bool _page(Object? value) =>
+      identical(value, root) ||
+      (_navigation != null && identical(value, _navigation));
+
   late final Object? root = _parse(input, keepNavigation: !chapterContent);
   final _paths = LegadoJsonPaths();
   Iterable<Object?> _json(String rule, Object? value, int limit) {
@@ -189,6 +201,58 @@ final class LegadoRules {
       yield item;
     }
     reset();
+  }
+
+  // AnalyzeRule.getElement keeps selected elements together for bookInfo.init
+  // and setContent. Field selectors then use their combined document order.
+  final _groups = Expando<dom.Document>();
+
+  Object? _selectorTarget(Object? value) {
+    if (source.kind != BookKind.text ||
+        value is! List ||
+        value.isEmpty ||
+        value.first is! dom.Element ||
+        !value.every((node) => node is dom.Element)) {
+      return value;
+    }
+    if (value.length == 1) return value.first;
+    final cached = _groups[value];
+    if (cached != null) return cached;
+    final budget = LegadoScriptBudget();
+    final html = StringBuffer();
+    for (final node in BookChapterPages.checkedNodes(value)) {
+      html.writeln(budget.convert(node));
+    }
+    return _groups[value] = parseBookHtml(
+      html.toString(),
+      keepNavigation: true,
+    );
+  }
+
+  bool _objectPath(String selector, Object? target) =>
+      (target is Map || target is List) &&
+      !selector.startsWith(':') &&
+      !selector.contains('##') &&
+      !selector.contains('||') &&
+      !selector.contains('&&') &&
+      !selector.contains('%%') &&
+      !selector.contains('{{') &&
+      !selector.toLowerCase().contains('@get:') &&
+      !legadoPut.hasMatch(selector) &&
+      !legadoScriptMarker.hasMatch(selector);
+
+  Object? detailScope(String rule, Object? value) {
+    if (rule.isEmpty) return value;
+    if (source.kind == BookKind.text && _objectPath(rule, value)) {
+      return _paths.readObject(rule, value, listLimit) ?? value;
+    }
+    final items = elements(rule, value);
+    if (source.kind == BookKind.text &&
+        items.length > 1 &&
+        items.every((item) => item is dom.Element)) {
+      return items;
+    }
+    return items.firstOrNull ?? value;
   }
 
   List<Object?> elements(String rule, Object? value) {
@@ -297,10 +361,7 @@ final class LegadoRules {
     final budget = LegadoScriptBudget();
     final nodes = LegadoScriptDom(budget);
     final original = row ?? value;
-    Object? encode(Object? data) =>
-        identical(data, root) || data is dom.Document
-        ? input
-        : nodes.encode(data);
+    Object? encode(Object? data) => _page(data) ? input : nodes.encode(data);
     final scopedBook =
         source.kind == BookKind.text &&
             source.legado!.usesBookState &&
@@ -425,7 +486,13 @@ final class LegadoRules {
         rule.contains(r'{$')) {
       throw const FormatException('脚本只可调用声明式选择器');
     }
-    var target = value is String ? _parse(value) : value;
+    final bare = rule.trimLeft();
+    final useString =
+        source.kind == BookKind.text &&
+        (bare.startsWith('##') ||
+            bare.startsWith('@@##') ||
+            bare.startsWith(':'));
+    var target = value is String && !useString ? _parse(value) : value;
     if (method == 'node') {
       if (value is String && target is dom.Document) {
         target =
@@ -454,12 +521,8 @@ final class LegadoRules {
     if (method == 'element') {
       final selector = rule.trim();
       if (selector.isEmpty) return null;
-      if ((target is Map || target is List) &&
-          !selector.startsWith(':') &&
-          !selector.contains('##') &&
-          !selector.contains('||') &&
-          !selector.contains('&&') &&
-          !selector.contains('%%')) {
+      target = _selectorTarget(target);
+      if (_objectPath(selector, target)) {
         return nodes.encode(_paths.readObject(selector, target, listLimit));
       }
       final selected = elements(rule, target);
@@ -491,6 +554,21 @@ final class LegadoRules {
     return text.trim().isEmpty
         ? uri.toString()
         : source.resolve(uri, text).toString();
+  }
+
+  // A leading ## applies to the serialized row, including its attributes.
+  // For a page use the original response, before HTML normalization.
+  String _rawText(Object? value) {
+    if (_page(value)) return input;
+    if (value is dom.Element || value is dom.Document) {
+      return LegadoScriptBudget().convert(value) as String;
+    }
+    if (value is List && value.isNotEmpty && value.first is dom.Element) {
+      final budget = LegadoScriptBudget();
+      return value.map(budget.convert).join('\n');
+    }
+    if (value is Map || value is List) return jsonEncode(value);
+    return _asText(value);
   }
 
   Iterable<Object?> _evaluate(
@@ -554,13 +632,14 @@ final class LegadoRules {
     }
     final parts = splitLegadoRule(text, '##');
     final expression = parts.first.trim();
-    final selected = _select(
-      expression,
-      value,
-      original,
-      list: list,
-      depth: depth,
-    );
+    final raw =
+        source.kind == BookKind.text &&
+        parts.length > 1 &&
+        parts[1].isNotEmpty &&
+        (expression.isEmpty || expression == '@@');
+    final selected = raw
+        ? [_rawText(value)]
+        : _select(expression, value, original, list: list, depth: depth);
     if (parts.length == 1 || parts[1].isEmpty) return selected;
     final pattern = _replacementPart(
       parts[1],
@@ -698,11 +777,7 @@ final class LegadoRules {
       return _combined(parts, operator, value, row, list, depth);
     }
     if (rule.startsWith(':')) {
-      final sourceText = identical(value, root)
-          ? input
-          : value is dom.Element
-          ? value.outerHtml
-          : _asText(value);
+      final sourceText = _rawText(value);
       final patterns = splitLegadoRule(rule.substring(1), '&&');
       if (patterns.length > 8) throw const FormatException('正则规则层数超过限制');
       var inputText = sourceText;
@@ -733,23 +808,24 @@ final class LegadoRules {
     if (lower.startsWith('https://') || lower.startsWith('http://')) {
       return [rule];
     }
-    if (value is String &&
-        RegExp(r'^\s*[\[{]').hasMatch(value) &&
+    final target = _selectorTarget(value);
+    if (target is String &&
+        RegExp(r'^\s*[\[{]').hasMatch(target) &&
         !lower.startsWith('@css:') &&
         !lower.startsWith('@@') &&
         !lower.startsWith('@xpath:')) {
-      final decoded = _parse(value);
+      final decoded = _parse(target);
       if (decoded is Map || decoded is List) {
         return _json(rule, decoded, list ? listLimit : _fieldLimit);
       }
     }
     if (lower.startsWith('@json:') ||
-        value is Map ||
-        value is List ||
+        target is Map ||
+        target is List ||
         rule == r'$' ||
         rule.startsWith(r'$.') ||
         rule.startsWith(r'$[')) {
-      return _json(rule, value, list ? listLimit : _fieldLimit);
+      return _json(rule, target, list ? listLimit : _fieldLimit);
     }
     if (lower.startsWith('@xpath:') ||
         rule.startsWith('/') ||
@@ -764,13 +840,13 @@ final class LegadoRules {
           rule.startsWith('/html/') ||
           rule.startsWith('./')) {
         return selectLegadoXPath(
-          value is dom.Node ? value : parseBookHtml(_asText(value)),
+          target is dom.Node ? target : parseBookHtml(_asText(target)),
           xpath,
         );
       }
       return [rule];
     }
-    final node = value is dom.Node ? value : parseBookHtml(_asText(value));
+    final node = target is dom.Node ? target : parseBookHtml(_asText(target));
     final selector = rule.replaceFirst(
       RegExp(r'^(?:@css:|@@)', caseSensitive: false),
       '',
@@ -864,14 +940,14 @@ final class LegadoRules {
       if (item != null) return item.toString();
     }
     if (field == 'result') {
-      if (identical(value, root) || value is dom.Document) return input;
+      if (_page(value)) return input;
       if (value is String) return value;
       if (value is double &&
           value.isFinite &&
           value.truncateToDouble() == value) {
         return value.toStringAsFixed(0);
       }
-      if (value is Map || value is List) return jsonEncode(value);
+      if (value is Map || value is List) return _rawText(value);
       return _asText(value);
     }
     final quoted = field.startsWith("'") || field.startsWith('"');
@@ -988,11 +1064,44 @@ String _asText(
       : plainBookText(dom.Text(text));
 }
 
+// Dart treats an unknown \h as the literal letter h. Android patterns
+// commonly use it inside and outside bracket classes in title cleanup.
+String _javaCharacterClasses(String pattern) {
+  if (!pattern.contains(r'\h') &&
+      !pattern.contains(r'\H') &&
+      !pattern.contains(r'\R')) {
+    return pattern;
+  }
+  const horizontal = r'\t \u00a0\u1680\u180e\u2000-\u200a\u202f\u205f\u3000';
+  var inClass = false;
+  final out = StringBuffer();
+  for (var i = 0; i < pattern.length; i++) {
+    final c = pattern[i];
+    if (c == r'\' && i + 1 < pattern.length) {
+      final escaped = pattern[++i];
+      out.write(switch (escaped) {
+        'h' => inClass ? horizontal : '[$horizontal]',
+        'H' when !inClass => '[^$horizontal]',
+        'R' when !inClass => r'(?:\r\n|[\n\v\f\r\u0085\u2028\u2029])',
+        _ => '\\$escaped',
+      });
+    } else {
+      if (c == '[') inClass = true;
+      if (c == ']') inClass = false;
+      out.write(c);
+    }
+  }
+  return out.toString();
+}
+
 RegExp _regex(String expression) {
   final flags = RegExp(r'^\(\?([ims]+)\)').firstMatch(expression);
   final enabled = flags?[1] ?? '';
+  final body = flags == null ? expression : expression.substring(flags.end);
+  final normalized = _javaCharacterClasses(body);
   return RegExp(
-    flags == null ? expression : expression.substring(flags.end),
+    normalized,
+    unicode: normalized.contains(r'\p{') || normalized.contains(r'\P{'),
     caseSensitive: !enabled.contains('i'),
     multiLine: enabled.contains('m'),
     dotAll: enabled.contains('s'),

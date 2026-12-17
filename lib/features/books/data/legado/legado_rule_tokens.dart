@@ -9,11 +9,29 @@ List<String> splitLegadoRule(String input, String operator) {
   final parts = <String>[];
   final expected = <String>[];
   String? quote;
+  var inClass = false;
   var start = 0;
   for (var index = 0; index < input.length; index++) {
     final char = input[index];
     if (char == r'\') {
       index++;
+      continue;
+    }
+    // After the first ## quotes are literal regex/replacement characters.
+    // In particular [^"] and a single HTML quote must not hide the next ##.
+    // Keep bracket classes and embedded templates intact.
+    if (operator == '##' &&
+        parts.isNotEmpty &&
+        expected.isEmpty &&
+        !input.startsWith('{{', index)) {
+      if (inClass) {
+        if (char == ']') inClass = false;
+      } else if (parts.length == 1 && char == '[') {
+        inClass = true;
+      } else if (input.startsWith('##', index)) {
+        parts.add(input.substring(start, index));
+        start = ++index + 1;
+      }
       continue;
     }
     if (quote != null) {
