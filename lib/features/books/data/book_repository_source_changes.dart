@@ -2,28 +2,38 @@ part of 'books_repository.dart';
 
 extension BookSourceCookies on BooksRepository {
   Future<void> setLegadoCookies(BookSourceEntry reviewed, bool enabled) =>
-      _withEvidenceMutation(() async {
-        policy.supervision.require(SensitiveOperation.channels);
-        await ensureSourceRiskLoaded();
-        final current = _sourceAccess.entry(reviewed.source.id);
-        if (current == null ||
-            bookDownloadSourceFingerprint(current.source) !=
-                bookDownloadSourceFingerprint(reviewed.source)) {
-          throw const FormatException('书源已变化，请刷新后重试');
-        }
-        await store.setSiteCookies(reviewed, enabled, (entry) {
-          policy.supervision.require(SensitiveOperation.channels);
-          if (closing ||
-              !sourceEntryAllowed(entry) ||
-              _sourceAccess.blocked(entry.source.id) ||
-              enabled &&
-                  (policy.supervision.enabled ||
-                      policy.supervision.corrupted)) {
-            throw const ContentBlocked();
-          }
-        });
-        await _refreshChangedSources();
-      }, sourceConfiguration: true);
+      _setSiteOption(BookSiteOption.cookies, reviewed, enabled);
+
+  Future<void> setLegadoSearchRedirect(
+    BookSourceEntry reviewed,
+    bool enabled,
+  ) => _setSiteOption(BookSiteOption.searchRedirect, reviewed, enabled);
+
+  Future<void> _setSiteOption(
+    BookSiteOption option,
+    BookSourceEntry reviewed,
+    bool enabled,
+  ) => _withEvidenceMutation(() async {
+    policy.supervision.require(SensitiveOperation.channels);
+    await ensureSourceRiskLoaded();
+    final current = _sourceAccess.entry(reviewed.source.id);
+    if (current == null ||
+        bookDownloadSourceFingerprint(current.source) !=
+            bookDownloadSourceFingerprint(reviewed.source)) {
+      throw const FormatException('书源已变化，请刷新后重试');
+    }
+    await store.setSiteOption(option, reviewed, enabled, (entry) {
+      policy.supervision.require(SensitiveOperation.channels);
+      if (closing ||
+          !sourceEntryAllowed(entry) ||
+          _sourceAccess.blocked(entry.source.id) ||
+          enabled &&
+              (policy.supervision.enabled || policy.supervision.corrupted)) {
+        throw const ContentBlocked();
+      }
+    });
+    await _refreshChangedSources();
+  }, sourceConfiguration: true);
 }
 
 extension _BookRepositorySourceChanges on BooksRepository {

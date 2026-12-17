@@ -16,7 +16,8 @@ BookSource _source({bool hint = true}) => parseBookSourceRecord({
   'bookSourceName': 'Cookie 页面回放',
   'bookSourceUrl': 'https://reading-books.example/',
   'enabledCookieJar': hint,
-  'searchUrl': '/s?q={{key}}',
+  'searchUrl': '/s,{"method":"POST","body":"q={{key}}"}',
+  'approvedSearchRedirect': true,
   'ruleSearch': {'bookList': 'li', 'name': 'a@text', 'bookUrl': 'a@href'},
   'ruleContent': {'content': 'article@text'},
 });
@@ -166,8 +167,19 @@ void main() {
     await tester.tap(find.text('允许此书源'));
     await tester.pumpAndSettle();
     expect(await permitted(), isTrue);
+    Future<bool> redirect() async =>
+        (await app.books.sourceEntry(BookKind.text, source.id))!.searchRedirect;
+    expect(await redirect(), isFalse);
+    await open('允许搜索结果跳转…');
+    await tester.tap(find.text('允许本站跳转'));
+    await tester.pumpAndSettle();
+    expect(await redirect(), isTrue);
+    expect(await permitted(), isTrue);
     await open('关闭并清除临时 Cookie');
     expect(await permitted(), isFalse);
+    expect(await redirect(), isTrue);
+    await open('关闭搜索结果跳转');
+    expect(await redirect(), isFalse);
     await tester.pumpWidget(const SizedBox());
   });
 }

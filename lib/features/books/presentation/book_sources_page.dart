@@ -1338,6 +1338,8 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
             await _openLoginPage(source);
           case 'cookies':
             await _configureCookies(entry);
+          case 'searchRedirect':
+            await _configureSearchRedirect(entry);
           case 'membership':
             await _addToGroup({source.id});
           case 'group':
@@ -1368,11 +1370,7 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
         const PopupMenuItem(value: 'copy', child: Text('复制渠道链接')),
         if (source.legadoLoginPage != null)
           const PopupMenuItem(value: 'login', child: Text('打开书源登录页')),
-        if (entry.enabled && source.supportsLegadoCookies)
-          PopupMenuItem(
-            value: 'cookies',
-            child: Text(entry.siteCookies ? '关闭并清除临时 Cookie' : '允许临时 Cookie…'),
-          ),
+        ..._siteOptions(entry),
         const PopupMenuItem(value: 'probe', child: Text('解析检测（执行来源规则）')),
         const PopupMenuItem(value: 'group', child: Text('修改来源标签')),
         const PopupMenuItem(value: 'membership', child: Text('添加到分组')),

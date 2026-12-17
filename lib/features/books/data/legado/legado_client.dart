@@ -267,6 +267,7 @@ final class LegadoBookClient {
     Uri? bookAddress,
     void Function(BookSource)? authorizeScriptSearch,
     LegadoPageSink? onSearchPage,
+    bool Function(Uri)? allowSearchResult,
     bool allowDiscoveryNetworkExpansion = true,
   }) async {
     final spec = source.legado!;
@@ -333,6 +334,7 @@ final class LegadoBookClient {
       variables: searchVariables,
       session: session,
       onSearchPage: discovery ? null : onSearchPage,
+      allowSearchResult: discovery ? null : allowSearchResult,
       discovery: discovery,
       allowDiscoveryNetworkExpansion:
           !discovery || allowDiscoveryNetworkExpansion,
@@ -367,6 +369,7 @@ final class LegadoBookClient {
     required Map<String, String> variables,
     LegadoSearchSession? session,
     LegadoPageSink? onSearchPage,
+    bool Function(Uri)? allowSearchResult,
     bool allowDiscoveryNetworkExpansion = true,
   }) async {
     Future<Document> fetch(BookSource site) => _fetch(
@@ -374,6 +377,13 @@ final class LegadoBookClient {
       request,
       token,
       search: session,
+      formRedirect:
+          identical(source, site) &&
+              session != null &&
+              allowSearchResult != null &&
+              session.canOpenResult(request, allowSearchResult)
+          ? allowSearchResult
+          : null,
       query: query,
       page: page,
       bindings: variables,
@@ -384,13 +394,16 @@ final class LegadoBookClient {
     final document = session == null
         ? await fetch(source)
         : await session.load(request, fetch, helper: false);
+    final reference =
+        session?.resultReference(request, document) ??
+        _resultReference(source, request, document);
     final parsed = await _run(
       LegadoJob(
         source,
         document.uri,
         LegadoOperation.books,
         input: document.legadoText,
-        address: _resultReference(source, request, document),
+        address: reference,
         variables: variables,
         query: query,
         page: page,
@@ -399,7 +412,14 @@ final class LegadoBookClient {
       token,
       allowDiscoveryNetworkExpansion: allowDiscoveryNetworkExpansion,
     );
-    _offerSearchPage(source, request, document, parsed.books, onSearchPage);
+    _offerSearchPage(
+      source,
+      request,
+      document,
+      parsed.books,
+      onSearchPage,
+      reference,
+    );
     return (
       uri: document.uri,
       books: parsed.books,
@@ -1206,12 +1226,14 @@ final class LegadoBookClient {
           search: session,
           book: job.book,
           probe: probe,
-          inspectSearchPost:
+          formRedirect:
               pending.mode == 'connect' &&
-              session != null &&
-              identical(site, job.source) &&
-              job.source.legado!.scriptedSearchPost &&
-              approved(request.uri),
+                  session != null &&
+                  identical(site, job.source) &&
+                  job.source.legado!.scriptedSearchPost &&
+                  approved(request.uri)
+              ? approved
+              : null,
           allowRedirects:
               job.operation != LegadoOperation.downloads &&
               identical(site, job.source),
@@ -1287,7 +1309,7 @@ final class LegadoBookClient {
     BookChapter? chapter,
     Map<String, String>? bindings,
     LegadoSearchSession? search,
-    bool inspectSearchPost = false,
+    bool Function(Uri)? formRedirect,
     bool checkBatch = false,
     String? binaryHelper,
     DocumentProbe? probe,
@@ -1332,7 +1354,10 @@ final class LegadoBookClient {
         search.authorize?.call(source);
       }
     }
-    if ((probe != null || inspectSearchPost || checkBatch) &&
+    if (formRedirect != null && !formRedirect(request.uri)) {
+      throw const RequestCancelled();
+    }
+    if ((probe != null || checkBatch) &&
         allowPage?.call(owner, request.uri) != true) {
       throw const RequestCancelled();
     }
@@ -1348,7 +1373,7 @@ final class LegadoBookClient {
             request.uri.origin == source.endpoint.origin
         ? siteCookies?.call(source, book)
         : null;
-    final document = await _requestDocument(
+    var document = await _requestDocument(
       source,
       request,
       token,
@@ -1365,7 +1390,7 @@ final class LegadoBookClient {
             }
           : requestGuard,
       probe: probe,
-      captureRedirect: inspectSearchPost,
+      captureRedirect: formRedirect != null,
       cookies: cookies,
       dynamicHeaders: dynamicHeaders,
     );
@@ -1385,45 +1410,18 @@ final class LegadoBookClient {
       );
     }
     if (probe != null) return document;
-    if (inspectSearchPost && search != null && document.statusCode != 200) {
-      token.check();
-      search.authorize?.call(source);
-      final target = legadoResponseLocation(
+    if (formRedirect != null && search != null && document.statusCode != 200) {
+      document = await _followSearchForm(
         source,
+        request,
         document,
-        (uri) => allowPage?.call(source, uri) == true,
+        token,
+        search,
+        formRedirect,
+        book: book,
+        requestGuard: requestGuard,
+        maxBytes: maxBytes,
       );
-      if (target == null) throw const FormatException('搜索结果跳转地址不可用');
-      // Only the approved site's public result URL survives the POST.
-      // Never carry the form, request options or headers to a redirect.
-      final next = LegadoRequest.parse(
-        source,
-        source.endpoint,
-        target.toString(),
-      );
-      if (next.uri != target || next.reference.isNotEmpty) {
-        throw const FormatException('搜索跳转不能包含额外请求选项');
-      }
-      final result = await search.load(
-        next,
-        (site) => _fetch(
-          site,
-          next,
-          token,
-          allowRedirects: false,
-          search: search,
-          book: book,
-          requestGuard: requestGuard,
-          maxBytes: maxBytes,
-        ),
-        helper: true,
-      );
-      token.check();
-      search.authorize?.call(source);
-      if (allowPage?.call(source, result.uri) != true) {
-        throw const RequestCancelled();
-      }
-      return result;
     }
     if (request.bodyScript.isNotEmpty) {
       return _responseBody(

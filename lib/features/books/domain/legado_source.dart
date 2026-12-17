@@ -206,6 +206,8 @@ final class LegadoSource {
   late final bool scriptedSearchPost =
       _script.hasMatch(search) &&
       (_post.hasMatch(search) || _scriptPost.hasMatch(search));
+  late final bool declaresSearchForm = _post.hasMatch(search);
+
   static final _scriptPost = RegExp(r'\bjava\s*\.\s*post\s*\(');
   static final _literalSearch = RegExp(
     r"""^(?:@js:|<js>)\s*(?:(?:var|let|const)\s+)?url\s*=\s*["'](https?://[a-z0-9.-]+/[\w./-]+)(?:[,?'"])""",

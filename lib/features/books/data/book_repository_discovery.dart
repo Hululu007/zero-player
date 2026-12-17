@@ -506,6 +506,39 @@ extension _BookRepositoryDiscovery on BooksRepository {
             (source.format == BookFormat.html &&
                 source.legado != null &&
                 source.legado!.search.isEmpty));
+    // A plain search form gets no script permissions. Only the explicitly
+    // selected source revision may follow a public result once.
+    final revision = _discoveryRevision;
+    bool allowResult(Uri uri) {
+      final entry = _sourceAccess.entry(source.id);
+      return entry != null &&
+          entry.enabled &&
+          entry.searchRedirect &&
+          (!source.needsScriptReview || entry.rulesReviewed) &&
+          !cancellation.isCancelled &&
+          revision == _discoveryRevision &&
+          _evidenceMutations == 0 &&
+          sourceRisksReady &&
+          !closing &&
+          !policy.supervision.enabled &&
+          !policy.supervision.corrupted &&
+          SourceCertificate.current == null &&
+          uri.origin == source.endpoint.origin &&
+          sourceEntryAllowed(entry) &&
+          novelServiceAllowed(uri.host) &&
+          !_restrictedBookTarget(source, uri, null) &&
+          bookDownloadSourceFingerprint(source) ==
+              bookDownloadSourceFingerprint(entry.source);
+    }
+
+    final redirect =
+        !isDiscovery &&
+            category == null &&
+            bookAddress == null &&
+            source.supportsLegadoSearchRedirect &&
+            allowResult(source.endpoint)
+        ? allowResult
+        : null;
     if (!isDiscovery &&
         bookAddress == null &&
         category == null &&
@@ -542,6 +575,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
           query,
           lease.token,
           onSearchPage: onSearchPage,
+          allowSearchResult: redirect,
           page: page,
           authorizeScriptSearch: authorize,
         );
@@ -559,6 +593,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
         query,
         cancellation,
         onSearchPage: onSearchPage,
+        allowSearchResult: redirect,
         page: page,
         bookAddress: bookAddress,
       );

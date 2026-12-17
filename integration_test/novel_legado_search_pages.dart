@@ -218,4 +218,137 @@ void _legadoSearchPages() {
       });
     },
   );
+
+  testWidgets(
+    'approved search forms follow one public result and the downloader never resubmits the search',
+    (_) async {
+      final source = _directSource(
+        r'''/search,{"method":"POST","body":"q={{key}}","headers":{"X-Requested-With":"XMLHttpRequest"}}''',
+        pattern: r'https://direct\.fixture\.example/(?:book/7|search)',
+      );
+      var status = 302;
+      var location = '/book/7';
+      final headers = <String?>[];
+      await _withDirectSource(
+        source,
+        (app, sent) async {
+          const kind = BookKind.text;
+          final repo = app.books;
+          Future<BookSourceEntry> entry() async =>
+              (await repo.sourceEntry(kind, source.id))!;
+          Future<void> blocked([
+            List<String> expected = const ['POST /search'],
+          ]) async {
+            sent.clear();
+            final result = await repo.find(
+              kind,
+              '春秋',
+              CancellationToken(),
+              sourceId: source.id,
+            );
+            expect(result.books, isEmpty, reason: '$status $location');
+            expect(sent, expected, reason: '$status $location');
+          }
+
+          expect((await entry()).searchRedirect, isFalse);
+          await blocked();
+          await repo.setLegadoSearchRedirect(await entry(), true);
+          expect((await entry()).siteCookies, isFalse);
+          for (final landing in [
+            (301, '/book/7'),
+            (302, '/book/7'),
+            (303, '/search'),
+          ]) {
+            (status, location) = landing;
+            sent.clear();
+            headers.clear();
+            final hit = await _directHit(repo, source, CancellationToken());
+            expect(hit.uri.path, location);
+            expect(hit.request, isEmpty);
+            final token = CancellationToken();
+            final detail = await repo.details(hit, token);
+            expect(detail.description, '故事简介');
+            final chapters = await repo.chapters(detail, token);
+            expect(chapters, hasLength(2));
+            expect(sent, ['POST /search', 'GET $location']);
+            expect(headers, ['XMLHttpRequest', null]);
+            if (location == '/search') {
+              final task = app.bookDownloads.start(
+                detail,
+                chapters,
+                const BookDownloadPlan(
+                  1,
+                  2,
+                  false,
+                  fullBook: true,
+                  retryCount: 0,
+                ),
+              );
+              await task.done;
+              expect(
+                task.status,
+                BookDownloadStatus.completed,
+                reason: task.error,
+              );
+              expect(task.finished, 2);
+              expect(sent.where((s) => s.startsWith('POST')), hasLength(1));
+              expect(headers.skip(1), everyElement(isNull));
+              for (final chapter in chapters) {
+                final offline = await repo.offlineText(detail, chapter, token);
+                expect(
+                  offline.body,
+                  contains('江南春色${chapter.uri.pathSegments.last}'),
+                );
+              }
+            }
+          }
+          for (final bad in [
+            (302, 'https://other.fixture.example/book/7'),
+            (302, 'http://$_directHost/book/7'),
+            (302, '/book/7?%74oken=xyz'),
+            (303, '/log%6fut'),
+            (303, '/book/7#fragment'),
+            (307, '/book/7'),
+            (308, '/book/7'),
+          ]) {
+            (status, location) = bad;
+            await blocked();
+          }
+          (status, location) = (302, '/again');
+          await blocked(['POST /search', 'GET /again']);
+          await repo.setSourcesEnabled(kind, {source.id}, false);
+          await repo.setSourcesEnabled(
+            kind,
+            {source.id},
+            true,
+            reviewed: [await entry()],
+          );
+          expect((await entry()).searchRedirect, isFalse);
+          location = '/book/7';
+          await blocked();
+        },
+        custom: (req, _) async {
+          headers.add(req.headers.value('x-requested-with'));
+          if (req.method == 'POST') {
+            await req.drain<void>();
+            req.response.statusCode = status;
+            req.response.headers.set('location', location);
+          } else if (req.uri.path == '/again') {
+            req.response.statusCode = 302;
+            req.response.headers.set('location', '/book/7');
+          } else if (req.uri.path.startsWith('/read/')) {
+            req.response.write(
+              '<article>${'江南春色${req.uri.pathSegments.last}。' * 16}</article>',
+            );
+          } else {
+            req.response.write(
+              '<h1>春秋</h1><p>故事简介</p>'
+              '<li><a href="/read/1">第一章</a></li>'
+              '<li><a href="/read/2">第二章</a></li>',
+            );
+          }
+        },
+      );
+    },
+  );
 }

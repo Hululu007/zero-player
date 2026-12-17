@@ -419,6 +419,7 @@ final class BookClient {
     Uri? bookAddress,
     void Function(BookSource)? authorizeScriptSearch,
     LegadoPageSink? onSearchPage,
+    bool Function(Uri)? allowSearchResult,
     bool allowDiscoveryNetworkExpansion = true,
   }) async {
     _requireNovelSource(source);
@@ -455,6 +456,7 @@ final class BookClient {
         bookAddress: bookAddress,
         authorizeScriptSearch: authorizeScriptSearch,
         onSearchPage: onSearchPage,
+        allowSearchResult: allowSearchResult,
         allowDiscoveryNetworkExpansion: allowDiscoveryNetworkExpansion,
       );
     }

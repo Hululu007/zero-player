@@ -17,6 +17,56 @@ List<String> legadoReviewReasons(BookSourceEntry entry) {
 }
 
 extension _LegadoSourceReview on _BookSourcesPageState {
+  List<PopupMenuEntry<String>> _siteOptions(BookSourceEntry entry) => [
+    if (entry.enabled && entry.source.supportsLegadoCookies)
+      PopupMenuItem(
+        value: 'cookies',
+        child: Text(entry.siteCookies ? '关闭并清除临时 Cookie' : '允许临时 Cookie…'),
+      ),
+    if (entry.enabled && entry.source.supportsLegadoSearchRedirect)
+      PopupMenuItem(
+        value: 'searchRedirect',
+        child: Text(entry.searchRedirect ? '关闭搜索结果跳转' : '允许搜索结果跳转…'),
+      ),
+  ];
+
+  Future<void> _configureSearchRedirect(BookSourceEntry entry) async {
+    final source = entry.source;
+    if (!entry.searchRedirect) {
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('允许跳转到本站搜索结果？'),
+          scrollable: true,
+          content: Text(
+            '${source.name}（${source.endpoint.origin}）\n\n'
+            '提交书名后，如果网站要求跳转，应用会按网站给出的地址再访问一次本站页面。'
+            '网站可能在地址里包含搜索词。应用不会重复提交表单或跟随跨站跳转。\n\n'
+            '仅对当前书源规则生效，可以随时关闭。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('允许本站跳转'),
+            ),
+          ],
+        ),
+      );
+      if (accepted != true || !mounted) return;
+    }
+    await _run(() async {
+      await _services.books.setLegadoSearchRedirect(
+        entry,
+        !entry.searchRedirect,
+      );
+      _notice(entry.searchRedirect ? '已关闭搜索结果跳转' : '已允许跳转到本站搜索结果');
+    }, protected: true);
+  }
+
   Future<void> _configureCookies(BookSourceEntry entry) async {
     final source = entry.source;
     if (!entry.siteCookies) {

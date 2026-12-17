@@ -522,11 +522,8 @@ final class _LegadoEvaluation {
       if (link.isEmpty) {
         // An exact search hit can contain the book itself instead of a link.
         // Do not turn unrelated list rows or a search-only host into a book.
-        if (externalSearch ||
-            declared &&
-                (job.discovery ||
-                    rows.length != 1 ||
-                    source.kind != BookKind.text)) {
+        final textSearch = !job.discovery && source.kind == BookKind.text;
+        if (externalSearch || (textSearch ? rows.length != 1 : declared)) {
           continue;
         }
         link = job.address.isEmpty ? '${job.uri}' : job.address;

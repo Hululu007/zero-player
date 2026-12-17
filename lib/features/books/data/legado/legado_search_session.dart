@@ -16,6 +16,31 @@ final class LegadoSearchSession {
   // Templated search paths are valid only for the exact request rendered
   // from this source in this search. They do not create a host-wide grant.
   final _rendered = <LegadoRequest, ({BookSource site, GbkSearchPath? path})>{};
+  // A form can redirect to a GET of the very same URL. Comparing URIs
+  // alone would incorrectly keep the original POST on the resulting book.
+  final _redirected = <String>{};
+  void markRedirect(LegadoRequest request) =>
+      _redirected.add(request.targetKey);
+  String resultReference(LegadoRequest request, Document document) =>
+      document.uri != request.uri || _redirected.contains(request.targetKey)
+      ? ''
+      : request.reference;
+
+  bool canOpenResult(LegadoRequest request, bool Function(Uri) approved) {
+    if (!source.supportsLegadoSearchRedirect ||
+        request.form == null && request.json == null ||
+        request.zip ||
+        _visible(source, request.uri, approved) == null) {
+      return false;
+    }
+    try {
+      _checkFields(request.json ?? request.form);
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
+
   String? _submitted;
   BookSource? _alternate;
 
@@ -237,7 +262,14 @@ Uri? legadoResponseLocation(
     return null;
   }
   try {
-    final target = source.requestTarget(document.uri.resolve(raw));
+    final resolved = document.uri.resolve(raw);
+    if (!resolved.isScheme('https') ||
+        !resolved.hasAuthority ||
+        resolved.userInfo.isNotEmpty ||
+        resolved.origin != source.endpoint.origin) {
+      return null;
+    }
+    final target = source.requestTarget(resolved);
     return _visible(source, target, approved) == null ? null : target;
   } on FormatException {
     return null;

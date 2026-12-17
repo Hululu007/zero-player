@@ -71,7 +71,14 @@ extension _LegadoHttp on LegadoBookClient {
       token,
       allowDiscoveryNetworkExpansion: allowNetworkExpansion,
     )).books;
-    _offerSearchPage(source, request, document, books, onSearchPage);
+    _offerSearchPage(
+      source,
+      request,
+      document,
+      books,
+      onSearchPage,
+      _resultReference(source, request, document),
+    );
     return books;
   }
 
@@ -91,6 +98,7 @@ extension _LegadoHttp on LegadoBookClient {
     Document document,
     List<Book> books,
     LegadoPageSink? offer,
+    String ref,
   ) {
     if (offer == null ||
         source.kind != BookKind.text ||
@@ -104,7 +112,6 @@ extension _LegadoHttp on LegadoBookClient {
         document.bytes.length > 2 * 1024 * 1024) {
       return;
     }
-    final ref = _resultReference(source, request, document);
     for (final book in books) {
       if (book.uri == document.uri && book.request == ref) {
         offer(book, LegadoDetailPage._(source, book, document));
@@ -176,6 +183,67 @@ extension _LegadoHttp on LegadoBookClient {
       contentType: 'text/plain; charset=utf-8',
       statusCode: document.statusCode,
     );
+  }
+
+  Future<Document> _followSearchForm(
+    BookSource source,
+    LegadoRequest request,
+    Document document,
+    CancellationToken token,
+    LegadoSearchSession search,
+    bool Function(Uri) formRedirect, {
+    Book? book,
+    BookRequestGuard? requestGuard,
+    required int maxBytes,
+  }) async {
+    token.check();
+    search.authorize?.call(source);
+    final target = legadoResponseLocation(source, document, formRedirect);
+    if (target == null) throw const FormatException('搜索结果跳转地址不可用');
+    if (LegadoDownloads._unsafe.hasMatch(Uri.decodeComponent(target.path)) ||
+        target.queryParameters.entries.any(
+          (e) =>
+              LegadoDownloads._unsafe.hasMatch(e.key) ||
+              LegadoDownloads._unsafe.hasMatch(e.value),
+        )) {
+      throw const FormatException('搜索结果不能跳转到账号或操作地址');
+    }
+    // Only the approved site's public result URL survives the POST.
+    // Never carry the form, request options or headers to a redirect.
+    final next = LegadoRequest.parse(
+      source,
+      source.endpoint,
+      target.toString(),
+    );
+    if (next.uri != target || next.reference.isNotEmpty) {
+      throw const FormatException('搜索跳转不能包含额外请求选项');
+    }
+    final result = await search.load(
+      next,
+      (site) => _fetch(
+        site,
+        next,
+        token,
+        allowRedirects: false,
+        search: search,
+        book: book,
+        requestGuard: (uri, reference) {
+          if (uri != target || !formRedirect(uri)) {
+            throw const RequestCancelled();
+          }
+          requestGuard?.call(uri, reference);
+        },
+        maxBytes: maxBytes,
+      ),
+      helper: true,
+    );
+    token.check();
+    search.authorize?.call(source);
+    if (!formRedirect(result.uri) || result.uri != target) {
+      throw const RequestCancelled();
+    }
+    search.markRedirect(request);
+    return result;
   }
 
   Future<Document> _requestDocument(

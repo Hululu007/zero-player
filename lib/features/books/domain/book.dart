@@ -362,6 +362,14 @@ final class BookSource {
       legado != null &&
       !legado!.webFile;
 
+  bool get supportsLegadoSearchRedirect =>
+      kind == BookKind.text &&
+      format == BookFormat.html &&
+      endpoint.scheme == 'https' &&
+      legado?.declaresSearchForm == true &&
+      !legado!.separateReading &&
+      alternateLegadoSearch == null;
+
   bool get hasLegadoWeb =>
       kind == BookKind.text && legado?.requestsRendering == true;
 

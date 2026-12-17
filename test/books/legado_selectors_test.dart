@@ -373,6 +373,39 @@ void main() {
 
 void _detailAndRegexTests() {
   test(
+    'only a single local result may use the search page when its link is missing',
+    () async {
+      const row = '<li><a>春秋</a></li>';
+      for (final declared in [false, true]) {
+        final s = source(
+          search: {
+            'bookList': 'li',
+            'name': 'a@text',
+            if (declared) 'bookUrl': 'a@href',
+          },
+        );
+        final one = await parse(s, LegadoOperation.books, row);
+        expect(one.books.single.uri, s.endpoint.resolve('/entry'));
+        final many = await parse(
+          s,
+          LegadoOperation.books,
+          '$row<li><a>冬夏</a></li>',
+        );
+        expect(many.books, isEmpty);
+        final external = await runLegadoJob(
+          LegadoJob(
+            s,
+            Uri.parse('https://search.example.org/query'),
+            LegadoOperation.books,
+            input: row,
+          ),
+          CancellationToken(),
+        );
+        expect(external.books, isEmpty);
+      }
+    },
+  );
+  test(
     'search and detail introductions become plain text before binding or clipping',
     () async {
       final s = source(
