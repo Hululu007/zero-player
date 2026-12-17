@@ -59,7 +59,10 @@ void _scriptConnections() {
                     'nextTocUrl': '#more@href',
                   },
                   'ruleContent': {
-                    'content': 'p@text@js:result + source.getVariable()',
+                    'content': '''p@text@js:
+                       var urls = ['/aux/3','/aux/1','/aux/4','/aux/1','/aux/2'];
+                       var pages = java.ajaxAll(urls);
+                       result + source.getVariable() + pages.map(x=>x.code() === 200 ? x.body() : '').join('')''',
                     'nextContentUrl': 'a@href',
                   },
                 });
@@ -119,7 +122,11 @@ void _scriptConnections() {
                 await repo.download(book, chapters.first, token);
                 expect(
                   (await repo.offlineText(book, chapters.first, token)).body,
-                  '正文共享作者',
+                  '正文共享作者31412',
+                );
+                expect(
+                  visits.where((v) => v.startsWith('GET /aux/')),
+                  hasLength(4),
                 );
                 expect(visits, contains('HEAD /index'));
                 expect(visits, isNot(contains('GET /c2')));
@@ -160,12 +167,136 @@ void _scriptConnections() {
                   res.write(
                     '<li><a href="/c2">第二章</a></li><li><a href="/c1">第一章</a></li>',
                   );
+                case '/aux/1':
+                case '/aux/2':
+                case '/aux/3':
+                case '/aux/4':
+                  if (req.uri.path == '/aux/3') {
+                    await Future<void>.delayed(
+                      const Duration(milliseconds: 20),
+                    );
+                  }
+                  res.write(req.uri.pathSegments.last);
                 case '/c1':
                   res.write('<p>正文</p><a href="/c2">下一章</a>');
                 case '/empty':
                   res.write('<div>无结果</div>');
                 default:
                   res.statusCode = 404;
+              }
+              await res.close();
+            },
+          ),
+          _LocalNetwork(),
+        );
+      } finally {
+        await temp.delete();
+      }
+    },
+  );
+
+  testWidgets(
+    'approved GBK search submits once and reuses the resulting search ID',
+    (_) async {
+      const origin = 'https://catalogue.fixture.example';
+      final temp = await VerifiedTempDirectory.create('legado-form-result-');
+      final token = CancellationToken();
+      final actions = <String>[];
+      final forms = <String>[];
+      var location = '/result?searchid=71';
+      var code = 302;
+      try {
+        await HttpOverrides.runWithHttpOverrides(
+          () => withPublicationCatalogue(
+            (site) async {
+              final services = AppServices.scoped(
+                temp.directory,
+                AppDatabase.memory(),
+              );
+              try {
+                await services.settings.load();
+                await services.supervision.load();
+                final repo = services.books;
+                final source = parseBookSourceRecord({
+                  'bookSourceName': '书名查询',
+                  'bookSourceUrl': origin,
+                  'searchUrl': r'''@js:(()=>{
+                if(page>1) return java.get('surl')+'&page='+(page-1);
+                let address = source.getKey().replace(/\/$/,'')+'/search/index.php,'+JSON.stringify({
+                  "body":"keyboard="+key+"&show=title",
+                  "charset":"GBK","method":"POST"
+                });
+                return java.put("surl",String(java.connect(address).raw().request().url()));
+              })()''',
+                  'ruleSearch': {
+                    'bookList': 'li',
+                    'name': 'a@text',
+                    'bookUrl': 'a@href',
+                  },
+                  'ruleContent': {'content': 'p@text'},
+                });
+                expect(source.needsSearchReview, isTrue);
+                await repo.importSources([source]);
+                final entry = (await repo.sourceEntry(
+                  BookKind.text,
+                  source.id,
+                ))!;
+                await repo.setSourcesEnabled(
+                  BookKind.text,
+                  {source.id},
+                  true,
+                  reviewed: [entry],
+                );
+                final errors = <String>[];
+                Future<List<Book>> find(int page) async => (await repo.find(
+                  BookKind.text,
+                  '剑来',
+                  token,
+                  sourceId: source.id,
+                  searchPages: {source.id: page},
+                  onSourceFailure: (_, e) => errors.add('$e'),
+                )).books;
+                final first = await find(1);
+                expect(first, hasLength(1), reason: '$errors $actions');
+                expect(first.single.uri.path, '/book1');
+                expect((await find(2)).single.uri.path, '/book2');
+                expect(forms, ['keyboard=%BD%A3%C0%B4&show=title']);
+                expect(actions, [
+                  'POST /search/index.php',
+                  'GET /result?searchid=71',
+                  'GET /result?searchid=71&page=1',
+                ]);
+                for (final bad in [
+                  (302, 'https://unreviewed.example/search'),
+                  (302, '/private?token=secret'),
+                  (303, 'http://catalogue.fixture.example/result'),
+                  (307, '/replay'),
+                  (308, '/replay'),
+                ]) {
+                  (code, location) = bad;
+                  actions.clear();
+                  expect(await find(1), isEmpty, reason: location);
+                  expect(actions, ['POST /search/index.php']);
+                }
+              } finally {
+                await services.close();
+              }
+            },
+            respond: (req) async {
+              final res = req.response;
+              actions.add('${req.method} ${req.uri}');
+              if (req.uri.path == '/search/index.php') {
+                forms.add(await utf8.decoder.bind(req).join());
+                res.statusCode = code;
+                res.headers.set('Location', location);
+              } else if (req.uri.path == '/result') {
+                res.headers.contentType = ContentType.html;
+                final page = req.uri.queryParameters.containsKey('page')
+                    ? 2
+                    : 1;
+                res.write('<li><a href="/book$page">剑来$page</a></li>');
+              } else {
+                res.statusCode = 404;
               }
               await res.close();
             },

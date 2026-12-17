@@ -12,7 +12,12 @@ import 'legado_script_text.dart';
 Future<String> legadoHanTable() => engine.legadoHanTable();
 
 final class LegadoNeedsDocument implements Exception {
-  const LegadoNeedsDocument(this.address, [this.mode = 'ajax']);
+  const LegadoNeedsDocument(
+    this.address, [
+    this.mode = 'ajax',
+    this.batch = const [],
+  ]);
+  final List<String> batch;
   final String address, mode;
   String get key =>
       mode == 'head' || mode == 'get' ? '\x00$mode:$address' : address;
@@ -174,8 +179,12 @@ const java = (() => {
     ...(batch ? {cacheContent} : {}),
     sourceRead: () => request('sourceRead','',null),
     sourceWrite: value => request('sourceWrite',value == null ? '' : String(value),null),
-    ajaxAll: urls => list(Array.from(urls).slice(0,3).map(url=>request('ajax',String(url)))),
-    connect: url => connection(url,'connect'),
+    ajaxAll: urls => {
+      const links = Array.from(urls,String);
+      request('prepareAll','',links);
+      return list(links.map(url=>connection(url,'connect')));
+    },
+    connect: (url,headers) => connection(url,'connect',headers),
     head: (url,headers) => connection(url,'head',headers),
     post: (url,body,headers={}) => java.connect(String(url)+','+
       stringify({method:'POST',body,headers})),
@@ -328,6 +337,28 @@ Object? _result(
 ) {
   if ((method == 'ajax' || method == 'response') && value.contains('\x00')) {
     throw const FormatException('脚本地址不能包含控制字符');
+  }
+  if (method == 'prepareAll' && request.length == 3) {
+    final links = request[2];
+    if (links is! List ||
+        links.length > 20 ||
+        links.any(
+          (link) =>
+              link is! String ||
+              link.isEmpty ||
+              link.length > 4096 ||
+              link.contains('\x00'),
+        )) {
+      throw const FormatException('脚本批量请求地址无效或超过 20 个');
+    }
+    final missing = links
+        .cast<String>()
+        .where((url) => !documents.containsKey(url))
+        .toSet();
+    if (missing.isNotEmpty) {
+      throw LegadoNeedsDocument(missing.first, 'batch', missing.toList());
+    }
+    return true;
   }
   if (method == 'response' &&
       request.length == 3 &&

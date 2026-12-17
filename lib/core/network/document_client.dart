@@ -65,19 +65,22 @@ final class DocumentClient {
   final MediaHttpClient http;
   final bool sourceCertificates;
 
-  /// Fixed native JSON APIs only. POST redirects and automatic retries are disabled.
+  /// Never replays a POST. A caller inspecting a 301, 302 or 303 must
+  /// validate its Location separately before making any new request.
   Future<Document> postJson(
     Uri uri,
     Map<String, Object?> data, {
     Map<String, String> headers = const {},
     int maxBytes = 2 * 1024 * 1024,
     CancellationToken? cancellation,
+    bool captureRedirect = false,
   }) async {
     final bytes = utf8.encode(jsonEncode(data));
     return _post(
       uri,
       bytes,
       'application/json',
+      captureRedirect: captureRedirect,
       headers: headers,
       maxBytes: maxBytes,
       cancellation: cancellation,
@@ -92,10 +95,12 @@ final class DocumentClient {
     int maxBytes = 2 * 1024 * 1024,
     CancellationToken? cancellation,
     Encoding encoding = utf8,
+    bool captureRedirect = false,
   }) => _post(
     uri,
     utf8.encode(encodeDocumentForm(data, encoding)),
     'application/x-www-form-urlencoded;charset=${encoding == utf8 ? 'UTF-8' : encoding.name}',
+    captureRedirect: captureRedirect,
     headers: headers,
     maxBytes: maxBytes,
     cancellation: cancellation,
@@ -124,6 +129,7 @@ final class DocumentClient {
     required Map<String, String> headers,
     required int maxBytes,
     required CancellationToken? cancellation,
+    bool captureRedirect = false,
   }) async {
     if (bytes.length > 65536) throw const FormatException('请求体超过大小限制');
     final token = CancellationToken();
@@ -143,6 +149,10 @@ final class DocumentClient {
       );
       if (response.response.statusCode != 200) {
         await response.body.take(0).drain<void>();
+        if (captureRedirect &&
+            const {301, 302, 303}.contains(response.response.statusCode)) {
+          return _document(response, const []);
+        }
         throw RemoteFailure(
           FailureKind.http,
           '服务返回错误 ${response.response.statusCode}',

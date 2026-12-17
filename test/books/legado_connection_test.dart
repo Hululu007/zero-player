@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,7 +9,9 @@ import 'package:zero_player/core/network/media_http_client.dart';
 import 'package:zero_player/features/books/data/book_client.dart';
 import 'package:zero_player/features/books/data/book_download_evidence.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
+import 'package:zero_player/features/books/data/legado/legado_ajax_batch.dart';
 import 'package:zero_player/features/books/data/legado/legado_memory.dart';
+import 'package:zero_player/features/books/data/legado/legado_worker.dart';
 import 'package:zero_player/features/books/data/legado/legado_search_session.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 
@@ -29,6 +32,111 @@ BookSource _source({String script = '/search', String prefix = ''}) =>
     });
 
 void main() {
+  test(
+    'ajaxAll validates the entire list before transfer and cancels the other workers',
+    () async {
+      final source = _source(script: '@js:java.ajaxAll(["/a"])');
+      expect(source.needsScriptReview, isTrue);
+      expect(bookScriptApprovalKey(source), startsWith('ajax-all-v1:'));
+      final job = LegadoJob(source, source.endpoint, LegadoOperation.books);
+      final token = CancellationToken();
+      final active = <CancellationToken>[];
+      final docs = <String, String>{};
+      Future<void> load(List<String> urls) => LegadoAjaxBatch().load(
+        job,
+        urls,
+        docs,
+        token,
+        approved: (uri) => uri.path != '/blocked',
+        guard: null,
+        fetch: (request, remaining, child) async {
+          active.add(child);
+          final ready = Completer<void>();
+          final unlink = child.listen(ready.complete);
+          try {
+            await ready.future;
+            child.check();
+            return Document(request.uri, const []);
+          } finally {
+            unlink();
+          }
+        },
+      );
+      for (final target in [
+        '/blocked',
+        'https://wrong.example/q',
+        '/send,{"method":"POST","body":"q=test"}',
+      ]) {
+        await expectLater(load(['/ok', target]), throwsFormatException);
+        expect(active, isEmpty);
+      }
+      await expectLater(
+        load(List.generate(21, (i) => '/$i')),
+        throwsFormatException,
+      );
+      expect(active, isEmpty);
+      final pending = load(['/a', '/b', '/c', '/d']);
+      expect(active, hasLength(3));
+      token.cancel();
+      await expectLater(pending, throwsA(isA<RequestCancelled>()));
+      expect(active, hasLength(3));
+      expect(active.every((t) => t.isCancelled), isTrue);
+      expect(docs, isEmpty);
+    },
+  );
+
+  test(
+    'POST redirect capture is opt-in, never follows or resends the form',
+    () async {
+      final uri = _source().endpoint.resolve('/search');
+      var status = 302;
+      final sent = <String>[];
+      await withPublicationCatalogue(
+        (site) async {
+          final http = MediaHttpClient();
+          try {
+            final client = DocumentClient(http);
+            const data = {'q': '春秋'};
+            await expectLater(
+              client.postForm(uri, data),
+              throwsA(isA<RemoteFailure>()),
+            );
+            for (final code in [301, 302, 303]) {
+              status = code;
+              final response = await client.postJson(
+                uri,
+                data,
+                captureRedirect: true,
+              );
+              expect(response.statusCode, code);
+              expect(response.location, '/result?searchid=1');
+              expect(response.bytes, isEmpty);
+            }
+            status = 307;
+            await expectLater(
+              client.postForm(uri, data, captureRedirect: true),
+              throwsA(isA<RemoteFailure>()),
+            );
+            expect(sent, List.filled(5, 'POST /search'));
+          } finally {
+            http.close();
+          }
+        },
+        respond: (req) async {
+          sent.add('${req.method} ${req.uri}');
+          await req.drain<void>();
+          req.response.statusCode = status;
+          req.response.headers.set(
+            HttpHeaders.locationHeader,
+            '/result?searchid=1',
+          );
+          req.response.write('discard');
+          await req.response.close();
+        },
+      );
+    },
+  );
+
   test('response and shared state declarations require a new review', () {
     expect(_source(script: '@js:java.get("q")').needsScriptReview, isFalse);
     for (final script in [

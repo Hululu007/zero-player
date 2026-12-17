@@ -7,6 +7,7 @@ import '../../domain/legado_source.dart';
 import '../book_chapter_pages.dart';
 import '../book_mixed_content.dart';
 import 'legado_illustrations.dart';
+import 'legado_ajax_batch.dart';
 import 'legado_memory.dart';
 import '../book_download_retry.dart';
 import '../book_request_guard.dart';
@@ -1048,6 +1049,7 @@ final class LegadoBookClient {
     final documents = <String, String>{
       if (shared != null) '\x00source': shared.value,
     };
+    final batch = LegadoAjaxBatch();
     for (var attempt = 0; ; attempt++) {
       try {
         return await runLegadoJob(
@@ -1066,6 +1068,30 @@ final class LegadoBookClient {
         if (attempt >= 3 || documents.containsKey(pending.key)) {
           throw const FormatException('Legado 脚本请求超过限制');
         }
+        bool approved(Uri target) =>
+            job.source.hasLegadoHelpers &&
+            job.source.legado!.readsResponses &&
+            allowPage?.call(job.source, target) == true;
+        if (pending.batch.isNotEmpty) {
+          await batch.load(
+            job,
+            pending.batch,
+            documents,
+            token,
+            approved: approved,
+            guard: requestGuard,
+            fetch: (request, budget, active) => _fetch(
+              job.source,
+              request,
+              active,
+              maxBytes: budget,
+              requestGuard: requestGuard,
+              allowRedirects: false,
+              checkBatch: true,
+            ),
+          );
+          continue;
+        }
         final request =
             session?.parse(pending.address, job.query, job.page) ??
             LegadoRequest.parse(
@@ -1075,10 +1101,6 @@ final class LegadoBookClient {
               key: job.query,
               page: job.page,
             );
-        bool approved(Uri target) =>
-            job.source.hasLegadoHelpers &&
-            job.source.legado!.readsResponses &&
-            allowPage?.call(job.source, target) == true;
         final probe = switch (pending.mode) {
           'head' => DocumentProbe.head,
           'get' when approved(request.uri) => DocumentProbe.get,
@@ -1100,6 +1122,12 @@ final class LegadoBookClient {
           requestGuard: requestGuard,
           search: session,
           probe: probe,
+          inspectSearchPost:
+              pending.mode == 'connect' &&
+              session != null &&
+              identical(site, job.source) &&
+              job.source.legado!.scriptedSearchPost &&
+              approved(request.uri),
           allowRedirects: identical(site, job.source),
         );
         final response = session == null
@@ -1133,6 +1161,8 @@ final class LegadoBookClient {
     bool media = false,
     bool chapterPage = false,
     LegadoSearchSession? search,
+    bool inspectSearchPost = false,
+    bool checkBatch = false,
     DocumentProbe? probe,
     BookRequestGuard? requestGuard,
   }) async {
@@ -1145,7 +1175,8 @@ final class LegadoBookClient {
         search.authorize?.call(source);
       }
     }
-    if (probe != null && allowPage?.call(owner, request.uri) != true) {
+    if ((probe != null || inspectSearchPost || checkBatch) &&
+        allowPage?.call(owner, request.uri) != true) {
       throw const RequestCancelled();
     }
     final document = await _requestDocument(
@@ -1157,8 +1188,48 @@ final class LegadoBookClient {
       media: media,
       requestGuard: requestGuard,
       probe: probe,
+      captureRedirect: inspectSearchPost,
     );
     if (probe != null) return document;
+    if (inspectSearchPost && search != null && document.statusCode != 200) {
+      token.check();
+      search.authorize?.call(source);
+      final target = legadoResponseLocation(
+        source,
+        document,
+        (uri) => allowPage?.call(source, uri) == true,
+      );
+      if (target == null) throw const FormatException('搜索结果跳转地址不可用');
+      // Only the approved site's public result URL survives the POST.
+      // Never carry the form, request options or headers to a redirect.
+      final next = LegadoRequest.parse(
+        source,
+        source.endpoint,
+        target.toString(),
+      );
+      if (next.uri != target || next.reference.isNotEmpty) {
+        throw const FormatException('搜索跳转不能包含额外请求选项');
+      }
+      final result = await search.load(
+        next,
+        (site) => _fetch(
+          site,
+          next,
+          token,
+          allowRedirects: false,
+          search: search,
+          requestGuard: requestGuard,
+          maxBytes: maxBytes,
+        ),
+        helper: true,
+      );
+      token.check();
+      search.authorize?.call(source);
+      if (allowPage?.call(source, result.uri) != true) {
+        throw const RequestCancelled();
+      }
+      return result;
+    }
     final web = request.web;
     final allowed = allowPage;
     if (media ||
@@ -1190,6 +1261,7 @@ final class LegadoBookClient {
     bool media = false,
     BookRequestGuard? requestGuard,
     DocumentProbe? probe,
+    bool captureRedirect = false,
   }) {
     final uri = source.requestTarget(request.uri, media: media);
     requestGuard?.call(uri, request.targetKey);
@@ -1204,6 +1276,7 @@ final class LegadoBookClient {
         uri,
         body,
         headers: headers,
+        captureRedirect: captureRedirect,
         maxBytes: maxBytes,
         cancellation: token,
       );
@@ -1213,6 +1286,7 @@ final class LegadoBookClient {
         uri,
         body,
         headers: headers,
+        captureRedirect: captureRedirect,
         maxBytes: maxBytes,
         cancellation: token,
         encoding: request.encoding,

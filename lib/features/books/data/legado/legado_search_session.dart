@@ -195,52 +195,68 @@ final class LegadoSearchSession {
   }
 }
 
+String? _visible(BookSource source, Uri? uri, bool Function(Uri) approved) {
+  if (uri == null ||
+      uri.userInfo.isNotEmpty ||
+      uri.hasFragment ||
+      !uri.isScheme("https") ||
+      uri.origin != source.endpoint.origin ||
+      !approved(uri)) {
+    return null;
+  }
+  for (final field in uri.query.split('&')) {
+    try {
+      if (LegadoSearchSession._sensitive.hasMatch(
+        Uri.decodeQueryComponent(field.split('=').first),
+      )) {
+        return null;
+      }
+    } on ArgumentError {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+  return uri.toString();
+}
+
+Uri? legadoResponseLocation(
+  BookSource source,
+  Document document,
+  bool Function(Uri) approved,
+) {
+  final raw = document.location;
+  if (raw == null ||
+      raw.trim().isEmpty ||
+      raw.length > 4096 ||
+      raw.contains('#')) {
+    return null;
+  }
+  try {
+    final target = source.requestTarget(document.uri.resolve(raw));
+    return _visible(source, target, approved) == null ? null : target;
+  } on FormatException {
+    return null;
+  }
+}
+
 // Keep client headers, cookies and unreviewed redirect locations outside JS.
 String legadoResponseMetadata(
   BookSource source,
   Document document,
   bool Function(Uri) approved,
 ) {
-  String? visible(Uri? uri) {
-    if (uri == null ||
-        uri.userInfo.isNotEmpty ||
-        uri.hasFragment ||
-        uri.origin != source.endpoint.origin ||
-        !approved(uri)) {
-      return null;
-    }
-    for (final field in uri.query.split('&')) {
-      try {
-        if (LegadoSearchSession._sensitive.hasMatch(
-          Uri.decodeQueryComponent(field.split('=').first),
-        )) {
-          return null;
-        }
-      } on ArgumentError {
-        return null;
-      } on FormatException {
-        return null;
-      }
-    }
-    return uri.toString();
-  }
-
-  String? location;
-  if (document.location case final raw?
-      when raw.length <= 4096 && !raw.contains('#')) {
-    try {
-      location = visible(source.resolve(document.uri, raw));
-    } on FormatException {
-      // The status is still usable when the target is outside the source.
-    }
-  }
   return jsonEncode({
-    'url': visible(document.uri) ?? '',
+    'url': _visible(source, document.uri, approved) ?? '',
     'status': document.statusCode,
     'headers': {
       'content-type': ?document.contentType,
       if (document.contentLength case final size?) 'content-length': '$size',
-      'location': ?location,
+      'location': ?legadoResponseLocation(
+        source,
+        document,
+        approved,
+      )?.toString(),
     },
   });
 }

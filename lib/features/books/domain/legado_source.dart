@@ -124,11 +124,16 @@ final class LegadoSource {
     ...evaluationRules.values,
     library,
   ];
-  late final bool readsResponses = _code.any(
-    RegExp(
-      r'\bjava\s*\.\s*(?:(?:head|connect|post)\s*\(|get\s*\([^;\n)]*,)',
-    ).hasMatch,
+  late final bool usesAjaxAll = _code.any(
+    RegExp(r'\bjava\s*\.\s*ajaxAll\s*\(').hasMatch,
   );
+  late final bool readsResponses =
+      usesAjaxAll ||
+      _code.any(
+        RegExp(
+          r'\bjava\s*\.\s*(?:(?:head|connect|post)\s*\(|get\s*\([^;\n)]*,)',
+        ).hasMatch,
+      );
   late final bool sharesSearch =
       LegadoCategory('', search).paginated &&
       [
@@ -154,6 +159,7 @@ final class LegadoSource {
     if (directOnly) yield '只支持在搜索框粘贴本站作品链接';
     if (requiresLogin) yield '含登录配置，仅尝试公开内容，不会自动登录';
     final code = [search, ...explore, ...evaluationRules.values, library];
+    if (usesAjaxAll) yield '脚本可一次批量读取本站最多 20 个页面，最多同时请求 3 个页面';
     if (readsResponses) {
       yield '脚本可向本站发送 GET 或 HEAD 请求，读取状态码、本站跳转地址和内容类型';
     }
@@ -178,6 +184,7 @@ final class LegadoSource {
     }
     if (scriptedSearchPost) {
       yield '搜索脚本可以向搜索站点提交查询表单或 JSON 数据';
+      if (readsResponses) yield '提交后可在本站打开一次跳转的结果页，不会重复提交表单';
     } else if (code.any(_post.hasMatch)) {
       yield '会向本站提交查询或表单数据';
     }
