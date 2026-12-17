@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 
 import '../book_html.dart';
 import 'legado_codec_bridge.dart';
+import 'legado_java_values.dart';
 import 'legado_script_budget.dart';
 import 'legado_script_stub.dart'
     if (dart.library.ui) 'legado_script_flutter.dart'
@@ -260,6 +261,7 @@ book.getDurChapterIndex = () => book.durChapterIndex;
 Object? runLegadoScript(
   String script, {
   required String library,
+  bool javaValues = false,
   Map<String, String>? bindings,
   required Map<String, Object?> context,
   required Map<String, String> documents,
@@ -308,7 +310,7 @@ Object? runLegadoScript(
   }
 
   final evaluation = engine.evaluateLegadoScript(
-    '$variables\n$_bridge',
+    '$variables\n$_bridge\n${javaValues ? legadoJavaValues : ''}',
     '$library\n$script',
     handle,
   );

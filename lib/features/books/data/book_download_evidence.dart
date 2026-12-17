@@ -19,6 +19,9 @@ String bookDownloadSourceFingerprint(BookSource source) =>
 // Adding a new script capability requires renewed confirmation.
 String bookScriptApprovalKey(BookSource source) {
   final fingerprint = bookDownloadSourceFingerprint(source);
+  if (source.hasLegadoHelpers && source.legado!.usesJavaValues) {
+    return 'java-values-v1:$fingerprint';
+  }
   if (source.hasLegadoHelpers && source.legado!.usesRuleCipher) {
     return 'codec-v1:$fingerprint';
   }

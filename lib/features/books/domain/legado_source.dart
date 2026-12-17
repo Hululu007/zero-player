@@ -124,11 +124,18 @@ final class LegadoSource {
     ...evaluationRules.values,
     library,
   ];
-  late final bool usesRuleCipher = _code.any(
+  late final bool usesJavaValues = _code.any(
     RegExp(
-      r'\bjava\s*\.\s*(?:createSymmetricCrypto|(?:aes|des|tripleDES)\w*|HMac(?:Hex|Base64))\s*\(',
+      r'\b(?:JavaImporter\b|Packages\.(?:java\.lang\.String|java\.util\.UUID|javax\.crypto|cn\.hutool\.core\.util\.ZipUtil))',
     ).hasMatch,
   );
+  late final bool usesRuleCipher =
+      usesJavaValues ||
+      _code.any(
+        RegExp(
+          r'\bjava\s*\.\s*(?:createSymmetricCrypto|(?:aes|des|tripleDES)\w*|HMac(?:Hex|Base64))\s*\(',
+        ).hasMatch,
+      );
   late final bool usesAjaxAll = _code.any(
     RegExp(r'\bjava\s*\.\s*ajaxAll\s*\(').hasMatch,
   );
@@ -164,6 +171,9 @@ final class LegadoSource {
     if (directOnly) yield '只支持在搜索框粘贴本站作品链接';
     if (requiresLogin) yield '含登录配置，仅尝试公开内容，不会自动登录';
     final code = [search, ...explore, ...evaluationRules.values, library];
+    if (usesJavaValues) {
+      yield '脚本使用旧版 Java 字符串和字节转换写法，仅支持内置函数，无法访问设备上的 Java 类';
+    }
     if (usesRuleCipher) {
       yield '脚本会使用书源提供的参数，在本地转换搜索、目录或正文数据。参数无效时可能无法读取';
     }

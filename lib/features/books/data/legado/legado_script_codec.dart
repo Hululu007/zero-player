@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -52,6 +53,8 @@ final class LegadoScriptCodec {
       return switch (operation) {
         'digest' || 'hmac' => _digest(operation, args),
         'cipher' => _cipher(args),
+        'binary64' => _base64(args),
+        'gunzip' when args.length == 1 => _unGzip(legadoByteList(args.first)),
         _ => null,
       };
     } on FormatException {
@@ -65,8 +68,8 @@ final class LegadoScriptCodec {
 String _hex(List<int> bytes) =>
     bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 
-String? _digest(String operation, List args) {
-  if (args case [String name, String data, String key, String format]) {
+Object? _digest(String operation, List args) {
+  if (args case [String name, final data, final key, String format]) {
     var algorithm = name.toLowerCase().replaceAll('-', '');
     if (operation == 'hmac') {
       algorithm = algorithm.replaceFirst(RegExp('^hmac'), '');
@@ -80,11 +83,14 @@ String? _digest(String operation, List args) {
       'sha512' => sha512,
       _ => null,
     };
-    if (hash == null || key.length > 4096) return null;
-    final bytes = utf8.encode(data);
+    if (hash == null || name.length > 32) return null;
+    final keyBytes = _bytes(key);
+    if (keyBytes.length > 4096) return null;
+    final bytes = _bytes(data);
     final result = operation == 'digest'
         ? hash.convert(bytes)
-        : Hmac(hash, utf8.encode(key)).convert(bytes);
+        : Hmac(hash, keyBytes).convert(bytes);
+    if (format == 'bytes') return legadoSignedBytes(result.bytes);
     return format == 'base64' ? base64.encode(result.bytes) : result.toString();
   }
   return null;
@@ -189,4 +195,48 @@ Object? _cipher(List args) {
     };
   }
   return null;
+}
+
+String? _base64(List args) {
+  if (args case [final input, int flags]) {
+    final bytes = legadoByteList(input);
+    var output = (flags & 8 == 0 ? base64 : base64Url).encode(bytes);
+    if (flags & 1 != 0) output = output.replaceAll('=', '');
+    if (flags & 2 != 0) return output;
+    final lines = StringBuffer();
+    for (var i = 0; i < output.length; i += 76) {
+      lines
+        ..write(output.substring(i, min(i + 76, output.length)))
+        ..write(flags & 4 == 0 ? '\n' : '\r\n');
+    }
+    return lines.toString();
+  }
+  return null;
+}
+
+List<int> _unGzip(List<int> input) {
+  final sink = _BoundedBytes();
+  final stream = gzip.decoder.startChunkedConversion(sink);
+  try {
+    for (var i = 0; i < input.length; i += 256) {
+      stream.addSlice(input, i, min(i + 256, input.length), false);
+    }
+  } finally {
+    stream.close();
+  }
+  return legadoSignedBytes(sink.data.takeBytes());
+}
+
+final class _BoundedBytes extends ByteConversionSinkBase {
+  final data = BytesBuilder();
+  @override
+  void add(List<int> chunk) {
+    if (data.length + chunk.length > 65535) {
+      throw const FormatException('解压后的字节数组过长');
+    }
+    data.add(chunk);
+  }
+
+  @override
+  void close() {}
 }

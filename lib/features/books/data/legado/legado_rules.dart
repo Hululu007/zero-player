@@ -205,10 +205,11 @@ final class LegadoRules {
     final output = runLegadoScript(
       code,
       library: source.legado!.library,
+      javaValues: _codec.approved && source.legado!.usesJavaValues,
       context: {
-        'result': identical(value, root) && value is dom.Document
-            ? input
-            : nodes.encode(value),
+        // Legado passes the response text into an initial JS block, even
+        // for JSON. Only selected rows and intermediate values are objects.
+        'result': identical(value, root) ? input : nodes.encode(value),
         '__zpBindings': Map.of(_variables),
         '__zpFields': fields,
         if (batch != null) '__zpBatch': true,
@@ -274,9 +275,7 @@ final class LegadoRules {
         }
         if (method == 'src') return input;
         if (method == 'row') {
-          return identical(original, root) && original is dom.Document
-              ? input
-              : nodes.encode(original);
+          return identical(original, root) ? input : nodes.encode(original);
         }
         if (method == 'parse') return nodes.parse(rule);
         final target = data is Map && data['__zpCurrentRow'] == true
@@ -510,6 +509,16 @@ final class LegadoRules {
     final lower = rule.toLowerCase();
     if (lower.startsWith('https://') || lower.startsWith('http://')) {
       return [rule];
+    }
+    if (value is String &&
+        RegExp(r'^\s*[\[{]').hasMatch(value) &&
+        !lower.startsWith('@css:') &&
+        !lower.startsWith('@@') &&
+        !lower.startsWith('@xpath:')) {
+      final decoded = _parse(value);
+      if (decoded is Map || decoded is List) {
+        return _json(rule, decoded, list ? listLimit : _fieldLimit);
+      }
     }
     if (lower.startsWith('@json:') ||
         value is Map ||

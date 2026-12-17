@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/features/books/data/book_download_evidence.dart';
@@ -11,6 +12,45 @@ const _key = '0123456789abcdef';
 const _iv = 'abcdef9876543210';
 
 void main() {
+  test(
+    'Java value imports have their own permission revision and bounded buffers',
+    () {
+      final source = parseBookSourceRecord({
+        'bookSourceName': '旧版格式',
+        'bookSourceUrl': 'https://novels.example',
+        'searchUrl': '/q',
+        'ruleContent': {
+          'content': '@js:var imp=new JavaImporter(Packages.java.lang);result',
+        },
+      });
+      expect(bookScriptApprovalKey(source), startsWith('java-values-v1:'));
+      expect(source.needsScriptReview, isTrue);
+      final codec = LegadoScriptCodec(approved: true);
+      final data = utf8.encode('春秋');
+      final encoded = gzip.encode(data);
+      expect(codec('gunzip', [encoded]), data.map((b) => b.toSigned(8)));
+      expect(codec('gunzip', [gzip.encode(List.filled(65536, 0))]), isNull);
+      expect(
+        codec('binary64', [
+          [255, 255],
+          2,
+        ]),
+        '//8=',
+      );
+      expect(
+        codec('binary64', [
+          [-1, -1],
+          11,
+        ]),
+        '__8',
+      );
+      expect(
+        codec('binary64', [List.filled(58, 1), 4]),
+        matches(RegExp(r'^[A-Za-z0-9]{76}\r\nAQ==\r\n$')),
+      );
+    },
+  );
+
   test('source review covers both object and legacy data operations', () {
     for (final method in [
       'createSymmetricCrypto',

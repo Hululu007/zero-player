@@ -2,6 +2,94 @@ part of 'novel_legado_native_test.dart';
 
 void _scriptCodecs() {
   testWidgets(
+    'legacy import scope converts raw JSON, signed bytes and typed search rows without host classes',
+    (_) async {
+      final source = parseBookSourceRecord({
+        'bookSourceUrl': 'https://novels.example',
+        'bookSourceName': '旧规则',
+        'searchUrl': '/query',
+        'ruleSearch': {
+          'bookList': r'''<js>
+          var j = new JavaImporter();
+          j.importPackage(Packages.java.lang, Packages.javax.crypto.spec,
+              Packages.javax.crypto, Packages.java.util, Packages.android.util);
+          with(j) {
+            function unpack(data) {
+              var cipher=Cipher.getInstance("AES/CBC/PKCS5Padding");
+              var key=SecretKeySpec(String("0123456789abcdef").getBytes(),"AES");
+              var iv=IvParameterSpec(String("abcdef9876543210").getBytes());
+              var bytes=Base64.decode(String(data).getBytes(),2);
+              cipher.init(Cipher.DECRYPT_MODE,key,iv);
+              return String(cipher.doFinal(bytes));
+            }
+          }
+          unpack(JSON.parse(result).data)
+        </js>result''',
+          'name': r'$.name',
+          'author': '@js:result.name + "作者"',
+          'bookUrl': r'$.id',
+        },
+        'ruleContent': {
+          'content': r'''@js:
+          var imports=new JavaImporter(Packages.java.lang,Packages.javax.crypto.spec,
+              Packages.javax.crypto,Packages.java.util);
+          if(Packages.java.lang.Runtime || Packages.java.io.File ||
+             Packages.java.lang.Class || Packages.java.net || Packages.okhttp3) throw Error();
+          with (imports) {
+            function verify() {
+              var word=String('星河入梦 🌙');
+              var mac=Mac.getInstance('HmacSHA256');
+              mac.init(SecretKeySpec(String('fixture').getBytes(),'HmacSHA256'));
+              if(Base64.encodeToString(mac.doFinal(word.getBytes('UTF-8')),Base64.NO_WRAP)
+                   !=='qMNgncxBzxjTms4xCbBKYy2opPAsAW0PNQ9hON9QWDI=') throw Error();
+              var all=String('abcdef9876543210').getBytes().concat(
+                Base64.getDecoder().decode('iTywQ5F3WmUG0OIKGTS2iw=='));
+              var cipher=Cipher.getInstance('AES/CBC/PKCS5Padding');
+              cipher.init(2,SecretKeySpec(String('0123456789abcdef').getBytes(),'AES'),
+                 IvParameterSpec(Arrays.copyOfRange(all,0,16)));
+              var title=String(cipher.doFinal(Arrays.copyOfRange(all,16,all.length)));
+              var encoded=Cipher.getInstance('DES/ECB/PKCS5Padding');
+              encoded.init(1,SecretKeySpec(String('01234567').getBytes(),'DES'));
+              var text=Base64.encodeToString(encoded.doFinal(word.getBytes()),Base64.NO_WRAP);
+              return title+text;
+            }
+          }
+          verify()''',
+        },
+      });
+      expect(source.legado!.usesJavaValues, isTrue);
+      final token = CancellationToken();
+      final job = LegadoJob(
+        source,
+        source.endpoint,
+        LegadoOperation.books,
+        input:
+            '{"data":"vh8HkvmTMm5xF0Ojti1S2Mo5ALWZgksZsD9Xr1FaMxpPkMN7yq96HeurESU8n00S"}',
+      );
+      await expectLater(runLegadoJob(job, token), throwsFormatException);
+      final books = (await runLegadoJob(
+        job,
+        token,
+        allowRuleCipher: true,
+      )).books;
+      expect(books.single.title, '春秋');
+      expect(books.single.uri.path, '/item');
+      expect(books.single.author, '春秋作者');
+      final chapter = await runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.content,
+          input: '<p>内容</p>',
+        ),
+        token,
+        allowRuleCipher: true,
+      );
+      expect(chapter.content, '春秋InEXTppq2mL3xW25uHcosashif2iURzL');
+    },
+  );
+
+  testWidgets(
     'QuickJS byte conversions match legacy and modern Legado rules only after approval',
     (_) async {
       final source = parseBookSourceRecord({
