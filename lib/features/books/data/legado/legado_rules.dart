@@ -266,6 +266,13 @@ final class LegadoRules {
         identical(data, root) || data is dom.Document
         ? input
         : nodes.encode(data);
+    final scopedBook =
+        source.kind == BookKind.text &&
+            source.legado!.usesBookState &&
+            cache != null &&
+            book?.sourceId == source.id
+        ? book
+        : null;
     final output = runLegadoScript(
       code,
       library: source.legado!.library,
@@ -275,6 +282,11 @@ final class LegadoRules {
         // for JSON. Only selected rows and intermediate values are objects.
         'result': encode(value),
         '__zpBindings': Map.of(_variables),
+        if (scopedBook != null)
+          '__zpBookState':
+              cache!.bookValue(scopedBook.id, 'custom') ??
+              _variables['custom'] ??
+              '',
         '__zpFields': fields,
         if (source.legado!.usesExploreChoices && cache != null)
           '__zpInfo': cache!.info,
@@ -304,6 +316,16 @@ final class LegadoRules {
       documents: documents,
       select: (method, rule, data) {
         if (method == 'codec') return _codec(rule, data);
+        if (method == 'bookState') {
+          if (scopedBook == null) {
+            throw const FormatException('请在书源管理中确认书籍自定义数据');
+          }
+          if (rule == 'readIntro') {
+            return cache!.bookValue(scopedBook.id, 'intro');
+          }
+          cache!.saveBookValue(scopedBook.id, rule, data);
+          return null;
+        }
         if (method == 'explore') {
           final active = cache;
           if (active == null || !source.legado!.usesExploreChoices) {

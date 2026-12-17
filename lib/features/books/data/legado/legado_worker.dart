@@ -574,7 +574,7 @@ final class _LegadoEvaluation {
 
   bool get _needsInfo {
     final writes = RegExp(
-      r'@put:|\.\s*(?:put|putMemory|putFile|putVariable|setVariable)\s*\(',
+      r'@put:|\.\s*(?:put|putMemory|putFile|putVariable|setVariable|putCustomVariable|upCustomIntro|setCustomIntro)\s*\(',
       caseSensitive: false,
     );
     final readsBook = RegExp(

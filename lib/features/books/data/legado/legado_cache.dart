@@ -65,6 +65,26 @@ final class LegadoCacheFrame {
     return value is String ? value : null;
   }
 
+  // IDs always come from the host's current Book, never from script input.
+  String? bookValue(String bookId, String field) =>
+      _read('b$bookId.$field') as String?;
+
+  void saveBookValue(String bookId, String field, Object? value) {
+    final limit = field == 'intro' ? 128 * 1024 : 4096;
+    if ((field != 'intro' && field != 'custom') ||
+        value != null &&
+            (value is! String ||
+                value.length > limit ||
+                value.contains('\x00'))) {
+      throw const FormatException('书籍自定义数据无效或过长');
+    }
+    if (bookValue(bookId, field) == value) return;
+    _replace(
+      'b$bookId.$field',
+      value == null ? null : (deadline: 0, json: jsonEncode(value)),
+    );
+  }
+
   bool refreshExplore = false;
 
   Map<String, String> get info => {
@@ -190,7 +210,7 @@ final class LegadoCache {
       for (final pair in items.entries) {
         final key = pair.key as String;
         if (key.length < 2 ||
-            !'sfi'.contains(key[0]) ||
+            !'sfib'.contains(key[0]) ||
             !LegadoCacheFrame._validKey(key.substring(1))) {
           continue;
         }

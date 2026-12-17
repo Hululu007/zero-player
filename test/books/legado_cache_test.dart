@@ -69,6 +69,10 @@ void main() {
     },
   );
   test('cache calls need review and property aliases do not grant it', () {
+    final state = _source(code: "@js:book.getVariable('custom')");
+    expect(state.needsScriptReview, isTrue);
+    expect(bookScriptApprovalKey(state), startsWith('book-data-v1:'));
+    expect(state.legado!.cautions.join(), contains('自定义简介'));
     final source = _source();
     expect(source.needsScriptReview, isTrue);
     expect(bookScriptApprovalKey(source), startsWith('cache-v1:'));
@@ -159,6 +163,12 @@ void main() {
       ]);
       old.invoke('putFile', ['../not-a-path', '小说', 0]);
       old.invoke('put', ['plain', 'data', 0]);
+      old.saveBookValue('first', 'custom', '卷一');
+      old.saveBookValue('second', 'intro', '二十章');
+      expect(
+        () => old.saveBookValue('first', 'custom', 'a' * 4097),
+        throwsFormatException,
+      );
       old.saveChoices({'分类': '推荐'});
       await first.commit(old, () {});
       final saved = await db.rows(
@@ -167,6 +177,10 @@ void main() {
       expect(saved, hasLength(1));
       expect(jsonEncode(saved), isNot(contains('secret-value')));
       final restored = await open().begin();
+      expect(restored.bookValue('first', 'custom'), '卷一');
+      expect(restored.bookValue('first', 'intro'), isNull);
+      expect(restored.bookValue('second', 'intro'), '二十章');
+      expect(restored.invoke('get', ['bfirst.custom']), isNull);
       expect(restored.info, {'分类': '推荐'});
       expect(restored.invoke('getFromMemory', ['ephemeral']), isNull);
       expect(restored.invoke('getFile', ['../not-a-path']), '小说');

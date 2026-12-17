@@ -272,6 +272,16 @@ final class LegadoSource {
       r'\binfoMap\b|\b(?:java|source)\s*\.\s*refreshExplore\s*\(',
     ).hasMatch,
   );
+  late final bool walksCatalog = () {
+    final rule = rules['chapters'] ?? '';
+    return RegExp(r'\bjava\s*\.\s*ajax\s*\(').hasMatch(rule) &&
+        RegExp(r'\b(?:while|for)\s*\(').hasMatch(rule);
+  }();
+  late final bool usesBookState = _code.any(
+    RegExp(
+      r'''\bbook\s*\.\s*(?:customIntro\b|(?:upCustomIntro|getCustomIntro|setCustomIntro|getDisplayIntro|putCustomVariable|getCustomVariable)\s*\(|(?:put|get)Variable\s*\(\s*["']custom["'])''',
+    ).hasMatch,
+  );
   late final bool usesCache = _code.any(
     RegExp(
       r'\bcache\s*\.\s*(?:put(?:Memory|File)?|get(?:FromMemory|File|Int|Long|Float|Double)?|delete(?:Memory)?)\s*\(',
@@ -323,6 +333,12 @@ final class LegadoSource {
     }
     if (usesExploreChoices) {
       yield '书源可在本机记住发现页的筛选选项，切换后会重新加载分类';
+    }
+    if (walksCatalog) {
+      yield '目录脚本可按顺序读取本站公开页面。每次解析最多请求 12 页，合计不超过 3 MB';
+    }
+    if (usesBookState) {
+      yield '允许此书源按书籍在本机保存自定义简介和解析变量，用于后续目录和正文解析';
     }
     if (usesCache) {
       yield '书源可在本机缓存搜索、分类和阅读数据。仅此书源可读，停用或替换后失效';

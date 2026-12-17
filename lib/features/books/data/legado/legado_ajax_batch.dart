@@ -18,14 +18,19 @@ final class LegadoAjaxBatch {
     List<String> addresses,
     Map<String, String> documents,
     CancellationToken token, {
+    bool catalogStep = false,
     required bool Function(Uri) approved,
     required BookRequestGuard? guard,
     required Future<Document> Function(LegadoRequest, int, CancellationToken)
     fetch,
   }) async {
     token.check();
-    if (job.source.legado?.usesAjaxAll != true ||
-        addresses.length > _remaining) {
+    final declared = catalogStep
+        ? job.operation == LegadoOperation.toc &&
+              addresses.length == 1 &&
+              job.source.legado?.walksCatalog == true
+        : job.source.legado?.usesAjaxAll == true;
+    if (!declared || addresses.length > _remaining) {
       throw const FormatException('脚本批量请求超过限制或未声明');
     }
     _remaining -= addresses.length;
@@ -83,8 +88,10 @@ final class LegadoAjaxBatch {
         final response = replies[entry.value.targetKey]!;
         if (!approved(response.uri)) throw const RequestCancelled();
         documents[entry.key] = response.legadoText;
-        documents[LegadoNeedsDocument(entry.key).metadata] =
-            legadoResponseMetadata(job.source, response, approved);
+        if (job.source.legado!.readsResponses) {
+          documents[LegadoNeedsDocument(entry.key).metadata] =
+              legadoResponseMetadata(job.source, response, approved);
+        }
       }
     } finally {
       unlink();

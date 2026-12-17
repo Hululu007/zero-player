@@ -1113,7 +1113,13 @@ final class LegadoBookClient {
         if (!allowDiscoveryNetworkExpansion) {
           throw const FormatException('成人过滤期间发现规则不支持脚本辅助网络请求');
         }
-        if (attempt >= 3 || documents.containsKey(pending.key)) {
+        final step =
+            job.operation == LegadoOperation.toc &&
+            job.source.kind == BookKind.text &&
+            job.source.legado!.walksCatalog &&
+            pending.mode == 'ajax' &&
+            pending.batch.isEmpty;
+        if (attempt >= (step ? 12 : 3) || documents.containsKey(pending.key)) {
           throw const FormatException('Legado 脚本请求超过限制');
         }
         if (pending.browser) {
@@ -1139,13 +1145,19 @@ final class LegadoBookClient {
             job.source.hasLegadoHelpers &&
             job.source.legado!.readsResponses &&
             allowPage?.call(job.source, target) == true;
-        if (pending.batch.isNotEmpty) {
+        if (step || pending.batch.isNotEmpty) {
           await batch.load(
             job,
-            pending.batch,
+            step ? [pending.address] : pending.batch,
             documents,
             token,
-            approved: approved,
+            catalogStep: step,
+            approved: step
+                ? (target) =>
+                      target.scheme == 'https' &&
+                      target.origin == job.source.endpoint.origin &&
+                      allowPage?.call(job.source, target) == true
+                : approved,
             guard: requestGuard,
             fetch: (request, budget, active) => _fetch(
               job.source,

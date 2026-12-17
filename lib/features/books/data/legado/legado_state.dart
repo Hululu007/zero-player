@@ -17,7 +17,10 @@ final class _LegadoState {
   ) async {
     final spec = job.source.legado!;
     final share = expansion && spec.sharesVariable;
-    final useCache = spec.usesCache || spec.usesExploreChoices;
+    final useCache =
+        spec.usesCache ||
+        spec.usesExploreChoices ||
+        spec.usesBookState && job.book != null;
     LegadoSourceMemory? current() =>
         client.scriptMemory?.call(job.source, job.book);
     final memory = share || useCache ? current() : null;

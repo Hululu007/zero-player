@@ -107,6 +107,25 @@ const java = (() => {
     });
     return items;
   };
+  book.getKindList = () => list([book.wordCount,...String(book.kind ?? '').split(/[,\n]/)]
+    .filter(v=>v && v.trim()));
+  if (typeof __zpBookState === 'string') {
+    // Keep this value out of per-chapter bindings and exported snapshots.
+    let custom = __zpBookState;
+    Object.defineProperty(store, 'custom', {
+      enumerable:false,
+      get:()=>custom,
+      set:value=>{
+        const next=String(value ?? '');
+        request('bookState','custom',next);
+        custom=next;
+      }
+    });
+    Object.defineProperty(book,'customIntro',{
+      get:()=>request('bookState','readIntro',null),
+      set:value=>request('bookState','intro',value == null ? null : String(value))
+    });
+  }
   const inputOf = input => typeof input === 'boolean' ? current : input;
   const getElements = (rule, input=current) =>
     revive(request('elements',String(rule),inputOf(input)));
@@ -308,6 +327,12 @@ book.getBookUrl = () => book.bookUrl;
 book.getTocUrl = () => book.tocUrl;
 book.getKind = () => book.kind;
 book.getIntro = () => book.intro;
+book.getCustomIntro = () => book.customIntro ?? null;
+book.setCustomIntro = value => { book.customIntro = value; };
+book.upCustomIntro = () => { book.customIntro = book.intro; };
+book.getDisplayIntro = () => book.customIntro || book.intro;
+book.putCustomVariable = value => { book.putVariable('custom', value ?? ''); };
+book.getCustomVariable = () => book.getVariable('custom');
 book.getWordCount = () => book.wordCount;
 book.getCoverUrl = () => book.coverUrl;
 book.getLatestChapterTitle = () => book.latestChapterTitle;
@@ -483,6 +508,7 @@ Object? _result(
   return switch (method) {
     'ajax' => documents[value] ?? (throw LegadoNeedsDocument(value)),
     'codec' ||
+    'bookState' ||
     'explore' ||
     'cache' ||
     'sourceRead' ||

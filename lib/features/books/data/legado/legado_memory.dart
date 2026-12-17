@@ -26,7 +26,8 @@ final class LegadoMemory {
     final state =
         _sources.remove(key) ??
         LegadoSourceMemory(
-          source.legado?.usesCache == true ||
+          source.legado?.usesBookState == true ||
+                  source.legado?.usesCache == true ||
                   source.legado?.usesExploreChoices == true
               ? storage?.call(source)
               : null,

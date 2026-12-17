@@ -29,6 +29,123 @@ Map _originalRule(String host, String marker) {
 
 void _legadoCache() {
   testWidgets(
+    'book state is scoped by book and catalog walks have a strict budget',
+    (_) async {
+      const host = 'zhihuwenxue.com';
+      final state = LegadoSourceMemory();
+      final token = CancellationToken();
+      var approved = true;
+      final source = parseBookSourceRecord({
+        'bookSourceUrl': 'https://$host',
+        'bookSourceName': '目录链',
+        'ruleToc': {
+          'chapterList': r'''@js:
+        let rows=[];
+        for(let i=0;i<Number(result);i++){
+          java.ajax("/p/"+i);
+          rows.push("<a href='/chapter/"+i+"'>第"+i+"章</a>");
+        }
+        book.intro=String(rows.length)+"章";
+        book.upCustomIntro();
+        book.putCustomVariable("一卷");
+        rows;''',
+          'chapterName': 'a@text',
+          'chapterUrl': 'a@href',
+        },
+        'ruleContent': {
+          'content': r'''@js:
+        let text = book.getDisplayIntro()+"·"+book.getVariable("custom")+"·"+book.getKindList().get(1);
+        book.putCustomVariable(book.getCustomVariable()+"续");
+        if(baseUrl.endsWith("/broken")) throw Error('bad');
+        text;''',
+        },
+      });
+      expect(source.needsScriptReview, isTrue);
+      Book book(String path, [BookSource? original]) => Book(
+        (original ?? source).id,
+        BookKind.text,
+        '样书',
+        '作者',
+        Uri.https(host, path),
+        description: original == null ? '原文' : '',
+        category: '历史,文学',
+        wordCount: '2万字',
+      );
+      await HttpOverrides.runWithHttpOverrides(
+        () => withPublicationCatalogue(
+          (site) async {
+            final http = MediaHttpClient();
+            try {
+              final client = LegadoBookClient(
+                DocumentClient(http),
+                scriptMemory: (s, b) => approved ? state : null,
+                allowPage: (s, u) => approved && u.host == host,
+              );
+              final first = book('/short');
+              Future<String> read(Book b, [String path = '/body']) =>
+                  client.text(
+                    source,
+                    BookChapter('正文', Uri.https(host, path)),
+                    token,
+                    book: b,
+                  );
+              expect(await client.chapters(source, first, token), hasLength(6));
+              expect(await read(first), '6章·一卷·历史');
+              await expectLater(read(first, '/broken'), throwsFormatException);
+              expect(await read(first), '6章·一卷续·历史');
+              expect(await read(book('/other')), '原文··历史');
+              final start = site.requests.length;
+              await expectLater(
+                client.chapters(source, book('/long'), token),
+                throwsFormatException,
+              );
+              expect(site.requests.length - start, 13);
+              approved = false;
+              final denied = site.requests.length;
+              await expectLater(
+                client.chapters(source, first, token),
+                throwsFormatException,
+              );
+              expect(site.requests.length - denied, 1);
+              approved = true;
+              if (Platform.isWindows) {
+                final original = parseBookSourceRecord(
+                  _originalRule(host, 'book.upCustomIntro'),
+                  stageSearchSites: true,
+                );
+                final b = book('/original', original);
+                final toc = await client.chapters(original, b, token);
+                expect(toc, hasLength(10));
+                expect(toc.last.uri.path, '/page/10');
+                expect(
+                  (await state.cache.begin()).bookValue(b.id, 'intro'),
+                  contains('/page/10'),
+                );
+              }
+            } finally {
+              http.close();
+            }
+          },
+          host: host,
+          respond: (req) async {
+            req.response.headers.contentType = ContentType.html;
+            final path = req.uri.path;
+            final n = int.tryParse(req.uri.pathSegments.last) ?? 0;
+            req.response.write(switch (path) {
+              '/short' => '6',
+              '/long' => '13',
+              '/original' => '<a href="/page/1">开始阅读</a>',
+              _ =>
+                '<div id="acontent"><h1>章$n</h1></div><a href="/page/${n + 1}">下一页</a>',
+            });
+            await req.response.close();
+          },
+        ),
+        _LocalNetwork(),
+      );
+    },
+  );
+  testWidgets(
     'cache isolates replay, failed scripts, revision changes and disk values',
     (_) async {
       const host = 'cache.fixture.example';
