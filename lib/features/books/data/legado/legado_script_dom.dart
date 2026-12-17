@@ -1,6 +1,7 @@
 import 'package:html/dom.dart' as dom;
 
 import '../book_html.dart';
+import 'legado_jsoup.dart';
 import 'legado_script_budget.dart';
 
 /// Per-evaluation references preserve parent/sibling relationships and avoid
@@ -78,11 +79,7 @@ final class LegadoScriptDom {
       if (rule.startsWith('is:')) {
         final parent = target.parentNode;
         return parent != null &&
-            bookElements(
-              parent,
-              rule.substring(3),
-              limit: null,
-            ).contains(target);
+            legadoCssQuery(parent, rule.substring(3)).contains(target);
       }
       if (rule == 'remove') {
         dom.Node root = target;

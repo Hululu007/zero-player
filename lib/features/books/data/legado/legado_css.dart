@@ -1,6 +1,6 @@
 import 'package:html/dom.dart' as dom;
 
-import '../book_html.dart';
+import 'legado_jsoup.dart';
 import 'legado_rule_tokens.dart';
 
 /// Download discovery only accepts a static link selector. Never retain
@@ -74,29 +74,39 @@ String _extract(dom.Node node, String field) {
           .map((part) => part.data.trim())
           .where((text) => text.isNotEmpty)
           .join(' '),
-    'textnodes' => plainBookText(node, own: true),
-    'html' => node is dom.Element ? node.innerHtml : node.text ?? '',
-    'all' => node is dom.Element ? node.outerHtml : node.text ?? '',
+    'textnodes' =>
+      node.nodes
+          .whereType<dom.Text>()
+          .map((part) => part.data.trim())
+          .where((text) => text.isNotEmpty)
+          .join('\n'),
+    'html' || 'all' => switch (node) {
+      dom.Document doc => doc.outerHtml,
+      dom.Element item => item.outerHtml,
+      _ => node.text ?? '',
+    },
     _ => node.attributes[field] ?? '',
   };
 }
 
 Iterable<dom.Element> _step(dom.Node node, String rule, int limit) {
   final indexed = RegExp(
-    r'^(.*?)(?:\[([!\d,:.\- ]+)\]|([.!])(-?\d+(?:[:.]?-?\d+)*))$',
+    r'^(.*?)(?:\[([!\d,:.\- ]+)\]|([.!])(-?\d+(?:[:.]-?\d+)*))$',
   ).firstMatch(rule);
   final selector = (indexed?[1] ?? rule).replaceFirst(RegExp(r'\.$'), '');
   final base = _css(selector);
   final nodes = selector.startsWith('text.')
-      ? bookElements(node, '*', limit: limit).where(
+      ? legadoCssQuery(node, '*').where(
           (item) => _extract(item, 'ownText').contains(selector.substring(5)),
         )
       : base == 'children' || base.isEmpty
       ? node.children
-      : bookElements(node, base, limit: limit);
+      : legadoCssQuery(node, base);
   if (indexed == null) return nodes.take(limit);
   final candidates = nodes.take(limit).toList();
-  final indices = indexed[2] ?? indexed[4]!;
+  // Legacy .n:m and !n:m enumerate individual positions. Only the
+  // bracket syntax uses colons for an inclusive range with an optional step.
+  final indices = indexed[2] ?? indexed[4]!.replaceAll(':', ',');
   return _indexed(
     candidates,
     indices,
@@ -134,11 +144,20 @@ Iterable<T> _indexed<T>(
       if (at >= 0 && at < rows.length) chosen.add(at);
       continue;
     }
-    final from = position(bounds.first, 0).clamp(0, rows.length - 1);
-    final to = position(bounds[1], rows.length - 1).clamp(0, rows.length - 1);
-    final stride = (int.tryParse(bounds.length > 2 ? bounds[2] : '') ?? 1)
-        .abs()
-        .clamp(1, rows.length);
+    final start = position(bounds.first, 0);
+    final end = position(bounds[1], rows.length - 1);
+    if ((start < 0 && end < 0) ||
+        (start >= rows.length && end >= rows.length)) {
+      continue;
+    }
+    final from = start.clamp(0, rows.length - 1);
+    final to = end.clamp(0, rows.length - 1);
+    final step = int.tryParse(bounds.length > 2 ? bounds[2] : '') ?? 1;
+    final stride = step > 0
+        ? step.clamp(1, rows.length)
+        : step > -rows.length
+        ? rows.length + step
+        : 1;
     for (
       var at = from;
       from <= to ? at <= to : at >= to;
