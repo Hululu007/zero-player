@@ -137,6 +137,38 @@ void main() {
     },
   );
 
+  test('paging with list writes is reviewed independently of row fields', () {
+    BookSource example(String list, {String? address}) =>
+        parseBookSourceRecord({
+          'bookSourceName': '分页',
+          'bookSourceUrl': 'https://catalogue.fixture.example',
+          'searchUrl': '/search?q={{key}}&page={{page}}',
+          if (address != null)
+            'exploreUrl': [
+              {'title': '发现', 'url': address},
+            ],
+          'ruleSearch': {
+            'bookList': list,
+            'name': 'a@text@js:java.put("title",result)',
+            'bookUrl': 'a@href',
+          },
+          'ruleContent': {'content': 'p@text'},
+        });
+    expect(example('li').needsScriptReview, isFalse);
+    final search = example('li@put:{offset:#offset@text}');
+    expect(search.legado!.sharesSearch, isTrue);
+    final explore = example('li', address: '/rank?p={{java.put("page",page)}}');
+    expect(explore.legado!.sharesExplore, isTrue);
+    for (final source in [search, explore]) {
+      expect(source.needsScriptReview, isTrue);
+      expect(bookScriptApprovalKey(source), startsWith('listing-pages-v1:'));
+      expect(
+        bookScriptApprovalKey(BookSource.fromJson(source.toJson())),
+        bookScriptApprovalKey(source),
+      );
+    }
+  });
+
   test('response and shared state declarations require a new review', () {
     expect(_source(script: '@js:java.get("q")').needsScriptReview, isFalse);
     for (final script in [

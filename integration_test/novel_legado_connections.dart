@@ -39,11 +39,11 @@ void _scriptConnections() {
                   source.setVariable("共享作者");
                   url;
                 } else {
-                  java.get('surl') ? java.get('surl').replace('p=1','p='+page) : '/empty';
+                  java.get('surl') && java.get('listed')==='1' && !java.get('privateRow') ? java.get('surl').replace('p=1','p='+page) : '/empty';
                 }''',
                   'ruleSearch': {
-                    'bookList': 'li',
-                    'name': 'a@text',
+                    'bookList': 'li<js>java.put("listed",page);result</js>',
+                    'name': 'a@text@js:java.put("privateRow",result);result',
                     'bookUrl': 'a@href',
                     'author': '@js:source.getVariable()',
                   },
@@ -95,6 +95,8 @@ void _scriptConnections() {
                 final hits = await search('春秋', 1);
                 expect(hits, hasLength(1), reason: '$errors $visits');
                 expect(hits.single.author, '共享作者');
+                expect(hits.single.variables['listed'], '1');
+                expect(hits.single.variables['privateRow'], '春秋1');
                 expect(
                   hits.single.variables,
                   isNot(contains('source.variable')),

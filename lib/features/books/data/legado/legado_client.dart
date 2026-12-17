@@ -110,7 +110,10 @@ final class LegadoBookClient {
     bool allowDiscoveryNetworkExpansion = true,
   }) async {
     final variables = <String, String>{
-      if (cursor != null && source.kind == BookKind.text) ...?pageVariables,
+      if (cursor != null &&
+          source.kind == BookKind.text &&
+          source.legado!.sharesExplore)
+        ...?pageVariables,
     };
     final options = category != null
         ? [category.address]
@@ -159,7 +162,9 @@ final class LegadoBookClient {
       token.check();
       if (nextRequest != null && nextRequest.targetKey != request.targetKey) {
         next = nextRequest.targetKey;
-        if (pageVariables != null && source.kind == BookKind.text) {
+        if (pageVariables != null &&
+            source.kind == BookKind.text &&
+            source.legado!.sharesExplore) {
           pageVariables
             ..clear()
             ..addAll(nextVariables);
@@ -322,7 +327,10 @@ final class LegadoBookClient {
           !discovery || allowDiscoveryNetworkExpansion,
     );
     token.check();
-    if (parsed.books.isNotEmpty) cursor?.commit();
+    if (cursor != null && parsed.books.isNotEmpty) {
+      if (spec.sharesSearchList) cursor.variables.addAll(parsed.variables);
+      cursor.commit();
+    }
     if (discovery && query.trim().isNotEmpty) {
       final match = BookSearchQuery(query, BookSearchField.all);
       return parsed.books.where((book) => match.rank(book) != null).toList();

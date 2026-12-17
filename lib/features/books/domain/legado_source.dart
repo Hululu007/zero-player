@@ -289,12 +289,32 @@ final class LegadoSource {
           r'\bjava\s*\.\s*(?:(?:head|connect|post)\s*\(|get\s*\([^;\n)]*,)',
         ).hasMatch,
       );
-  late final bool sharesSearch =
+  // Only a list selector and the page address can contribute to the next
+  // request. Per-book fields run with private copies of these variables.
+  static final _writesBindings = RegExp(
+    r'\bjava\s*\.\s*put\s*\(|@put:',
+    caseSensitive: false,
+  );
+  late final bool sharesSearchList =
       LegadoCategory('', search).paginated &&
+      [rules['searchList'] ?? '', library].any(_writesBindings.hasMatch);
+  late final bool sharesExplore =
+      categories.isNotEmpty &&
       [
-        search,
+        ...explore,
         library,
-      ].any(RegExp(r'\b(?:java|cache)\s*\.\s*put\s*\(').hasMatch);
+        (rules['exploreList'] ?? '').isEmpty
+            ? rules['searchList'] ?? ''
+            : rules['exploreList']!,
+        rules['nextExplore'] ?? '',
+      ].any(_writesBindings.hasMatch);
+  late final bool sharesSearch =
+      sharesSearchList ||
+      LegadoCategory('', search).paginated &&
+          [
+            search,
+            library,
+          ].any(RegExp(r'\b(?:java|cache)\s*\.\s*put\s*\(').hasMatch);
   late final bool readsNavigation =
       [
         library,
@@ -377,6 +397,7 @@ final class LegadoSource {
       yield '脚本可向本站发送 GET 或 HEAD 请求，读取状态码、本站跳转地址和内容类型';
     }
     if (sharesSearch) yield '翻页时会在内存中复用同一次搜索的脚本变量';
+    if (sharesExplore) yield '发现页翻页时会在内存中保留当前分类的脚本变量';
     if (readsNavigation) {
       yield '正文脚本可在本次阅读中读取本站目录和下一章的公开地址，用于判断分页边界';
     }

@@ -495,7 +495,12 @@ final class _LegadoEvaluation {
           : result.values.toList(),
       links: job.discovery ? _links('nextExplore', root) : const [],
       // rows() restores the page variables, excluding per-book writes.
-      variables: job.discovery ? evaluator.snapshot() : const {},
+      variables:
+          (job.discovery
+              ? source.legado!.sharesExplore
+              : source.legado!.sharesSearchList)
+          ? evaluator.snapshot()
+          : const {},
     );
   }
 
