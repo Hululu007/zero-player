@@ -14,6 +14,14 @@ String legadoOuterHtml(Iterable<dom.Node> roots, {required bool includeData}) {
   return writer.output.toString();
 }
 
+// Element.html() renders its children starting at depth zero and trims
+// only the outer ASCII whitespace. Preserve spacing inside preformatted text.
+String legadoInnerHtml(dom.Element element) {
+  final writer = _MarkupWriter(true);
+  writer._children(element, -1, _preserve.contains(element.localName));
+  return legadoTrimText(writer.output.toString());
+}
+
 const _inlineContent = {
   'title',
   'p',
@@ -184,6 +192,9 @@ final class _MarkupWriter {
     var closeOnOwnLine = false;
     var index = 0;
     while (index < children.length) {
+      // For inner HTML Jsoup treats the first child as the serialization
+      // root, so it cannot trim the next sibling's initial space.
+      final root = depth < 0 && index == 0;
       final child = children[index++];
       if (skip(child)) continue;
       while (index < children.length && skip(children[index])) {
@@ -192,6 +203,7 @@ final class _MarkupWriter {
       final next = index < children.length ? children[index] : null;
       final blank = child is dom.Text && !_nonSpace.hasMatch(child.data);
       final newLine =
+          !root &&
           !preserve &&
           !blank &&
           (_block(child) ||
@@ -212,7 +224,13 @@ final class _MarkupWriter {
             if (trimStart && value.startsWith(' ')) {
               value = value.substring(1);
             }
-            if ((next == null || _block(next)) && value.endsWith(' ')) {
+            final beforeBreak =
+                blank &&
+                next is! dom.Text &&
+                (_block(significant) ||
+                    multiline && significant is dom.Comment);
+            if ((next == null || _block(next) || beforeBreak) &&
+                value.endsWith(' ')) {
               value = value.substring(0, value.length - 1);
             }
           }

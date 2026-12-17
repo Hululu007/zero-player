@@ -163,6 +163,37 @@ void _scriptDomTests() {
     },
   );
 
+  test('script html resets indentation after editing the parsed copy', () {
+    final nodes = LegadoScriptDom(LegadoScriptBudget());
+    final copy = nodes.decode(
+      nodes.parse(
+        '<article><p>  文  章 </p><h3>说明</h3>'
+        '<div> 甲 <br> 乙 </div><pre>  丙 \n  丁  </pre></article>',
+      ),
+    );
+    Object? pick(String selector) =>
+        nodes.decode((nodes.select(selector, copy, 1) as List).single);
+    final article = pick('article');
+    nodes.read('remove', pick('h3'));
+    expect(
+      nodes.read('html', article),
+      '<p>文 章</p>\n<div>\n 甲\n <br>\n 乙\n</div>\n<pre>  丙 \n  丁  </pre>',
+    );
+    expect(nodes.read('html', pick('pre')), '丙 \n  丁');
+    expect(
+      nodes.read('outerHtml', pick('div')),
+      '<div>\n 甲\n <br>\n 乙\n</div>',
+    );
+    expect(
+      nodes.read('html', copy),
+      startsWith('<html>\n <head></head>\n <body>\n  <article>'),
+    );
+    expect(nodes.read('outerHtml', copy), nodes.read('html', copy));
+    expect(nodes.read('html', pick('div')), '甲\n<br>\n乙');
+    nodes.update('html', [nodes.encode(article), '<br>  乙']);
+    expect(nodes.read('html', article), '<br>\n 乙');
+  });
+
   test(
     'only copies are editable and cleanup does not change the source tree',
     () {

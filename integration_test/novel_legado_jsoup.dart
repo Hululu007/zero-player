@@ -145,6 +145,34 @@ void _legadoJsoup() {
     },
   );
 
+  testWidgets('Jsoup html exposes paragraph boundaries after script cleanup', (
+    _,
+  ) async {
+    final source = parseBookSourceRecord({
+      'bookSourceName': '正文分段',
+      'bookSourceUrl': 'https://catalogue.fixture.example',
+      'ruleContent': {
+        'content': r'''@js:
+          const doc=org.jsoup.Jsoup.parse(src);
+          doc.select('h3').remove();
+          const section=doc.select('article');
+          if (!doc.html().includes('\n   <p>题记</p>')) throw Error('document');
+          if (!section.outerHtml().startsWith('<article>\n <p>题记</p>')) throw Error('outer');
+          section.html().replace(/请收藏.*\n.*/, '')''',
+      },
+    });
+    final chapter = await runLegadoJob(
+      LegadoJob(
+        source,
+        source.endpoint,
+        LegadoOperation.content,
+        input: '<article><p>题记</p><h3>标题</h3>请收藏本站<br>第一段<br>第二段</article>',
+      ),
+      CancellationToken(),
+    );
+    expect(chapter.content, '题记\n\n第一段\n\n第二段');
+  });
+
   testWidgets(
     'Jsoup catalog subList clears a range of duplicates without losing later chapters',
     (_) async {

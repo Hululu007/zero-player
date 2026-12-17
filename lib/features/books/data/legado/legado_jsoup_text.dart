@@ -81,7 +81,7 @@ bool legadoMarkupBlock(String? tag) =>
 const _preserve = {'pre', 'textarea', 'plaintext', 'title'};
 final _invisible = RegExp(r'[\u00ad\u200b]');
 final _space = RegExp(r'[\x09\x0a\x0c\x0d \u00a0]+');
-String _trim(String text) {
+String legadoTrimText(String text) {
   var start = 0;
   var end = text.length;
   while (start < end && text.codeUnitAt(start) <= 32) {
@@ -100,7 +100,7 @@ String _normalize(String text) =>
 // emphasis and links do not contribute text and do not become blank lines.
 String legadoTextNodes(dom.Node node) => node.nodes
     .whereType<dom.Text>()
-    .map((part) => _trim(_normalize(part.data)))
+    .map((part) => legadoTrimText(_normalize(part.data)))
     .where((line) => line.isNotEmpty)
     .join('\n');
 
@@ -170,5 +170,5 @@ String legadoElementText(
     throw const BookChapterPageException(BookChapterPages.tooLarge);
   }
   final text = output.toString();
-  return whole ? text : _trim(text);
+  return whole ? text : legadoTrimText(text);
 }

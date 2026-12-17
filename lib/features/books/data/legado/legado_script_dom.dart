@@ -2,6 +2,7 @@ import 'package:html/dom.dart' as dom;
 
 import '../book_html.dart';
 import 'legado_jsoup.dart';
+import 'legado_jsoup_markup.dart';
 import 'legado_jsoup_text.dart';
 import 'legado_script_budget.dart';
 
@@ -163,9 +164,10 @@ final class LegadoScriptDom {
       'wholeText' => legadoElementText(target, whole: true),
       'wholeOwnText' => legadoElementText(target, whole: true, own: true),
       'outerHtml' when target is dom.Text => target.data,
-      'html' when target is dom.Element => target.innerHtml,
-      'outerHtml' when target is dom.Element => target.outerHtml,
-      'html' || 'outerHtml' when target is dom.Document => target.outerHtml,
+      'html' when target is dom.Element => legadoInnerHtml(target),
+      'html' || 'outerHtml'
+          when target is dom.Element || target is dom.Document =>
+        legadoOuterHtml([target], includeData: true),
       _ => '',
     };
   }
