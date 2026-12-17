@@ -37,6 +37,8 @@ String plainBookText(
   int? limit,
   bool own = false,
   String Function(dom.Element)? image,
+  String Function(String)? textFilter,
+  Set<String> extraBlocks = const {},
 }) {
   final buffer = StringBuffer();
   void append(dom.Node current, int depth) {
@@ -45,7 +47,7 @@ String plainBookText(
     }
     if (depth > 80 || (limit != null && buffer.length >= limit)) return;
     if (current is dom.Text) {
-      final value = current.data;
+      final value = textFilter?.call(current.data) ?? current.data;
       if (limit == null) {
         if (buffer.length + value.length > BookChapterPages.maxBytes) {
           throw const BookChapterPageException(BookChapterPages.tooLarge);
@@ -64,19 +66,20 @@ String plainBookText(
     }
     final block =
         current is dom.Element &&
-        const {
-          'p',
-          'div',
-          'section',
-          'article',
-          'li',
-          'blockquote',
-          'br',
-          'h1',
-          'h2',
-          'h3',
-          'pre',
-        }.contains(current.localName);
+        (extraBlocks.contains(current.localName) ||
+            const {
+              'p',
+              'div',
+              'section',
+              'article',
+              'li',
+              'blockquote',
+              'br',
+              'h1',
+              'h2',
+              'h3',
+              'pre',
+            }.contains(current.localName));
     if (block && buffer.isNotEmpty) buffer.write('\n');
     for (final child in current.nodes) {
       append(child, depth + 1);

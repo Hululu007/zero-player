@@ -1,6 +1,6 @@
 import '../../domain/book.dart';
 import '../book_chapter_pages.dart';
-import '../book_html.dart';
+import 'legado_html.dart';
 import 'legado_chapter_scripts.dart';
 
 /// A short-lived return channel for contentBatch, never a general cache write.
@@ -62,9 +62,14 @@ final class LegadoContentBatch {
     }
     final id = _match(identifier);
     if (id == null) return false;
-    final body = RegExp(r'<[/!]?[A-Za-z]').hasMatch(content)
-        ? plainBookText(parseBookHtml(content))
-        : content.trim();
+    final String body;
+    try {
+      body = legadoChapterText(content);
+    } on BookChapterPageException {
+      // The normalized paragraphs can exceed the cap even when the raw
+      // input fits. Keep other members and fall back for this row only.
+      return false;
+    }
     if (body.isEmpty || body.length > BookChapterPages.maxLength) return false;
     final size = _total - (saved[id]?.length ?? 0) + body.length;
     if (size > maxCharacters) return false;

@@ -14,16 +14,42 @@ final class LegadoIllustrations {
   final Uri base;
   final addresses = <Uri>[];
 
-  String image(dom.Element element) {
+  // A lazy data-srcset often accompanies a placeholder src. Pick the
+  // first usable candidate, not the whole list as one relative URL.
+  static final _descriptor = RegExp(
+    r'^(?:[1-9]\d*w|(?:\d+(?:\.\d+)?|\.\d+)x)$',
+  );
+  static Iterable<String> _candidates(dom.Element element) sync* {
     for (final key in const [
       'data-src',
       'data-lazy-src',
       'data-original',
       'data-echo',
+      'data-srcset',
       'src',
+      'srcset',
     ]) {
       final raw = element.attributes[key]?.trim();
-      if (raw == null || raw.isEmpty || raw.startsWith('#')) continue;
+      if (raw == null || raw.isEmpty) continue;
+      if (!key.endsWith('srcset')) {
+        yield raw;
+        continue;
+      }
+      // Data URLs contain a comma. Do not reinterpret the tail as a path.
+      if (raw.length > 16384 || raw.toLowerCase().contains('data:')) continue;
+      for (final part in raw.split(',').take(24)) {
+        final words = part.trim().split(RegExp(r'\s+'));
+        if (words.length == 1 ||
+            words.length == 2 && _descriptor.hasMatch(words.last)) {
+          yield words.first;
+        }
+      }
+    }
+  }
+
+  String image(dom.Element element) {
+    for (final raw in _candidates(element)) {
+      if (raw.isEmpty || raw.startsWith('#')) continue;
       final Uri uri;
       try {
         uri = source.resolve(base, raw, media: true);

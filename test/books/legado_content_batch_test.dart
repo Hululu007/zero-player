@@ -18,6 +18,16 @@ void main() {
     index: 13,
   );
   test(
+    'batch paragraphs follow the chapter formatter without replacing earlier good rows',
+    () {
+      final batch = LegadoContentBatch(base, [first, second]);
+      expect(batch.save('row:0', r'甲&nbsp;乙\r\n丙&thinsp;丁'), isTrue);
+      expect(batch.save('row:1', '<dl><dd>一</dd><dd>二</dd></dl>'), isTrue);
+      expect(batch.save('row:0', '行行行行行行行行行\n' * 50000), isFalse);
+      expect(batch.saved, {first.id: '甲 乙\n\n丙丁', second.id: '一\n\n二'});
+    },
+  );
+  test(
     'batch matching is independent of write order and never uses a numeric index as a URL',
     () {
       final batch = LegadoContentBatch(base, [first, second]);

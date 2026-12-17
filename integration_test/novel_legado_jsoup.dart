@@ -1,6 +1,7 @@
 part of 'novel_legado_native_test.dart';
 
 void _legadoJsoup() {
+  _legadoHtmlFields();
   testWidgets(
     'Jsoup grouped fields retain one complete body through search, navigation and offline download',
     (_) async {
@@ -231,6 +232,129 @@ void _legadoJsoup() {
         },
         expectedBody: (title) =>
             "${title == '第一章' ? '甲' : '乙'}$part\n\n末段。\n\n📑",
+      );
+    },
+  );
+}
+
+void _legadoHtmlFields() {
+  testWidgets(
+    'HTML4 scalar values, raw JS reads and escaped paragraphs survive a paged offline download',
+    (_) async {
+      final source = parseBookSourceRecord({
+        'bookSourceName': '实体字段',
+        'bookSourceUrl': 'https://$_directHost/',
+        'searchUrl': '/find?q={{key}}',
+        'ruleSearch': {
+          'bookList': r'$.results[*]',
+          'name': r'$.name',
+          'author': r'$.writer',
+          'bookUrl': r'''$.url<js>
+            book.name==='春秋' && book.author==='左丘明' ? result : '/incorrect'
+          </js>''',
+        },
+        'ruleBookInfo': {
+          'name': r'$.name',
+          'author': r'$.writer',
+          'tocUrl': r'$.menu',
+        },
+        'ruleToc': {
+          'chapterList': r'$.list[*]',
+          'chapterName': r'$.label',
+          'chapterUrl': r'$.url',
+        },
+        'ruleContent': {
+          'content': r'''@js:(()=>{
+            if(java.getString("$.check",false) !== "A&amp;B" ||
+               java.getString("$.check") !== "A&B") throw Error("entity boundary");
+            return java.getString("$.body",false)
+          })()''',
+          'nextContentUrl': r'$.next',
+          'replaceRegex': r'##页尾\s*续页',
+        },
+      });
+      final requests = <Uri>[];
+      await _withDirectSource(
+        source,
+        (app, sent) async {
+          final repo = app.books;
+          final token = CancellationToken();
+          final hit = await _directHit(repo, source, token);
+          expect(hit.title, '春秋');
+          expect(hit.author, '左丘明');
+          expect(hit.uri.queryParameters, {'book': '7', 'lang': 'zh'});
+          final detail = await repo.details(hit, token);
+          final saved = Book.fromJson(detail.toJson());
+          expect(saved.alternateLabels, contains('春秋 作 者：左丘明'));
+          expect(saved.alternateLabels, contains('春秋 左丘明 著'));
+          final chapters = await repo.chapters(detail, token);
+          expect(chapters.single.title, '第一章');
+          expect(chapters.single.uri.queryParameters, {'id': '1', 'part': '1'});
+          final task = app.bookDownloads.start(
+            detail,
+            chapters,
+            const BookDownloadPlan(1, 1, false, fullBook: true, retryCount: 0),
+          );
+          await task.done;
+          expect(
+            task.status,
+            BookDownloadStatus.completed,
+            reason: '${task.error} $sent',
+          );
+          expect(
+            requests
+                .where((r) => r.path == '/menu')
+                .map((r) => r.query)
+                .toSet(),
+            {'id=7&first=1'},
+          );
+          expect(requests.where((r) => r.path == '/read').map((r) => r.query), [
+            'id=1&part=1',
+            'id=1&part=2',
+          ]);
+          final before = sent.length;
+          final offline = await repo.offlineText(saved, chapters.single, token);
+          expect(offline.body, '春 秋\n\n甲&乙\n\n一二\n\n尾声。${'终。' * 42}');
+          expect(sent, hasLength(before));
+        },
+        custom: (req, _) async {
+          requests.add(req.uri);
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(
+            jsonEncode(switch (req.uri.path) {
+              '/find' => {
+                'results': [
+                  {
+                    'name': '春&#x79cb; 作 者：左丘明',
+                    'writer': '作 者 左丘明 著',
+                    'url': '/detail?book=7&amp;lang=zh',
+                  },
+                ],
+              },
+              '/detail' => {
+                'name': '春秋 左丘明 著',
+                'writer': '作者：左丘明',
+                'menu': '/menu?id=7&amp;first=1',
+              },
+              '/menu' => {
+                'list': [
+                  {'label': '第&#x4e00;章', 'url': '/read?id=1&amp;part=1'},
+                ],
+              },
+              '/read' when req.uri.queryParameters['part'] == '1' => {
+                'check': 'A&amp;B',
+                'body': r'春&nbsp;&nbsp;秋\r\n甲&amp;乙\n页尾',
+                'next': '/read?id=1&part=2',
+              },
+              '/read' => {
+                'check': 'A&amp;B',
+                'body':
+                    '<h4>续页</h4><dl><dd>一&zwj;二</dd></dl><hr>尾声。${'终。' * 42}',
+              },
+              _ => {},
+            }),
+          );
+        },
       );
     },
   );

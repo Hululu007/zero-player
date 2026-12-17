@@ -790,6 +790,7 @@ final class Book {
             if (writer != author) author,
             if (writer != details.author) details.author,
             ...alternateLabels.split(' · '),
+            ...details.alternateLabels.split(' · '),
           }.where((label) => label.isNotEmpty).join(' · ');
     return Book(
       sourceId,

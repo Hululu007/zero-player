@@ -1,7 +1,6 @@
 import 'dart:convert';
 
 import 'package:html/dom.dart' as dom;
-import 'package:html/parser.dart' as html;
 
 import '../../domain/book.dart';
 import '../../domain/legado_source.dart';
@@ -10,6 +9,7 @@ import '../book_html.dart';
 import 'legado_content_batch.dart';
 import 'legado_cache.dart';
 import 'legado_css.dart';
+import 'legado_html.dart';
 import 'legado_request.dart';
 import 'legado_replacement_pattern.dart';
 import 'legado_fonts.dart';
@@ -300,10 +300,20 @@ final class LegadoRules {
       stringList: stringList,
       single: single,
     );
+    final text = source.kind == BookKind.text;
+    String scalar(String raw) =>
+        text && !stringList ? legadoScalar(raw, address: single) : raw;
     final items = (long ? BookChapterPages.checkedNodes(selected) : selected)
-        .map((item) => _asText(item, long: long, image: image))
+        .map(
+          (item) => long && text
+              ? legadoChapterText(
+                  item is dom.Node ? item : _asText(item),
+                  image: image,
+                )
+              : _asText(item, long: long, image: image),
+        )
         .where((item) => item.isNotEmpty);
-    if (single) return items.firstOrNull ?? '';
+    if (single) return scalar(items.firstOrNull ?? '');
     if (long) {
       final pages = BookChapterPages();
       for (final item in items) {
@@ -318,7 +328,7 @@ final class LegadoRules {
       if (space <= 0) break;
       buffer.write(item.length > space ? item.substring(0, space) : item);
     }
-    return buffer.toString();
+    return scalar(buffer.toString());
   }
 
   static final _embedded = RegExp(
@@ -645,7 +655,7 @@ final class LegadoRules {
     final asUrl = method == 'stringUrl';
     var text = asUrl ? items.firstOrNull ?? '' : items.join('\n');
     if (method != 'stringRaw' && text.contains('&')) {
-      text = html.parseFragment(text.replaceAll('<', '&lt;')).text ?? '';
+      text = legadoScalar(text, address: asUrl);
     }
     if (!asUrl) return text;
     return text.trim().isEmpty
@@ -742,7 +752,8 @@ final class LegadoRules {
             list: false,
             depth: depth + 1,
           );
-          final item = _asText(_scalar(values, limit: 4096));
+          final raw = _asText(_scalar(values, limit: 4096));
+          final item = source.kind == BookKind.text ? legadoScalar(raw) : raw;
           if (item.length > 4096) throw const FormatException('Legado 变量过长');
           _variables[name] = item;
         }

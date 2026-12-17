@@ -546,9 +546,10 @@ final class _LegadoEvaluation {
         () => Book(
           source.id,
           source.kind,
-          name,
+          fields.title,
           fields.author,
           request.uri,
+          alternateLabels: fields.originalLabels,
           request: request.reference,
           description: fields.description,
           cover: fields.cover,
@@ -613,9 +614,15 @@ final class _LegadoEvaluation {
     return true;
   }
 
-  // The book URL is evaluated last in Legado. For example, an author
-  // rule can bind an ID used by the kind rule, then by bookUrl or tocUrl.
+  // BookHelp.formatBookName / formatBookAuthor. Keep the original labels
+  // alongside normalized values for the reader's content filters.
+  static final _byline = RegExp(r'\s+作\s*者.*|\s+\S+\s+著');
+  static final _author = RegExp(r'^\s*作\s*者[:：\s]+|\s+著');
+
+  // Evaluate in source order, so bookUrl and tocUrl see earlier bindings.
   ({
+    String title,
+    String originalLabels,
     String author,
     String category,
     List<String> kinds,
@@ -646,17 +653,27 @@ final class _LegadoEvaluation {
     String label(String suffix, [int max = 160]) =>
         bookLabel(_optional('$prefix$suffix', row), max);
 
-    bind('name', name);
+    final text = source.kind == BookKind.text;
+    final novel = text && source.format == BookFormat.html;
+    final title = bind(
+      'name',
+      novel ? name.replaceAll(_byline, '').trim() : name,
+    );
+    final rawAuthor = _optional('${prefix}Author', row);
     final author = bind(
       'author',
       bookLabel(
-        _optional(
-          '${prefix}Author',
-          row,
-        ).replaceFirst(RegExp(r'^作\s*者\s*[:：]\s*'), ''),
+        novel
+            ? rawAuthor.replaceAll(_author, '')
+            : rawAuthor.replaceFirst(RegExp(r'^作\s*者\s*[:：]\s*'), ''),
       ),
     );
-    final text = source.kind == BookKind.text;
+    final originalLabels = novel
+        ? [
+            if (title != name) name,
+            if (author != bookLabel(rawAuthor)) bookLabel(rawAuthor),
+          ].join(' · ')
+        : '';
     final kinds = text
         ? _kinds(rules['${prefix}Category'] ?? '', row)
         : const <String>[];
@@ -675,6 +692,8 @@ final class _LegadoEvaluation {
       bookCoverAddress(job.uri, _optional('${prefix}Cover', row, single: true)),
     );
     return (
+      title: title,
+      originalLabels: originalLabels,
       author: author,
       category: category,
       kinds: kinds.length > 1 ? kinds : const [],
@@ -784,9 +803,12 @@ final class _LegadoEvaluation {
         Book(
           source.id,
           source.kind,
-          title.isEmpty ? (job.book?.title ?? source.name) : title,
+          fields.title.isEmpty
+              ? (job.book?.title ?? source.name)
+              : fields.title,
           fields.author,
           source.requestTarget(job.uri),
+          alternateLabels: fields.originalLabels,
           request: job.address,
           description: fields.description,
           cover: fields.cover,

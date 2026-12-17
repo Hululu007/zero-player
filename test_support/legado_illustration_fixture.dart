@@ -241,7 +241,8 @@ Future<void> checkLegadoIllustrations() async {
               '/book' => '<li><a href="/one/start">章节</a></li>',
               '/one/start' =>
                 '<div id="content">正文$revision<img data-src="a.png" src="bad.png"><img src="a.png"><img src="https://other.example/off.png"><p>中段</p>广告开头<img src="ad.png"></div><a href="/two/end">下一页</a>',
-              '/two/end' => '<div id="content">广告结尾<img src="b.png">结尾</div>',
+              '/two/end' =>
+                '<div id="content">广告结尾<img data-srcset="https://other.example/off.png 1x, b.png 2x, ignored.png 3x" src="placeholder.png">结尾</div>',
               _ => '',
             });
           }
