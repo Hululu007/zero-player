@@ -3,6 +3,14 @@ part of 'book_detail_page.dart';
 const _catalogPageSize = 120;
 
 extension _BookDetailCatalog on _BookDetailPageState {
+  Future<void> _load(CancellationToken token, {bool refresh = false}) =>
+      withBookPagePrompt(
+        context,
+        _books,
+        _book.sourceId,
+        () => _loadBook(token, refresh),
+      );
+
   Widget _chapter(BookChapter chapter) {
     final task = _downloadTask;
     final details = [

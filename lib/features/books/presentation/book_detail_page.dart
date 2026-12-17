@@ -293,18 +293,7 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
     }
   }
 
-  Future<void> _load(CancellationToken token, {bool refresh = false}) =>
-      withBookPagePrompt(
-        context,
-        _books,
-        _book.sourceId,
-        () => _loadBook(token, refresh: refresh),
-      );
-
-  Future<void> _loadBook(
-    CancellationToken token, {
-    required bool refresh,
-  }) async {
+  Future<void> _loadBook(CancellationToken token, bool refresh) async {
     // Detail policy must settle before showing cached titles or starting a
     // chapter request. Local metadata can be read while it settles.
     final book = _book;
