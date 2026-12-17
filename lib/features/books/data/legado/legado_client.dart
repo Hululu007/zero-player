@@ -266,6 +266,7 @@ final class LegadoBookClient {
     int page = 1,
     Uri? bookAddress,
     void Function(BookSource)? authorizeScriptSearch,
+    LegadoPageSink? onSearchPage,
     bool allowDiscoveryNetworkExpansion = true,
   }) async {
     final spec = source.legado!;
@@ -290,6 +291,7 @@ final class LegadoBookClient {
         source,
         bookAddress,
         token,
+        onSearchPage: onSearchPage,
         allowNetworkExpansion: allowDiscoveryNetworkExpansion,
       );
     }
@@ -330,6 +332,7 @@ final class LegadoBookClient {
       page: page,
       variables: searchVariables,
       session: session,
+      onSearchPage: discovery ? null : onSearchPage,
       discovery: discovery,
       allowDiscoveryNetworkExpansion:
           !discovery || allowDiscoveryNetworkExpansion,
@@ -363,6 +366,7 @@ final class LegadoBookClient {
     required bool discovery,
     required Map<String, String> variables,
     LegadoSearchSession? session,
+    LegadoPageSink? onSearchPage,
     bool allowDiscoveryNetworkExpansion = true,
   }) async {
     Future<Document> fetch(BookSource site) => _fetch(
@@ -386,7 +390,7 @@ final class LegadoBookClient {
         document.uri,
         LegadoOperation.books,
         input: document.legadoText,
-        address: request.reference,
+        address: _resultReference(source, request, document),
         variables: variables,
         query: query,
         page: page,
@@ -395,44 +399,13 @@ final class LegadoBookClient {
       token,
       allowDiscoveryNetworkExpansion: allowDiscoveryNetworkExpansion,
     );
+    _offerSearchPage(source, request, document, parsed.books, onSearchPage);
     return (
       uri: document.uri,
       books: parsed.books,
       links: parsed.links,
       variables: parsed.variables,
     );
-  }
-
-  Future<List<Book>> _openAddress(
-    BookSource source,
-    Uri address,
-    CancellationToken token, {
-    bool allowNetworkExpansion = true,
-  }) async {
-    if (!source.acceptsBookAddress(address)) return [];
-    final safe = source.requestTarget(address);
-    final match = await _run(
-      LegadoJob(source, safe, LegadoOperation.matchBookUrl),
-      token,
-    );
-    if (!match.matches) return [];
-    final request = LegadoRequest.parse(source, source.endpoint, '$safe');
-    final document = await _fetch(
-      source,
-      request,
-      token,
-      allowRedirects: allowNetworkExpansion,
-    );
-    return (await _run(
-      LegadoJob(
-        source,
-        document.uri,
-        LegadoOperation.details,
-        input: document.legadoText,
-      ),
-      token,
-      allowDiscoveryNetworkExpansion: allowNetworkExpansion,
-    )).books;
   }
 
   Future<List<BookChapter>> chapters(
@@ -683,17 +656,26 @@ final class LegadoBookClient {
     CancellationToken token, {
     BookRequestGuard? requestGuard,
     void Function(LegadoDetailPage)? onPage,
+    LegadoDetailPage? searchPage,
   }) async {
     final rules = source.legado!.rules;
-    if (!rules.keys.any((key) => key.startsWith('info'))) return book;
+    if (!rules.keys.any((key) => key.startsWith('info'))) {
+      if (searchPage != null &&
+          (source.legado!.evaluationRules['preUpdateJs'] ?? '').isEmpty) {
+        onPage?.call(searchPage);
+      }
+      return book;
+    }
     final request = _stored(source, book.uri, book.request);
-    final document = await _fetch(
-      source,
-      request,
-      token,
-      book: book,
-      requestGuard: requestGuard,
-    );
+    final document =
+        searchPage?._take(source, book, request, requestGuard, token) ??
+        await _fetch(
+          source,
+          request,
+          token,
+          book: book,
+          requestGuard: requestGuard,
+        );
     final result = await _run(
       LegadoJob(
         source,

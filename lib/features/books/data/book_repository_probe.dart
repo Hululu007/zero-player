@@ -55,12 +55,14 @@ extension _BookRepositoryProbe on BooksRepository {
       var status = '';
       var stage = '搜索';
       try {
+        LegadoDetailPage? searchPage;
         final books = await _booksWithDiscoveryPolicy(
           source,
           query,
           token,
           bookAddress: _bookAddress(query),
           reviewedSearch: reviewedSearch,
+          onSearchPage: (book, page) => searchPage = page,
           allowDisabled: true,
         );
         final book = books.where(bookAllowed).firstOrNull;
@@ -79,6 +81,7 @@ extension _BookRepositoryProbe on BooksRepository {
           book,
           token,
           authorizeObservation,
+          searchPage,
           (page) => probePage = page,
         );
         if (!bookAllowed(details)) throw const ContentBlocked();
@@ -139,8 +142,11 @@ extension _BookRepositoryProbe on BooksRepository {
     Book book,
     CancellationToken token,
     void Function() authorize,
+    LegadoDetailPage? searchPage,
     void Function(LegadoDetailPage) onPage,
   ) async {
+    final reuse =
+        SourceCertificate.current == null && !store.vault.isPrivate(book.id);
     final details = await _withBookRequestGuard(
       source,
       book,
@@ -150,10 +156,8 @@ extension _BookRepositoryProbe on BooksRepository {
         book,
         active,
         requestGuard: guard,
-        onLegadoPage:
-            SourceCertificate.current == null && !store.vault.isPrivate(book.id)
-            ? onPage
-            : null,
+        searchPage: reuse ? searchPage : null,
+        onLegadoPage: reuse ? onPage : null,
       ),
       allowDisabled: true,
     );

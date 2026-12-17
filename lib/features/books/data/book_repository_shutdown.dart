@@ -56,6 +56,8 @@ Future<void> _closeBooksRepository(BooksRepository books) async {
   });
   await step(() => books.policy.removeListener(books._coverPolicyChanged));
   books._scriptMemory.clear();
+  books._searchPages.clear();
+  books._detailPages.clear();
   await step(() => books.policy.removeListener(books._discoveryPolicyChanged));
   await step(
     () => books._sourceRiskChanges.removeListener(books._discoveryRiskChanged),

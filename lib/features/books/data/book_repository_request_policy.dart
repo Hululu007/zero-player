@@ -6,35 +6,39 @@ typedef _DirectTextLinks = ({
   BookDownloadLease lease,
 });
 
-/// A page only travels between two consecutive operations on the same
-/// cancellation token. The client also checks book identity, source and URL.
-final class _DetailPages {
+/// A search result can be opened under a new request token. Its page belongs
+/// to that exact Book object. Details and TOC share the opening token instead.
+final class _PendingBookPages<K extends Object> {
+  _PendingBookPages(this.limit);
+  final int limit;
   final _pending =
-      <
-        CancellationToken,
+      Map<
+        K,
         ({
           LegadoDetailPage page,
           BookDownloadLease lease,
           void Function() detach,
         })
-      >{};
+      >.identity();
+
   void offer(
+    K key,
     CancellationToken token,
     LegadoDetailPage page,
     BookDownloadLease lease,
   ) {
     token.check();
-    take(token);
-    if (_pending.length >= 2) take(_pending.keys.first);
-    _pending[token] = (
+    take(key);
+    if (_pending.length >= limit) take(_pending.keys.first);
+    _pending[key] = (
       page: page,
       lease: lease,
-      detach: token.listen(() => take(token)),
+      detach: token.listen(() => take(key)),
     );
   }
 
-  LegadoDetailPage? take(CancellationToken token, [BookDownloadLease? lease]) {
-    final item = _pending.remove(token);
+  LegadoDetailPage? take(K key, [BookDownloadLease? lease]) {
+    final item = _pending.remove(key);
     item?.detach();
     return item?.lease == lease ? item?.page : null;
   }
@@ -224,15 +228,16 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
         }
       }
 
+      final searchPage = _searchPages.take(book, downloadGuard.lease());
+      final reuse = _canPassDetails(source, book);
       LegadoDetailPage? page;
       final result = await client.details(
         source,
         book,
         active,
         requestGuard: guard,
-        onLegadoPage: _canPassDetails(source, book)
-            ? (value) => page = value
-            : null,
+        searchPage: reuse ? searchPage : null,
+        onLegadoPage: reuse ? (value) => page = value : null,
       );
       authorizeObservation();
       await _bookPolicy.rememberMetadata(
@@ -253,7 +258,7 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
       }
       authorizeObservation();
       if (page != null && _canPassDetails(source, result)) {
-        _detailPages.offer(token, page!, downloadGuard.lease());
+        _detailPages.offer(token, token, page!, downloadGuard.lease());
       }
       return result;
     });

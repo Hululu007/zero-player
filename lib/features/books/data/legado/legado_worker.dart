@@ -517,12 +517,20 @@ final class _LegadoEvaluation {
       if (name.isEmpty) continue;
       final fields = _bookFields(prefix, row, name);
       final linkRule = '${prefix}Link';
-      final link = (rules[linkRule] ?? '').isEmpty
-          ? job.address.isEmpty
-                ? '${job.uri}'
-                : job.address
-          : _link(linkRule, row);
-      if (link.isEmpty) continue;
+      final declared = (rules[linkRule] ?? '').isNotEmpty;
+      var link = declared ? _link(linkRule, row) : '';
+      if (link.isEmpty) {
+        // An exact search hit can contain the book itself instead of a link.
+        // Do not turn unrelated list rows or a search-only host into a book.
+        if (externalSearch ||
+            declared &&
+                (job.discovery ||
+                    rows.length != 1 ||
+                    source.kind != BookKind.text)) {
+          continue;
+        }
+        link = job.address.isEmpty ? '${job.uri}' : job.address;
+      }
       // The search-only site cannot become a reading endpoint. Interpret
       // relative book links at the original source, validate all absolutes.
       final request = _request(

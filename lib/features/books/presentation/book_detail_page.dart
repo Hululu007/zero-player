@@ -299,7 +299,7 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
     final book = _book;
     final downloadGeneration = _downloadGeneration;
     final (allowed, existing, rawPlan) = await (
-      _loadDetails(token),
+      _loadDetails(token, refresh),
       _books.store.entry(book),
       _books.store.readBookValue(book, 'books_download:${book.id}'),
     ).wait;
@@ -378,14 +378,14 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
     if (catalogError case final Object error) throw error;
   }
 
-  Future<bool> _loadDetails(CancellationToken token) async {
+  Future<bool> _loadDetails(CancellationToken token, bool refresh) async {
     if (_local) return true;
     if (mounted) setState(() => _checkingDetails = true);
     try {
       final details = await _books.withTemporarySourceCertificate(
         _book.sourceId,
         _temporaryCertificate,
-        () => _books.details(_book, token),
+        () => _books.details(_book, token, refresh: refresh),
       );
       token.check();
       if (!mounted) return false;

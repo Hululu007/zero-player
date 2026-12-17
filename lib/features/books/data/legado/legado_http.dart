@@ -1,7 +1,9 @@
 part of 'legado_client.dart';
 
-/// Only the successful details path can create this value. It is never
-/// serialized with a Book or exposed to JavaScript or the response cache.
+typedef LegadoPageSink = void Function(Book book, LegadoDetailPage page);
+
+/// A single-use response handed from search to details or details to TOC.
+/// HTML never becomes part of a Book, a script variable or the disk cache.
 final class LegadoDetailPage {
   LegadoDetailPage._(BookSource source, this._book, this._document)
     : _fingerprint = bookDownloadSourceFingerprint(source);
@@ -38,6 +40,79 @@ final class LegadoDetailPage {
 }
 
 extension _LegadoHttp on LegadoBookClient {
+  Future<List<Book>> _openAddress(
+    BookSource source,
+    Uri address,
+    CancellationToken token, {
+    bool allowNetworkExpansion = true,
+    LegadoPageSink? onSearchPage,
+  }) async {
+    if (!source.acceptsBookAddress(address)) return [];
+    final safe = source.requestTarget(address);
+    final match = await _run(
+      LegadoJob(source, safe, LegadoOperation.matchBookUrl),
+      token,
+    );
+    if (!match.matches) return [];
+    final request = LegadoRequest.parse(source, source.endpoint, '$safe');
+    final document = await _fetch(
+      source,
+      request,
+      token,
+      allowRedirects: allowNetworkExpansion,
+    );
+    final books = (await _run(
+      LegadoJob(
+        source,
+        document.uri,
+        LegadoOperation.details,
+        input: document.legadoText,
+      ),
+      token,
+      allowDiscoveryNetworkExpansion: allowNetworkExpansion,
+    )).books;
+    _offerSearchPage(source, request, document, books, onSearchPage);
+    return books;
+  }
+
+  // A redirect ends the original request. The returned URL cannot inherit
+  // the original form, request headers, or URL rewrite script.
+  String _resultReference(
+    BookSource source,
+    LegadoRequest request,
+    Document page,
+  ) => source.kind == BookKind.text && request.uri != page.uri
+      ? ''
+      : request.reference;
+
+  void _offerSearchPage(
+    BookSource source,
+    LegadoRequest request,
+    Document document,
+    List<Book> books,
+    LegadoPageSink? offer,
+  ) {
+    if (offer == null ||
+        source.kind != BookKind.text ||
+        source.format != BookFormat.html ||
+        source.legado!.webFile ||
+        request.zip ||
+        document.statusCode != 200 ||
+        request.uri.origin != source.endpoint.origin ||
+        document.uri.origin != source.endpoint.origin ||
+        document.bytes.isEmpty ||
+        document.bytes.length > 2 * 1024 * 1024) {
+      return;
+    }
+    final ref = _resultReference(source, request, document);
+    for (final book in books) {
+      if (book.uri == document.uri && book.request == ref) {
+        offer(book, LegadoDetailPage._(source, book, document));
+        return;
+      }
+    }
+  }
+
   void _requireResponseScript(BookSource site, BookSource owner, Uri target) {
     if (site.endpoint.origin != target.origin ||
         !identical(site, owner) ||

@@ -347,6 +347,9 @@ extension _BookRepositoryDiscovery on BooksRepository {
         ? Timer(const Duration(seconds: 12), request.cancel)
         : null;
     try {
+      final revision = _discoveryRevision;
+      final lease = downloadGuard.lease();
+      ({Book book, LegadoDetailPage page})? fromSearch;
       final found = await _booksWithDiscoveryPolicy(
         source,
         query,
@@ -355,8 +358,19 @@ extension _BookRepositoryDiscovery on BooksRepository {
         page: page,
         bookAddress: address,
         field: field,
+        onSearchPage: (book, page) => fromSearch = (book: book, page: page),
       );
       request.check();
+      if (fromSearch case final hit?) {
+        final book = hit.book;
+        if (revision == _discoveryRevision &&
+            lease == downloadGuard.lease() &&
+            found.any((item) => identical(item, book)) &&
+            _canPassDetails(source, book) &&
+            bookAllowed(book)) {
+          _searchPages.offer(book, parent, hit.page, lease);
+        }
+      }
       return found;
     } on RequestCancelled {
       if (!parent.isCancelled && deadline != null && !deadline.isActive) {
@@ -482,6 +496,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
     Uri? bookAddress,
     bool allowDisabled = false,
     BookSourceEntry? reviewedSearch,
+    LegadoPageSink? onSearchPage,
     BookSearchField field = BookSearchField.all,
   }) async {
     final isDiscovery =
@@ -526,6 +541,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
           source,
           query,
           lease.token,
+          onSearchPage: onSearchPage,
           page: page,
           authorizeScriptSearch: authorize,
         );
@@ -542,6 +558,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
         source,
         query,
         cancellation,
+        onSearchPage: onSearchPage,
         page: page,
         bookAddress: bookAddress,
       );
@@ -568,6 +585,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
           source,
           query,
           lease.token,
+          onSearchPage: onSearchPage,
           bookAddress: bookAddress,
           allowDiscoveryNetworkExpansion: !policy.filterAdult,
         );
@@ -607,6 +625,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
           source,
           query,
           lease.token,
+          onSearchPage: onSearchPage,
           category: selection.selected,
           page: page,
           bookAddress: bookAddress,
@@ -738,6 +757,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
   void _invalidateDiscovery() {
     _discoveryRevision++;
     _discoveryCursors.clear();
+    _searchPages.clear();
     _detailPages.clear();
     for (final token in _discoveryTokens.keys.toList()) {
       token.cancel();

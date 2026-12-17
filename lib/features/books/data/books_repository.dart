@@ -74,7 +74,7 @@ import 'book_catalog_rebuild.dart';
 import 'book_catalog_window.dart';
 import 'local_book_library.dart';
 import 'legado/legado_encoding.dart';
-import 'legado/legado_client.dart' show LegadoDetailPage;
+import 'legado/legado_client.dart' show LegadoDetailPage, LegadoPageSink;
 import 'legado/legado_content_batch.dart';
 import 'book_legado_cache.dart';
 import 'legado/legado_cookies.dart';
@@ -299,7 +299,8 @@ final class BooksRepository {
   downloadText;
   final bool Function()? allowAggregateCertificateExceptions;
   final _directText = <String, _DirectTextLinks>{};
-  final _detailPages = _DetailPages();
+  final _searchPages = _PendingBookPages<Book>(4);
+  final _detailPages = _PendingBookPages<CancellationToken>(2);
   late final _scriptMemory = LegadoMemory(
     storage: (source) =>
         BookLegadoCache(store.db, source, bookSitePolicySnapshot(policy)),
@@ -854,8 +855,13 @@ final class BooksRepository {
     return _withContentTitles(book, fresh, token);
   }
 
-  Future<Book> details(Book book, CancellationToken token) async {
+  Future<Book> details(
+    Book book,
+    CancellationToken token, {
+    bool refresh = false,
+  }) async {
     token.check();
+    if (refresh) _searchPages.take(book);
     final observation = book.sourceId == 'local'
         ? null
         : _bookPolicy.startObservation(book.id);
