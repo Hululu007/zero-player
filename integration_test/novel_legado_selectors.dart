@@ -108,7 +108,105 @@ void _scriptFieldCases() {
   );
 }
 
+void _jsonRowDownload() {
+  testWidgets(
+    'JSON wrapper search and tuple pages retain row identity through offline download',
+    (_) async {
+      const host = 'nested.fixture.example';
+      final source = parseBookSourceRecord({
+        'bookSourceName': '分组目录',
+        'bookSourceUrl': 'https://$host',
+        'searchUrl': '/find?key={{key}}',
+        'ruleSearch': {
+          'bookList': 'data||data.books',
+          'name': 'title@put:{bid:bookId}',
+          'author': 'author',
+          'bookUrl': '/book/@get:{bid}',
+        },
+        'ruleBookInfo': {
+          'init': r"$.data['title','intro','url']",
+          'name': 'title',
+          'intro': 'intro',
+          'tocUrl': 'url',
+        },
+        'ruleToc': {
+          'chapterList': r'$.data||$.data.rows[*]',
+          'chapterName': r'$[0]',
+          'chapterUrl': r'$[1]',
+          'nextTocUrl': r'$.more',
+        },
+        'ruleContent': {
+          'content': r'''@js:
+          const chapterInfo=java.getElement("$.data['title','id']");
+          const parts=java.getElements("data||data.parts");
+          const rows=java.getElements("$.data.parts[*]['text','type']");
+          if (chapterInfo.title !== title || 'other' in chapterInfo ||
+              parts.size() !== 2 || rows.size() !== 2 ||
+              rows.get(0).text !== parts.get(0).text || 'extra' in rows.first())
+              throw Error("JSON row structure");
+          rows.map(row=>row.text).join("<br>")''',
+        },
+      });
+      final paths = <String>[];
+      await _verifySelectorDownload(host, source, (req) async {
+        final path = req.uri.path;
+        paths.add(path);
+        final title = path == '/first' ? '第一章' : '第二章';
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(
+          jsonEncode(switch (path) {
+            '/find' => {
+              'data': {
+                'title': '春秋推荐',
+                'bookId': 9,
+                'books': [
+                  {'title': '春秋', 'author': '甲', 'bookId': 5},
+                ],
+              },
+            },
+            '/book/5' => {
+              'data': {'title': '春秋', 'intro': '故事简介', 'url': '/toc'},
+            },
+            '/toc' => {
+              'data': {
+                'rows': [
+                  ['第一章', '/first'],
+                ],
+              },
+              'more': '/more',
+            },
+            '/more' => {
+              'data': [
+                ['第二章', '/second'],
+              ],
+            },
+            '/first' || '/second' => {
+              'data': {
+                'title': title,
+                'id': 1,
+                'other': '其他字段',
+                'parts': [
+                  {'text': '$title正文', 'type': 1, 'extra': '广告'},
+                  {'text': '末段', 'type': 2},
+                ],
+              },
+            },
+            _ => {'error': 'unexpected'},
+          }),
+        );
+        await req.response.close();
+      });
+      expect(
+        paths,
+        containsAll(['/find', '/book/5', '/toc', '/more', '/first', '/second']),
+      );
+      expect(paths, isNot(contains('/book/9')));
+    },
+  );
+}
+
 void _legadoSelectors() {
+  _jsonRowDownload();
   _scriptFieldCases();
   _scriptSelectors();
   _detailRequests();

@@ -175,4 +175,66 @@ void main() {
       expect(r.detailScope(r'$.groups[0].parts.first()', r.root), 1);
     },
   );
+
+  test(
+    'terminal property selections preserve one map per book or chapter',
+    () async {
+      final s = _source(
+        search: r"$.data[*]['bookId','title']",
+        chapters: r"$..['title','id']",
+      );
+      final page = await _parse(s, LegadoOperation.books, {
+        'data': [
+          {'bookId': 81, 'title': '春秋', 'author': '不选取'},
+          {'title': '山川', 'bookId': 42, 'author': '不选取'},
+        ],
+      });
+      expect(page.books.map((b) => b.title), ['春秋', '山川']);
+      expect(page.books.map((b) => b.author), ['', '']);
+      expect(page.books.map((b) => b.uri.path), [
+        '/api/book/81',
+        '/api/book/42',
+      ]);
+      final chapters = await _parse(s, LegadoOperation.toc, {
+        'title': '目录',
+        'items': [
+          {'title': '起', 'id': 3},
+          {'id': 7},
+          {
+            'sections': [
+              {'id': 9, 'title': '落'},
+            ],
+          },
+        ],
+      });
+      expect(chapters.chapters.map((c) => c.uri.path), [
+        '/chapter/3',
+        '/chapter/9',
+      ]);
+    },
+  );
+
+  test(
+    'quoted commas, explicit nulls and missing fields in JSON projections',
+    () {
+      final source = _source();
+      final rules = LegadoRules(
+        source,
+        source.endpoint,
+        '{"info":{"id":6,"a,b":"江","meta[1]":"水","empty":null}}',
+      );
+      const path = r'''$.info["meta[1]","a,b","empty","missing"]''';
+      expect(rules.detailScope(path, rules.root), {
+        'meta[1]': '水',
+        'a,b': '江',
+        'empty': null,
+      });
+      expect(
+        rules.field(path, rules.root),
+        '{"meta[1]":"水","a,b":"江","empty":null}',
+      );
+      expect(rules.elements(path, rules.root), isEmpty);
+      expect(rules.field(r"$.info['a,b']", rules.root), '江');
+    },
+  );
 }

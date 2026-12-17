@@ -1,5 +1,7 @@
 import 'package:json_path/json_path.dart';
 
+import 'legado_rule_tokens.dart';
+
 final _prefix = RegExp(r'^@json:', caseSensitive: false);
 final _method = RegExp(r'\.(length|size|first|last|keys)\(\)$');
 final _number = RegExp(r'\.(-?(?:0|[1-9]\d*))(?=[.\[]|$)');
@@ -60,7 +62,72 @@ String _normalize(String raw) {
   return result.toString();
 }
 
-typedef _Query = ({JsonPath path, String? method, bool plural});
+typedef _Query = ({
+  JsonPath path,
+  String? method,
+  bool plural,
+  _Projection? projection,
+});
+
+// Jayway combines a final selection of named properties into a map.
+// Numeric unions, ranges, and properties followed by more path segments
+// are ordinary JSONPath operations.
+final class _Projection {
+  _Projection(this.prefix, this.parent, this.keys, this.recursive);
+  final String prefix;
+  final JsonPath parent;
+  final Set<String> keys;
+  final bool recursive;
+
+  static const _key = r'''(?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")''';
+  static final _suffix = RegExp(
+    r'\[\s*' + _key + r'(?:\s*,\s*' + _key + r')+\s*\]$',
+  );
+  static final _quoted = RegExp(_key);
+
+  static _Projection? parse(String rule) {
+    if (!rule.endsWith(']') || !rule.contains(',')) return null;
+    final suffix = _suffix.firstMatch(rule);
+    if (suffix == null) return null;
+    final keys = <String>{};
+    for (final m in _quoted.allMatches(suffix[0]!)) {
+      final key = legadoStringLiteral(m[0]!);
+      if (key == null) throw const LegadoJsonSyntax();
+      keys.add(key);
+    }
+    final prefix = rule.substring(0, suffix.start);
+    final recursive = prefix.endsWith('..');
+    final base = recursive ? prefix.substring(0, prefix.length - 2) : prefix;
+    final path = base.isEmpty ? r'$' : _normalize(base);
+    return _Projection(prefix, JsonPath(path), keys, recursive);
+  }
+
+  Iterable<Object?> read(Object? data) sync* {
+    final stack = [parent.readValues(data).iterator];
+    while (stack.isNotEmpty) {
+      final it = stack.last;
+      if (!it.moveNext()) {
+        stack.removeLast();
+        continue;
+      }
+      final value = it.current;
+      if (value is Map) {
+        // Recursive descent selects only objects with every requested
+        // property. A direct selection simply omits missing properties.
+        if (!recursive ||
+            (value.length >= keys.length && keys.every(value.containsKey))) {
+          yield {
+            for (final k in keys)
+              if (value.containsKey(k)) k: value[k],
+          };
+        }
+        if (recursive) stack.add(value.values.iterator);
+      } else if (recursive && value is List) {
+        stack.add(value.iterator);
+      }
+    }
+  }
+}
 
 /// A directory can apply the same name and URL expressions thousands of times.
 final class LegadoJsonPaths {
@@ -71,13 +138,16 @@ final class LegadoJsonPaths {
     final suffix = _method.firstMatch(normalized);
     if (suffix != null) normalized = normalized.substring(0, suffix.start);
     try {
+      final raw = rule.replaceFirst(_prefix, '').trim();
+      final projection = _Projection.parse(raw);
       return (
+        projection: projection,
         path: JsonPath(normalized),
         method: suffix?[1],
         // Inspect the source path, before rewriting a dot-number as a
         // key/index union. Quoted punctuation does not change cardinality.
         plural: _segments
-            .allMatches(rule.replaceFirst(_prefix, ''))
+            .allMatches(projection?.prefix ?? raw)
             .any((m) => m[1] != null),
       );
     } on FormatException {
@@ -113,7 +183,7 @@ final class LegadoJsonPaths {
   // particular, a wildcard over volumes does not collapse the volumes
   // before computing each volume's chapter count.
   Iterable<Object?> _matches(_Query query, Object? data, int limit) {
-    final values = query.path.readValues(data);
+    final values = query.projection?.read(data) ?? query.path.readValues(data);
     if (query.method == null) return values;
     return values.map(
       (value) => switch (query.method) {
