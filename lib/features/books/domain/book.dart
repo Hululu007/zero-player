@@ -364,6 +364,7 @@ final class BookSource {
           legado?.usesRuleCipher == true ||
           legado?.readsResponses == true ||
           legado?.asksBrowser == true ||
+          legado?.usesCache == true ||
           legado?.sharesVariable == true ||
           legado?.readsNavigation == true ||
           legado?.sharesSearch == true);

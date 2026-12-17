@@ -16,6 +16,7 @@ import 'legado_encoding.dart';
 import 'legado_illustrations.dart';
 import 'legado_ajax_batch.dart';
 import 'legado_memory.dart';
+import 'legado_cache.dart';
 import '../book_download_retry.dart';
 import '../book_request_guard.dart';
 import '../book_resource_limits.dart';
@@ -38,6 +39,7 @@ import 'yuque_book_list.dart';
 part 'legado_downloads.dart';
 part 'legado_web_file.dart';
 part 'legado_web_calls.dart';
+part 'legado_state.dart';
 
 final class LegadoBookClient {
   const LegadoBookClient(
@@ -1106,13 +1108,14 @@ final class LegadoBookClient {
         chapter: job.chapter,
       );
     }
-    LegadoSourceMemory? memory() =>
-        allowDiscoveryNetworkExpansion && job.source.legado!.sharesVariable
-        ? scriptMemory?.call(job.source, job.book)
-        : null;
-    final shared = memory();
+    final state = await _LegadoState.open(
+      this,
+      job,
+      token,
+      allowDiscoveryNetworkExpansion,
+    );
     final documents = <String, String>{
-      if (shared != null) '\x00source': shared.value,
+      if (state.variable != null) '\x00source': state.variable!,
     };
     final rendered = <Uri, Document>{};
     final batch = LegadoAjaxBatch();
@@ -1128,13 +1131,12 @@ final class LegadoBookClient {
           token,
           allowRuleCipher: allowed,
           replayIds: replayIds,
-          onSourceUpdate: (value) {
-            if (shared != null && identical(memory(), shared)) {
-              shared.value = value;
-            }
-          },
+          onSourceUpdate: (value) => state.update = value,
+          cache: state.frame,
+          onCacheUpdate: (value) => state.result = value,
         );
         if (allowed && !cipherApproved()) throw const RequestCancelled();
+        await state.publish();
         return page;
       } on LegadoNeedsDocument catch (pending) {
         if (!allowDiscoveryNetworkExpansion) {

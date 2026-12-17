@@ -75,6 +75,7 @@ import 'book_catalog_window.dart';
 import 'local_book_library.dart';
 import 'legado/legado_encoding.dart';
 import 'legado/legado_content_batch.dart';
+import 'book_legado_cache.dart';
 import 'legado/legado_memory.dart';
 import 'qidian_catalog.dart';
 import 'ximalaya_audio_client.dart';
@@ -300,7 +301,10 @@ final class BooksRepository {
         String,
         ({List<Uri> links, String fingerprint, BookDownloadLease lease})
       >{};
-  final _scriptMemory = LegadoMemory();
+  late final _scriptMemory = LegadoMemory(
+    storage: (source) =>
+        BookLegadoCache(store.db, source, bookSitePolicySnapshot(policy)),
+  );
   late final client = BookClient(
     DocumentClient(_http, sourceCertificates: true),
     parallelismProvider: () => parallelism,

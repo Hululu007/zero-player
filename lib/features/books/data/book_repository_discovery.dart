@@ -665,6 +665,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
     final snapshot = bookSitePolicySnapshot(policy);
     if (snapshot == _discoveryPolicySnapshot) return;
     _discoveryPolicySnapshot = snapshot;
+    _scriptMemory.clear();
     _invalidateDiscovery();
   }
 

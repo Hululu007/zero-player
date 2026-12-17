@@ -206,6 +206,20 @@ const java = (() => {
     legadoCodecBridge +
     r'''),
     ...(batch ? {cacheContent} : {}),
+    cache: Object.freeze({
+      get: (key,onlyDisk=false) => request('cache','get',[String(key),!!onlyDisk]),
+      getInt: key=>request('cache','getInt',[String(key)]),
+      getLong: key=>request('cache','getLong',[String(key)]),
+      getFloat: key=>request('cache','getFloat',[String(key)]),
+      getDouble: key=>request('cache','getDouble',[String(key)]),
+      put: (key,value,seconds=0)=>{request('cache','put',[String(key),String(value),Number(seconds)]);},
+      getFromMemory: key=>request('cache','getFromMemory',[String(key)]),
+      putMemory: (key,value)=>{request('cache','putMemory',[String(key),value,0]);},
+      deleteMemory: key=>{request('cache','deleteMemory',[String(key)]);},
+      getFile: key=>request('cache','getFile',[String(key)]),
+      putFile: (key,value,seconds=0)=>{request('cache','putFile',[String(key),String(value),Number(seconds)]);},
+      delete: key=>{request('cache','delete',[String(key)]);}
+    }),
     sourceRead: () => request('sourceRead','',null),
     sourceWrite: value => request('sourceWrite',value == null ? '' : String(value),null),
     ajaxAll: urls => {
@@ -274,7 +288,7 @@ const java = (() => {
 // No shared browser cookies are attached to source requests.
 const cookie = Object.freeze({removeCookie: () => ''});
 source.key = source.bookSourceUrl;
-const cache = Object.freeze({get: java.get, put: java.put});
+const cache = java.cache;
 source.getVariable = java.sourceRead;
 source.setVariable = java.sourceWrite;
 source.getKey = () => source.bookSourceUrl;
@@ -462,6 +476,7 @@ Object? _result(
   return switch (method) {
     'ajax' => documents[value] ?? (throw LegadoNeedsDocument(value)),
     'codec' ||
+    'cache' ||
     'sourceRead' ||
     'sourceWrite' ||
     'cacheContent' ||

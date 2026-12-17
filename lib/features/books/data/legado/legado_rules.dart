@@ -9,6 +9,7 @@ import '../../domain/legado_source.dart';
 import '../book_chapter_pages.dart';
 import '../book_html.dart';
 import 'legado_content_batch.dart';
+import 'legado_cache.dart';
 import 'legado_css.dart';
 import 'legado_rule_tokens.dart';
 import 'legado_script.dart';
@@ -32,6 +33,7 @@ final class LegadoRules {
     this.listLimit = 5000,
     this.chapterContent = false,
     this.han,
+    this.cache,
     LegadoScriptCodec? codec,
     Map<String, String> variables = const {},
   }) : _codec = codec ?? LegadoScriptCodec() {
@@ -98,6 +100,7 @@ final class LegadoRules {
   final int listLimit;
   final bool chapterContent;
   final LegadoHanText? han;
+  final LegadoCacheFrame? cache;
   int get _fieldLimit => chapterContent ? BookChapterPages.maxNodes + 1 : 5000;
 
   // Legado getStringList keeps the list as the input to a following
@@ -299,6 +302,13 @@ final class LegadoRules {
       documents: documents,
       select: (method, rule, data) {
         if (method == 'codec') return _codec(rule, data);
+        if (method == 'cache') {
+          final active = cache;
+          if (active == null || !source.legado!.usesCache) {
+            throw const FormatException('请在书源管理中确认本机缓存');
+          }
+          return active.invoke(rule, data);
+        }
         if (method == 'sourceRead') {
           return sourceUpdate ??
               documents['\x00source'] ??

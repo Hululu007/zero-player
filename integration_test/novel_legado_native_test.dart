@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:archive/archive.dart';
 import 'package:enough_convert/big5.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,6 +17,7 @@ import 'package:zero_player/features/books/application/legado_online_speech.dart
 import 'package:zero_player/features/books/data/book_download_coordinator.dart';
 import 'package:zero_player/features/books/data/legado/legado_browser.dart';
 import 'package:zero_player/features/books/data/legado/legado_client.dart';
+import 'package:zero_player/features/books/data/legado/legado_memory.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
 import 'package:zero_player/features/books/data/book_store.dart';
 import 'package:zero_player/features/books/data/books_repository.dart';
@@ -41,6 +43,7 @@ part 'novel_legado_reading_site.dart';
 part 'novel_legado_files.dart';
 part 'novel_legado_page_calls.dart';
 part 'novel_legado_big5.dart';
+part 'novel_legado_cache.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -166,6 +169,7 @@ void main() {
   _legadoFiles();
   _legadoPageCalls();
   _legadoBig5();
+  _legadoCache();
   _scriptConnections();
   _scriptCodecs();
   testWidgets(

@@ -215,6 +215,11 @@ final class LegadoSource {
           r'\bnextChapterUrl\b|\bbook\s*\.\s*(?:tocUrl|getTocUrl)\b',
         ).hasMatch,
       );
+  late final bool usesCache = _code.any(
+    RegExp(
+      r'\bcache\s*\.\s*(?:put(?:Memory|File)?|get(?:FromMemory|File|Int|Long|Float|Double)?|delete(?:Memory)?)\s*\(',
+    ).hasMatch,
+  );
   late final bool sharesVariable = _code.any(
     RegExp(r'\bsource\s*\.\s*(?:set|get)Variable\s*\(').hasMatch,
   );
@@ -258,6 +263,9 @@ final class LegadoSource {
     if (sharesSearch) yield '翻页时会在内存中复用同一次搜索的脚本变量';
     if (readsNavigation) {
       yield '正文脚本可在本次阅读中读取本站目录和下一章的公开地址，用于判断分页边界';
+    }
+    if (usesCache) {
+      yield '书源可在本机缓存搜索、分类和阅读数据。仅此书源可读，停用或替换后失效';
     }
     if (sharesVariable) {
       yield '脚本可在内存中暂存一项数据，供本书源后续搜索和阅读时使用';

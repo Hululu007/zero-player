@@ -13,6 +13,7 @@ import 'legado_web_page.dart';
 import '../book_chapter_pages.dart';
 import '../book_html.dart';
 import '../book_resource_limits.dart';
+import 'legado_cache.dart';
 import 'legado_chapter_scripts.dart';
 import 'legado_content_batch.dart';
 import 'legado_discovery.dart';
@@ -134,6 +135,8 @@ Future<LegadoPage> runLegadoJob(
   LegadoJob job,
   CancellationToken token, {
   void Function(String)? onSourceUpdate,
+  LegadoCacheFrame? cache,
+  void Function(LegadoCacheFrame)? onCacheUpdate,
   bool allowRuleCipher = false,
   List<String>? replayIds,
 }) async {
@@ -170,6 +173,7 @@ Future<LegadoPage> runLegadoJob(
       table,
       allowRuleCipher && job.source.hasLegadoHelpers && spec.usesRuleCipher,
       replayIds ?? <String>[],
+      cache,
     ), onError: receiver.sendPort);
     final value = await result.future;
     token.check();
@@ -180,7 +184,8 @@ Future<LegadoPage> runLegadoJob(
       throw pending;
     }
     if (value is Exception) throw value;
-    if (value case (LegadoPage page, String? update)) {
+    if (value case (LegadoPage page, String? update, LegadoCacheFrame? frame)) {
+      if (frame != null) onCacheUpdate?.call(frame);
       if (update != null) onSourceUpdate?.call(update);
       return page;
     }
@@ -194,14 +199,15 @@ Future<LegadoPage> runLegadoJob(
 }
 
 void _work(
-  (SendPort, LegadoJob, (String, String), bool, List<String>) message,
+  (SendPort, LegadoJob, (String, String), bool, List<String>, LegadoCacheFrame?)
+  message,
 ) {
-  final (port, job, table, approved, ids) = message;
+  final (port, job, table, approved, ids, cache) = message;
   final codec = LegadoScriptCodec(approved: approved, ids: ids);
   Object result;
   try {
-    final evaluation = _LegadoEvaluation(job, table, codec);
-    result = (evaluation.run(), evaluation.evaluator.sourceUpdate);
+    final evaluation = _LegadoEvaluation(job, table, codec, cache);
+    result = (evaluation.run(), evaluation.evaluator.sourceUpdate, cache);
   } on LegadoNeedsDocument catch (error) {
     result = (error, codec.ids);
   } on BookChapterPageException catch (error) {
@@ -215,8 +221,12 @@ void _work(
 }
 
 final class _LegadoEvaluation {
-  _LegadoEvaluation(this.job, (String, String) table, LegadoScriptCodec codec)
-    : source = job.source,
+  _LegadoEvaluation(
+    this.job,
+    (String, String) table,
+    LegadoScriptCodec codec,
+    LegadoCacheFrame? cache,
+  ) : source = job.source,
       rules = job.source.legado!.evaluationRules,
       evaluator = LegadoRules(
         job.source,
@@ -224,6 +234,7 @@ final class _LegadoEvaluation {
         job.input,
         han: table == ('', '') ? null : LegadoHanText(table),
         codec: codec,
+        cache: cache,
         chapterContent:
             job.operation == LegadoOperation.content ||
             job.operation == LegadoOperation.contentTitle,
@@ -537,7 +548,7 @@ final class _LegadoEvaluation {
 
   bool get _needsInfo {
     final writes = RegExp(
-      r'@put:|\.\s*(?:put|putVariable|setVariable)\s*\(',
+      r'@put:|\.\s*(?:put|putMemory|putFile|putVariable|setVariable)\s*\(',
       caseSensitive: false,
     );
     final readsBook = RegExp(
@@ -770,6 +781,7 @@ final class _LegadoEvaluation {
           book: job.book,
           chapter: item,
           han: evaluator.han,
+          cache: evaluator.cache,
           documents: job.documents,
         );
         final clean = _cleanContent(body, part);

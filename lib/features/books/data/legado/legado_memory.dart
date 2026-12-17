@@ -4,12 +4,17 @@ import 'package:crypto/crypto.dart';
 
 import '../../domain/book.dart';
 import '../book_download_evidence.dart';
+import 'legado_cache.dart';
 
 /// One repository (or one explicitly reviewed probe). Replacing a rule or
 /// revoking access must not make the previous state available to a new rule.
 final class LegadoMemory {
+  LegadoMemory({this.storage});
+  final LegadoCacheStorage Function(BookSource)? storage;
   final _sources = <String, LegadoSourceMemory>{};
   (int, int)? _generation;
+
+  void clear() => _sources.clear();
 
   LegadoSourceMemory forSource(BookSource source, (int, int) generation) {
     if (_generation != generation) {
@@ -17,13 +22,20 @@ final class LegadoMemory {
       _generation = generation;
     }
     final key = bookDownloadSourceFingerprint(source);
-    final state = _sources.remove(key) ?? LegadoSourceMemory();
+    final state =
+        _sources.remove(key) ??
+        LegadoSourceMemory(
+          source.legado?.usesCache == true ? storage?.call(source) : null,
+        );
     if (_sources.length >= 64) _sources.remove(_sources.keys.first);
     return _sources[key] = state;
   }
 }
 
 final class LegadoSourceMemory {
+  LegadoSourceMemory([LegadoCacheStorage? storage])
+    : cache = LegadoCache(storage);
+  final LegadoCache cache;
   String value = '';
   final _queries = <String, _Query>{};
   final _directories = <String, Uri>{};
