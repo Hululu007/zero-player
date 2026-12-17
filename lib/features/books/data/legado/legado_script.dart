@@ -11,7 +11,8 @@ import 'legado_script_stub.dart'
     as engine;
 import 'legado_script_text.dart';
 
-Future<String> legadoHanTable() => engine.legadoHanTable();
+Future<String> legadoHanTable(bool traditional) =>
+    engine.legadoHanTable(traditional);
 
 final class LegadoNeedsDocument implements Exception {
   const LegadoNeedsDocument(
@@ -240,6 +241,7 @@ const java = (() => {
       dateText(Number(value)+Number(offset),pattern,true),
     toNumChapter: text => text == null ? null : request('number',String(text)),
     t2s: text => request('t2s',String(text),null),
+    s2t: text => request('s2t',String(text),null),
     encodeURI: (text,charset='utf-8') => request('encode',String(text),charset),
     decodeURI: (text,charset='utf-8') => request('decode',String(text),charset),
     strToBytes: (text,charset='utf-8') => request('strToBytes',String(text),charset),
@@ -464,6 +466,7 @@ Object? _result(
     'sourceWrite' ||
     'cacheContent' ||
     't2s' ||
+    's2t' ||
     'src' ||
     'row' ||
     'parse' ||

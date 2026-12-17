@@ -12,6 +12,7 @@ import '../../domain/legado_source.dart';
 import '../../domain/legado_web_options.dart';
 import '../book_chapter_pages.dart';
 import '../book_mixed_content.dart';
+import 'legado_encoding.dart';
 import 'legado_illustrations.dart';
 import 'legado_ajax_batch.dart';
 import 'legado_memory.dart';
@@ -85,7 +86,7 @@ final class LegadoBookClient {
         allowRedirects: allowDiscoveryNetworkExpansion,
       );
       token.check();
-      return parseKuwoCategories(document.text);
+      return parseKuwoCategories(document.legadoText);
     }
     final categories = <(String, String, String), LegadoCategory>{};
     Exception? failure;
@@ -368,7 +369,7 @@ final class LegadoBookClient {
         source,
         document.uri,
         LegadoOperation.books,
-        input: document.text,
+        input: document.legadoText,
         address: request.reference,
         variables: variables,
         query: query,
@@ -406,7 +407,7 @@ final class LegadoBookClient {
         source,
         document.uri,
         LegadoOperation.details,
-        input: document.text,
+        input: document.legadoText,
       ),
       token,
       allowDiscoveryNetworkExpansion: allowNetworkExpansion,
@@ -471,7 +472,7 @@ final class LegadoBookClient {
       for (final document in documents) {
         token.check();
         final page = index + (separateToc ? 0 : 1);
-        final html = document.text;
+        final html = document.legadoText;
         if (index == 0 && !articles) await onDetail?.call(document);
         if (page == 1 && !articles) tocUri = document.uri;
         final result = await _run(
@@ -642,7 +643,7 @@ final class LegadoBookClient {
         source,
         document.uri,
         LegadoOperation.details,
-        input: document.text,
+        input: document.legadoText,
         book: book,
         address: book.request,
       ),
@@ -777,7 +778,7 @@ final class LegadoBookClient {
           nextUri: permitted(navigation?.next),
           keepImages: keepImages,
           variables: variables,
-          input: document.text,
+          input: document.legadoText,
           page: page,
           book: book,
           chapter: chapter,
@@ -851,7 +852,7 @@ final class LegadoBookClient {
           tocUri: permitted(navigation?.toc),
           nextUri: permitted(navigation?.next),
           variables: variables,
-          input: first.text,
+          input: first.legadoText,
           book: book,
           chapter: chapter,
         ),
@@ -916,7 +917,7 @@ final class LegadoBookClient {
           source,
           document.uri,
           LegadoOperation.images,
-          input: document.text,
+          input: document.legadoText,
           page: page,
           book: book,
           chapter: chapter,
@@ -996,7 +997,7 @@ final class LegadoBookClient {
         source,
         document.uri,
         LegadoOperation.audio,
-        input: document.text,
+        input: document.legadoText,
         book: book,
         chapter: chapter,
       ),
@@ -1229,7 +1230,7 @@ final class LegadoBookClient {
             ? await fetch(job.source)
             : await session.load(request, fetch, helper: true, probe: probe);
         token.check();
-        documents[pending.key] = response.text;
+        documents[pending.key] = response.legadoText;
         if (approved(request.uri) && approved(response.uri)) {
           documents[pending.metadata] = legadoResponseMetadata(
             job.source,

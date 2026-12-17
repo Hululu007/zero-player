@@ -24,7 +24,11 @@ String encodeDocumentForm(Map<String, String> data, Encoding encoding) =>
           )
           .join('&');
 
-String decodeDocumentText(List<int> bytes, {String? contentType}) {
+String decodeDocumentText(
+  List<int> bytes, {
+  String? contentType,
+  Map<String, Encoding> extraCharsets = const {},
+}) {
   if (bytes.length >= 3 &&
       bytes[0] == 0xef &&
       bytes[1] == 0xbb &&
@@ -32,7 +36,8 @@ String decodeDocumentText(List<int> bytes, {String? contentType}) {
     return utf8.decode(bytes.sublist(3));
   }
   final charset = _charset(contentType ?? '') ?? _htmlCharset(bytes);
-  switch (charset?.toLowerCase().replaceAll('_', '-')) {
+  final normalized = charset?.toLowerCase().replaceAll('_', '-');
+  switch (normalized) {
     case 'utf8':
     case 'utf-8':
       return utf8.decode(bytes);
@@ -59,6 +64,8 @@ String decodeDocumentText(List<int> bytes, {String? contentType}) {
         return gbk.decode(bytes);
       }
     default:
+      final codec = extraCharsets[normalized];
+      if (codec != null) return codec.decode(bytes);
       throw FormatException('来源使用未支持的字符集：$charset');
   }
 }

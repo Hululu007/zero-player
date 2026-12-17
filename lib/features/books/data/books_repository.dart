@@ -73,6 +73,7 @@ import 'book_store.dart';
 import 'book_catalog_rebuild.dart';
 import 'book_catalog_window.dart';
 import 'local_book_library.dart';
+import 'legado/legado_encoding.dart';
 import 'legado/legado_content_batch.dart';
 import 'legado/legado_memory.dart';
 import 'qidian_catalog.dart';

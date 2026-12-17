@@ -139,11 +139,14 @@ Future<LegadoPage> runLegadoJob(
 }) async {
   token.check();
   final spec = job.source.legado!;
-  final needsTable =
-      job.address.contains('t2s') ||
-      spec.library.contains('t2s') ||
-      spec.evaluationRules.values.any((s) => s.contains('t2s'));
-  final table = needsTable ? await legadoHanTable() : '';
+  bool needs(String method) =>
+      job.address.contains(method) ||
+      spec.library.contains(method) ||
+      spec.evaluationRules.values.any((s) => s.contains(method));
+  final table = (
+    needs('t2s') ? await legadoHanTable(false) : '',
+    needs('s2t') ? await legadoHanTable(true) : '',
+  );
   token.check();
   final receiver = ReceivePort();
   final result = Completer<Object?>();
@@ -190,7 +193,9 @@ Future<LegadoPage> runLegadoJob(
   }
 }
 
-void _work((SendPort, LegadoJob, String, bool, List<String>) message) {
+void _work(
+  (SendPort, LegadoJob, (String, String), bool, List<String>) message,
+) {
   final (port, job, table, approved, ids) = message;
   final codec = LegadoScriptCodec(approved: approved, ids: ids);
   Object result;
@@ -210,14 +215,14 @@ void _work((SendPort, LegadoJob, String, bool, List<String>) message) {
 }
 
 final class _LegadoEvaluation {
-  _LegadoEvaluation(this.job, String table, LegadoScriptCodec codec)
+  _LegadoEvaluation(this.job, (String, String) table, LegadoScriptCodec codec)
     : source = job.source,
       rules = job.source.legado!.evaluationRules,
       evaluator = LegadoRules(
         job.source,
         job.uri,
         job.input,
-        han: table.isEmpty ? null : LegadoHanText(table),
+        han: table == ('', '') ? null : LegadoHanText(table),
         codec: codec,
         chapterContent:
             job.operation == LegadoOperation.content ||

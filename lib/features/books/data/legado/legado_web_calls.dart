@@ -47,7 +47,7 @@ extension _LegadoWebCalls on LegadoBookClient {
       allowRedirects: false,
     );
     check(page.uri, null);
-    return jsonEncode({'url': target.toString(), 'body': page.text});
+    return jsonEncode({'url': target.toString(), 'body': page.legadoText});
   }
 
   // Replay this one script invocation with a string result. Never inherit
@@ -118,6 +118,6 @@ extension _LegadoWebCalls on LegadoBookClient {
       requestGuard: check,
     );
     check(result.uri, null);
-    return result.text;
+    return result.legadoText;
   }
 }

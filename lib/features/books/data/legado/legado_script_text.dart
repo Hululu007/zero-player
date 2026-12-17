@@ -2,21 +2,29 @@ import 'dart:convert';
 
 import 'package:enough_convert/gbk.dart';
 
-/// First-candidate OpenCC character mapping from the existing search asset.
-/// Loaded only for jobs whose rules request a traditional-to-simple conversion.
+import 'legado_encoding.dart';
+
+/// Load each direction independently. Inverting a Chinese character table
+/// would choose the wrong variant for many-to-one mappings.
 final class LegadoHanText {
-  LegadoHanText(this.table);
+  LegadoHanText(this._tables);
 
-  final String table;
-  late final _mapping = {
-    for (final line in const LineSplitter().convert(table))
-      if (!line.startsWith('#') && line.runes.length == 2)
-        line.runes.first: line.runes.last,
-  };
+  final (String, String) _tables;
+  late final _simple = _read(_tables.$1);
+  late final _traditional = _read(_tables.$2);
 
-  String simplify(String input) {
+  static Map<int, int> _read(String table) {
     if (table.isEmpty) throw const FormatException('书源缺少繁简转换表');
-    return String.fromCharCodes(input.runes.map((r) => _mapping[r] ?? r));
+    return {
+      for (final line in const LineSplitter().convert(table))
+        if (!line.startsWith('#') && line.runes.length == 2)
+          line.runes.first: line.runes.last,
+    };
+  }
+
+  String convert(String input, {required bool traditional}) {
+    final mapping = traditional ? _traditional : _simple;
+    return String.fromCharCodes(input.runes.map((r) => mapping[r] ?? r));
   }
 }
 
@@ -68,7 +76,9 @@ Encoding _encoding(Object? name) => switch (name.toString().toLowerCase()) {
   'gbk' || 'gb2312' || 'gb-2312' || 'gb18030' || 'cp936' => gbk,
   'ascii' => ascii,
   'latin1' || 'iso-8859-1' => latin1,
-  _ => throw const FormatException('Legado 脚本使用未支持的字符集'),
+  _ =>
+    legadoCharsets[name.toString().toLowerCase().replaceAll('_', '-')] ??
+        (throw const FormatException('Legado 脚本使用未支持的字符集')),
 };
 
 String legadoByteText(List<int> bytes, Object? encoding) {

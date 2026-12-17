@@ -6,6 +6,7 @@ import '../../../../core/network/document_encoding.dart';
 import '../../../sources/data/jsonc_decoder.dart';
 import '../../domain/book.dart';
 import '../../domain/legado_web_options.dart';
+import 'legado_encoding.dart';
 
 final _optionsStart = RegExp(r',\s*\{(?!\{)');
 final _placeholders = RegExp(r'\{\{(.*?)\}\}', dotAll: true);
@@ -263,7 +264,9 @@ final class LegadoRequest {
       'gbk' || 'gb2312' || 'gb-2312' || 'gb18030' || 'cp936' => gbk,
       'ascii' => ascii,
       'latin1' || 'iso-8859-1' => latin1,
-      _ => throw const FormatException('搜索 URL 使用不支持的字符集'),
+      _ =>
+        legadoCharsets[charset] ??
+            (throw const FormatException('搜索 URL 使用不支持的字符集')),
     };
     final web = source.kind == BookKind.text && !media && source.hasLegadoWeb
         ? LegadoWebOptions.parse(options)

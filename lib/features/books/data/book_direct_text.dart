@@ -251,7 +251,11 @@ extension BookDirectDownload on BooksRepository {
             }
             final bodies = segmented
                 ? await compute(splitBookTextVolume, (data, book, volume, rows))
-                : await compute(_splitDirectText, (data, rows));
+                : await compute(_splitDirectText, (
+                    data,
+                    rows,
+                    source.hasLegadoDownloads,
+                  ));
             check();
             if (bodies != null) {
               return DirectBookText._(this, book, uri, link.lease, bodies);
@@ -265,9 +269,11 @@ extension BookDirectDownload on BooksRepository {
   }
 }
 
-Map<String, String>? _splitDirectText((Document, List<BookChapter>) input) {
-  final (document, catalog) = input;
-  final text = document.text;
+Map<String, String>? _splitDirectText(
+  (Document, List<BookChapter>, bool) input,
+) {
+  final (document, catalog, legado) = input;
+  final text = legado ? document.legadoText : document.text;
   if (text.contains('\x00') ||
       text.contains('\uFFFD') ||
       RegExp(

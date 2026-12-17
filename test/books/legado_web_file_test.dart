@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:enough_convert/big5.dart';
 import 'package:enough_convert/gbk.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/app/app_services.dart';
@@ -68,7 +69,7 @@ void main() {
       );
     }
   });
-  for (final mode in ['txt', 'epub']) {
+  for (final mode in ['txt', 'epub', 'Big5']) {
     test(
       'approved $mode file resolves chapters, saves and reads back without more network access',
       () => _roundTrip(mode),
@@ -167,6 +168,7 @@ void main() {
 Future<void> _roundTrip(String mode) async {
   final temp = await VerifiedTempDirectory.create('legado-file-');
   final epub = mode == 'epub';
+  final ext = epub ? 'epub' : 'txt';
   try {
     await HttpOverrides.runWithHttpOverrides(
       () => withPublicationCatalogue(
@@ -243,10 +245,10 @@ Future<void> _roundTrip(String mode) async {
               '/search',
               detail.path,
               '/bad.txt',
-              '/novel/main.$mode',
+              '/novel/main.$ext',
               detail.path,
               '/bad.txt',
-              '/novel/main.$mode',
+              '/novel/main.$ext',
             ]);
           } finally {
             await services.close();
@@ -264,7 +266,7 @@ Future<void> _roundTrip(String mode) async {
               res.write('<li><a href="${detail.path}">春秋</a></li>');
             case '/novel/31':
               res.write(
-                '<div id="info"><h1>春秋</h1><a href="https://other.example/book.txt">外链</a><a href="/bad.txt">不可用</a><a href="main.$mode">下载</a></div>',
+                '<div id="info"><h1>春秋</h1><a href="https://other.example/book.txt">外链</a><a href="/bad.txt">不可用</a><a href="main.$ext">下载</a></div>',
               );
             case '/bad.txt':
               res.headers.contentType = ContentType.text;
@@ -273,8 +275,17 @@ Future<void> _roundTrip(String mode) async {
               res.headers.contentType = ContentType('application', 'epub+zip');
               res.add(sampleEpub(image: 'https://other.example/image'));
             case '/novel/main.txt':
-              res.headers.contentType = ContentType.binary;
-              res.add(gbk.encode('第一章\r\n正文第一章\r\n第二章\r\n正文第二章'));
+              const text = '第一章\r\n正文第一章\r\n第二章\r\n正文第二章';
+              if (mode == 'Big5') {
+                res.headers.set(
+                  HttpHeaders.contentTypeHeader,
+                  'text/plain;charset=Big5',
+                );
+                res.add(big5.encode(text));
+              } else {
+                res.headers.contentType = ContentType.binary;
+                res.add(gbk.encode(text));
+              }
             default:
               res.statusCode = 404;
           }

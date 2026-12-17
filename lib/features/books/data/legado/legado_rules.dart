@@ -318,8 +318,8 @@ final class LegadoRules {
         if (method == 'cacheContent' && batch != null) {
           return batch.save(rule, data);
         }
-        if (method == 't2s') {
-          return han?.simplify(rule) ??
+        if (method == 't2s' || method == 's2t') {
+          return han?.convert(rule, traditional: method == 's2t') ??
               (throw const FormatException('书源缺少繁简转换表'));
         }
         if (method == 'src' || method == 'row') return encode(original);

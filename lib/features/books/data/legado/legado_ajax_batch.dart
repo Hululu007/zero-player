@@ -1,6 +1,7 @@
 import '../../../../core/network/cancellation_token.dart';
 import '../../../../core/network/document_client.dart';
 import '../book_request_guard.dart';
+import 'legado_encoding.dart';
 import 'legado_request.dart';
 import 'legado_script.dart';
 import 'legado_search_session.dart';
@@ -81,7 +82,7 @@ final class LegadoAjaxBatch {
       for (final entry in targets.entries) {
         final response = replies[entry.value.targetKey]!;
         if (!approved(response.uri)) throw const RequestCancelled();
-        documents[entry.key] = response.text;
+        documents[entry.key] = response.legadoText;
         documents[LegadoNeedsDocument(entry.key).metadata] =
             legadoResponseMetadata(job.source, response, approved);
       }

@@ -105,6 +105,7 @@ flutter:
     - assets/catalogs/music/
     - assets/catalogs/books/aozora-index.json.gz
     - assets/catalogs/books/chinese-search-fold.txt
+    - assets/catalogs/books/legado-s2t.txt
     - assets/catalogs/books/gutenberg-index.json.gz
     - assets/catalogs/books/kgbook-entries.json
     - assets/catalogs/books/kgbook-index.json

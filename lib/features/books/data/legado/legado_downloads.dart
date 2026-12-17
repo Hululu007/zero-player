@@ -25,7 +25,7 @@ extension LegadoDownloads on LegadoBookClient {
         source,
         detail.uri,
         LegadoOperation.downloads,
-        input: detail.text,
+        input: detail.legadoText,
         book: book,
       ),
       token,

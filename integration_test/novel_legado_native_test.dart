@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:enough_convert/big5.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -39,6 +40,7 @@ part 'novel_legado_search_site.dart';
 part 'novel_legado_reading_site.dart';
 part 'novel_legado_files.dart';
 part 'novel_legado_page_calls.dart';
+part 'novel_legado_big5.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -163,6 +165,7 @@ void main() {
   _readingSite();
   _legadoFiles();
   _legadoPageCalls();
+  _legadoBig5();
   _scriptConnections();
   _scriptCodecs();
   testWidgets(

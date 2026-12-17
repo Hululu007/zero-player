@@ -1,9 +1,14 @@
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_qjs_next/flutter_qjs.dart';
 
-Future<String>? _hanTable;
-Future<String> legadoHanTable() => _hanTable ??= rootBundle.loadString(
-  'assets/catalogs/books/chinese-search-fold.txt',
+final _hanTables = <bool, Future<String>>{};
+Future<String> legadoHanTable(bool traditional) => _hanTables.putIfAbsent(
+  traditional,
+  () => rootBundle.loadString(
+    traditional
+        ? 'assets/catalogs/books/legado-s2t.txt'
+        : 'assets/catalogs/books/chinese-search-fold.txt',
+  ),
 );
 
 ({Object? value, List<Object?> bindings, bool failed}) evaluateLegadoScript(

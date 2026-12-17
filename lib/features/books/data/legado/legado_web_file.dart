@@ -163,6 +163,13 @@ Future<_FileCatalog> _parseWebFile(
   try {
     parsed = epub
         ? await parseEpubBookOffThread('book.epub', bytes)
+        : RegExp(
+            r'''charset\s*=\s*["']?\s*(?:big[-_]?5|cp950)\b''',
+            caseSensitive: false,
+          ).hasMatch(document.contentType ?? '')
+        ? await Isolate.run(
+            () => parseTextBookContents('book', document.legadoText),
+          )
         : await parseTextBookOffThread('book.txt', bytes);
   } on Object {
     throw const FormatException('电子书文件损坏或格式不支持');

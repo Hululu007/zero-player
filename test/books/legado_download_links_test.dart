@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
+import 'package:enough_convert/big5.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/app/app_services.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
@@ -125,7 +126,7 @@ void main() {
     },
   );
 
-  for (final mode in ['mirrors', 'fallback', 'skip', 'throttled']) {
+  for (final mode in ['mirrors', 'big5', 'fallback', 'skip', 'throttled']) {
     test('download file choices $mode', () async {
       final root = await VerifiedTempDirectory.create('legado-txt-');
       try {
@@ -199,7 +200,7 @@ void main() {
                       '/broken.txt',
                       '/valid.txt',
                     ],
-                    if (mode != 'mirrors') ...['/1', '/2'],
+                    if (mode != 'mirrors' && mode != 'big5') ...['/1', '/2'],
                   ]),
                 );
                 if (mode != 'skip') {
@@ -214,7 +215,7 @@ void main() {
                   final read = await repo.offlineText(book, chapter, token);
                   expect(
                     read.body,
-                    mode == 'mirrors'
+                    mode == 'mirrors' || mode == 'big5'
                         ? '文件正文${chapter.title}'
                         : '逐章正文${chapter.title}',
                   );
@@ -238,6 +239,12 @@ void main() {
                 );
               } else if (path == '/missing.txt') {
                 res.statusCode = mode == 'throttled' ? 429 : 404;
+              } else if (path == '/valid.txt' && mode == 'big5') {
+                res.headers.set(
+                  HttpHeaders.contentTypeHeader,
+                  'text/plain;charset=Big5',
+                );
+                res.add(big5.encode('第一章\n文件正文第一章\n第二章\n文件正文第二章'));
               } else if (path.endsWith('.txt')) {
                 res.headers.contentType = ContentType.text;
                 res.write(

@@ -1,4 +1,4 @@
-Future<String> legadoHanTable() async => '';
+Future<String> legadoHanTable(bool traditional) async => '';
 
 ({Object? value, List<Object?> bindings, bool failed}) evaluateLegadoScript(
   String setup,

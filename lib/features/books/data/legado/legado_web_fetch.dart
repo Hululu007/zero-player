@@ -5,6 +5,7 @@ import '../../../../core/network/document_client.dart';
 import '../../domain/book.dart';
 import '../../domain/legado_web_options.dart';
 import '../book_request_guard.dart';
+import 'legado_encoding.dart';
 import 'legado_script.dart';
 import 'legado_rate.dart';
 import 'legado_web_dom.dart';
@@ -38,7 +39,7 @@ Future<Document> renderLegadoDocument(
     return input;
   }
   var script = options.script.isEmpty ? contentScript ?? '' : options.script;
-  final raw = input.text;
+  final raw = input.legadoText;
   if (script.isEmpty &&
       !RegExp(r'<script\b|\bonload\s*=', caseSensitive: false).hasMatch(raw)) {
     return input;
@@ -112,7 +113,7 @@ Future<Document> renderLegadoDocument(
           throw const RequestCancelled();
         }
         bytesLeft -= fetched.bytes.length;
-        resources[pending.address] = fetched.text;
+        resources[pending.address] = fetched.legadoText;
       } on RemoteFailure catch (error) {
         check();
         if (error.status != 404 && error.status != 410) rethrow;

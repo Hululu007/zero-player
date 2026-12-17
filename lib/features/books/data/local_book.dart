@@ -38,7 +38,10 @@ Future<LocalBook> parseTextBookOffThread(String filename, List<int> bytes) =>
     Isolate.run(() => _txt(p.basenameWithoutExtension(filename), bytes));
 
 LocalBook _txt(String title, List<int> bytes) {
-  final text = _decodeLocalText(bytes);
+  return parseTextBookContents(title, _decodeLocalText(bytes));
+}
+
+LocalBook parseTextBookContents(String title, String text) {
   if (text.contains('\u0000')) throw const FormatException('文件不是支持的文本编码');
   final sections = <({String title, String text})>[];
   final buffer = StringBuffer();
