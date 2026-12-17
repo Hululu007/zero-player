@@ -3,7 +3,7 @@ import 'book.dart';
 // This is an advisory text scan, not a JavaScript parser or malware detector.
 // Source comments alone are metadata; only fields the app can execute count.
 final _dynamicCode = RegExp(r'\beval\s*\(|\b(?:new\s+)?Function\s*\(');
-final _scriptMarker = RegExp(r'<js>|@js:', caseSensitive: false);
+final _scriptMarker = RegExp(r'<js>|@(?:web)?js:', caseSensitive: false);
 final _cachedClues = Expando<bool>();
 
 bool _containsDynamicCode(String value) =>

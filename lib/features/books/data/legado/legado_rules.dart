@@ -4,6 +4,7 @@ import 'package:html/dom.dart' as dom;
 
 import '../../domain/book.dart';
 import '../../domain/legado_source.dart';
+import '../../domain/legado_web_options.dart';
 import '../book_chapter_pages.dart';
 import '../book_html.dart';
 import 'legado_content_batch.dart';
@@ -23,8 +24,11 @@ import 'legado_script_dom.dart';
 import 'legado_script_pattern.dart';
 import 'legado_script_fields.dart';
 import 'legado_script_text.dart';
+import 'legado_web_page.dart';
 import 'legado_xpath.dart';
 import 'legado_zip.dart';
+
+part 'legado_field_scripts.dart';
 
 final class LegadoRules {
   LegadoRules(
@@ -38,6 +42,7 @@ final class LegadoRules {
     this.tocUri,
     this.nextUri,
     this.documents = const {},
+    this.webRuleResources,
     this.listLimit = 5000,
     this.chapterContent = false,
     this.han,
@@ -114,6 +119,7 @@ final class LegadoRules {
   };
 
   final Map<String, String> documents;
+  final Map<String, String>? webRuleResources;
   String? sourceUpdate;
   final int listLimit;
   final bool chapterContent;
@@ -258,7 +264,7 @@ final class LegadoRules {
       !selector.contains('{{') &&
       !selector.toLowerCase().contains('@get:') &&
       !legadoPut.hasMatch(selector) &&
-      !legadoScriptMarker.hasMatch(selector);
+      !legadoFieldMarker.hasMatch(selector);
 
   Object? detailScope(String rule, Object? value) {
     if (rule.isEmpty) return value;
@@ -352,14 +358,16 @@ final class LegadoRules {
     String code,
     Object? row,
     Object? selected,
-    int depth,
-  ) {
+    int depth, {
+    Object? Function(String, List<Object?>)? web,
+  }) {
     final text = source.kind == BookKind.text;
     final groups = selected is RegExpMatch ? selected : null;
     if (!code.contains('{{') &&
         !(text &&
             (_get.hasMatch(code) ||
                 groups != null && _capture.hasMatch(code)))) {
+      if (web != null) return web(code, const []);
       return script(code, selected, row: row);
     }
     final params = <Object?>[];
@@ -372,7 +380,7 @@ final class LegadoRules {
               inner == 'book.durChapterTitle') {
             return RegExp.escape(_title);
           }
-          if (inner.isEmpty || legadoScriptMarker.hasMatch(inner)) {
+          if (inner.isEmpty || legadoFieldMarker.hasMatch(inner)) {
             throw const FormatException('脚本正则模板无效');
           }
           if (inner.startsWith('@') ||
@@ -428,7 +436,7 @@ final class LegadoRules {
         }
         return add(_parameter(selector, selected, row, depth));
       }
-      if (params.length >= 32 || legadoScriptMarker.hasMatch(selector)) {
+      if (params.length >= 32 || legadoFieldMarker.hasMatch(selector)) {
         throw const FormatException('脚本内嵌选择器无效');
       }
       final value = _scalar(
@@ -449,6 +457,7 @@ final class LegadoRules {
             final ref = bind('{{${match[2]}}}', match[1]!.isNotEmpty)!;
             return '($ref)';
           });
+    if (web != null) return web(expression, params);
     if (expression == '!(__zpFields[0])' &&
         params.single is bool &&
         source.legado!.library.isEmpty) {
@@ -635,7 +644,7 @@ final class LegadoRules {
     if (method == 'select') return nodes.select(rule, value, listLimit);
     if (rule.length > 1024 ||
         legadoPut.hasMatch(rule) ||
-        legadoScriptMarker.hasMatch(rule) ||
+        legadoFieldMarker.hasMatch(rule) ||
         rule.contains('{{') ||
         rule.contains(r'{$')) {
       throw const FormatException('脚本只可调用声明式选择器');
@@ -774,7 +783,7 @@ final class LegadoRules {
     var text = rule.trim();
     if (text.isEmpty) return const [];
     if (depth > 8) throw const FormatException('Legado 规则层数超过限制');
-    final marker = legadoScriptMarker.firstMatch(text);
+    final marker = legadoFieldMarker.firstMatch(text);
     if (marker != null &&
         (marker.start == 0 ||
             !legadoPut
@@ -813,7 +822,7 @@ final class LegadoRules {
         return '';
       }).trim();
     }
-    if (legadoScriptMarker.hasMatch(text)) {
+    if (legadoFieldMarker.hasMatch(text)) {
       return _evaluate(
         text,
         value,
@@ -865,115 +874,6 @@ final class LegadoRules {
           (item) =>
               _replace(_asText(item), pattern, replacement, parts.length > 3),
         );
-  }
-
-  Iterable<Object?> _withScript(
-    String rule,
-    RegExpMatch marker,
-    Object? value,
-    bool list,
-    int depth,
-    bool stringList,
-    Object? row,
-    bool single,
-  ) {
-    final selector = rule.substring(0, marker.start).trim();
-    Object? selected = value;
-    if (selector.isNotEmpty) {
-      final results = _evaluate(
-        selector,
-        value,
-        row: row,
-        list: list,
-        stringList: stringList,
-        single: single,
-        depth: depth + 1,
-      );
-      // A formatted template or a regex on the entire source yields a
-      // string. Ordinary selectors in getStringList yield a JavaScript array.
-      if (stringList &&
-          !selector.contains('{{') &&
-          !selector.startsWith('##') &&
-          !selector.startsWith('@@##')) {
-        final budget = LegadoScriptBudget();
-        selected = BookChapterPages.checkedNodes(
-          results,
-        ).map((v) => _scriptText(v, budget)).toList();
-      } else if (list) {
-        selected = results.take(listLimit).toList();
-      } else {
-        final budget = LegadoScriptBudget();
-        final output = StringBuffer();
-        var first = true;
-        final values = source.kind != BookKind.text
-            ? results.take(5000)
-            : single
-            ? results.take(1)
-            : BookChapterPages.checkedNodes(results);
-        for (final item in values) {
-          if (!first) {
-            budget.chargeJson('\n');
-            output.write('\n');
-          }
-          output.write(_scriptText(item, budget));
-          first = false;
-        }
-        selected = output.toString();
-      }
-    }
-    final end = marker[0]!.startsWith('<')
-        ? RegExp(
-            r'</js>',
-            caseSensitive: false,
-          ).firstMatch(rule.substring(marker.end))
-        : null;
-    if (marker[0]!.startsWith('<') && end == null) {
-      throw const FormatException('Legado 脚本块未闭合');
-    }
-    final block = rule.substring(
-      marker.end,
-      end == null ? rule.length : marker.end + end.start,
-    );
-    final cut = source.kind == BookKind.text
-        ? legadoScriptReplacement(block)
-        : -1;
-    final code = cut < 0 ? block : block.substring(0, cut);
-    var result = cut >= 0 && code.trim().isEmpty
-        ? selected
-        : _embeddedScript(code, row, selected, depth);
-    if (cut >= 0 && result != null) {
-      final parts = splitLegadoRule(block.substring(cut), '##');
-      final pattern = _replacementPart(
-        parts[1],
-        selected,
-        row,
-        depth,
-        pattern: true,
-      );
-      if (pattern.isNotEmpty) {
-        final replacement = parts.length > 2
-            ? _replacementPart(parts[2], selected, row, depth)
-            : '';
-        String apply(Object? item) =>
-            _replace(_asText(item), pattern, replacement, parts.length > 3);
-        result = (stringList || list) && result is List
-            ? result.take(list ? listLimit : _fieldLimit).map(apply).toList()
-            : apply(result);
-      }
-    }
-    final rest = end == null ? '' : rule.substring(marker.end + end.end).trim();
-    if (rest.isNotEmpty) {
-      return _evaluate(
-        rest,
-        result,
-        row: row,
-        list: list,
-        stringList: stringList,
-        single: single,
-        depth: depth + 1,
-      );
-    }
-    return _values(result);
   }
 
   Iterable<Object?> _select(

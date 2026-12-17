@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_qjs_next/flutter_qjs.dart';
 
+import 'legado_web_bridge.dart';
+
 final _hanTables = <bool, Future<String>>{};
 Future<String> legadoHanTable(bool traditional) => _hanTables.putIfAbsent(
   traditional,
@@ -14,7 +16,7 @@ Future<String> legadoHanTable(bool traditional) => _hanTables.putIfAbsent(
   ),
 );
 
-// Only the two constant application bridges are compiled. Keep this local to
+// Only the constant application bridges are compiled. Keep this local to
 // the worker isolate. Each row still gets a fresh runtime and native handler.
 // Never deserialize a byte buffer supplied by a source or read from storage.
 final _bridges = <String, Uint8List>{};
@@ -95,8 +97,9 @@ String? evaluateLegadoPage(
   int delay,
   bool watchResources,
   String Function(Object?) handle,
-  bool Function() failed,
-) {
+  bool Function() failed, {
+  String? ruleSetup,
+}) {
   final runtime = _newRuntime(page: true);
   final logging = FlutterQjsLogger.enabled;
   FlutterQjsLogger.enabled = false;
@@ -120,7 +123,8 @@ String? evaluateLegadoPage(
 
   try {
     runtime.onMessage('legado', handle);
-    if (runtime.evaluate(setup).isError) {
+    if (runtime.evaluate(setup).isError ||
+        !_install(runtime, legadoPageBridge)) {
       throw const FormatException('动态页面初始化失败');
     }
     void execute() {
@@ -162,6 +166,9 @@ String? evaluateLegadoPage(
       drain();
       execute();
     }
+    if (ruleSetup != null && runtime.evaluate(ruleSetup).isError) {
+      throw const FormatException('网页规则初始化失败');
+    }
     // A repeating interval shares one task budget across extraction retries.
     var tasks = 0;
     void advance(int limit) {
@@ -198,7 +205,7 @@ String? evaluateLegadoPage(
       execute();
       if (value != null) {
         final text = value is String ? value : jsonEncode(value);
-        if (text.trim().isEmpty) break;
+        if (ruleSetup == null && text.trim().isEmpty) break;
         return text;
       }
       if (retry < 31) {

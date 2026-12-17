@@ -159,6 +159,7 @@ Future<LegadoPage> runLegadoJob(
   bool allowRuleCipher = false,
   bool allowZip = false,
   bool allowFonts = false,
+  Map<String, String>? webRuleResources,
   LegadoReplay? replay,
 }) async {
   token.check();
@@ -196,6 +197,13 @@ Future<LegadoPage> runLegadoJob(
       (
         zip: allowZip && job.source.hasLegadoHelpers && spec.usesZip,
         fonts: allowFonts && job.source.hasLegadoHelpers && spec.usesFonts,
+        webRules:
+            webRuleResources != null &&
+                job.source.kind == BookKind.text &&
+                spec.usesWebJsRules &&
+                job.source.endpoint.origin == job.uri.origin
+            ? webRuleResources
+            : null,
       ),
       replay ?? LegadoReplay(),
       cache,
@@ -227,7 +235,7 @@ void _work(
     LegadoJob,
     (String, String),
     bool,
-    ({bool zip, bool fonts}),
+    ({bool zip, bool fonts, Map<String, String>? webRules}),
     LegadoReplay,
     LegadoCacheFrame?,
   )
@@ -264,7 +272,7 @@ final class _LegadoEvaluation {
     (String, String) table,
     LegadoScriptCodec codec,
     LegadoCacheFrame? cache,
-    ({bool zip, bool fonts}) access,
+    ({bool zip, bool fonts, Map<String, String>? webRules}) access,
     LegadoReplay replay,
   ) : source = job.source,
       rules = job.source.legado!.evaluationRules,
@@ -277,6 +285,7 @@ final class _LegadoEvaluation {
         replay: replay,
         zip: access.zip ? LegadoZip() : null,
         fonts: access.fonts ? LegadoFonts() : null,
+        webRuleResources: access.webRules,
         cache: cache,
         chapterContent:
             job.operation == LegadoOperation.content ||
@@ -1203,7 +1212,7 @@ final class _LegadoEvaluation {
   String _cleanContent(String body, [LegadoRules? context]) {
     final parser = context ?? evaluator;
     final rule = rules['replaceContent'] ?? '';
-    if (legadoScriptMarker.hasMatch(rule)) {
+    if (legadoFieldMarker.hasMatch(rule)) {
       return parser.field(
         rule,
         body,

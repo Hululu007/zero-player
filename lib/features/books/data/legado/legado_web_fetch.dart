@@ -60,14 +60,21 @@ Future<Document> renderLegadoDocument(
     input: raw,
     web: LegadoWebOptions(script, options.delayMs, sourceRegex: pattern),
   );
-  final resources = <String, String>{};
+  final resources = LegadoPageResources(
+    network,
+    source,
+    base,
+    token,
+    allowed: allowed,
+    allowResources: allowResources,
+    requestGuard: requestGuard,
+  );
   final replay = LegadoReplay();
-  var bytesLeft = 2 * 1024 * 1024;
   for (;;) {
     check();
     try {
       final result = await runLegadoJob(
-        task.withDocuments(resources),
+        task.withDocuments(resources.documents),
         token,
         replay: replay,
       );
@@ -97,57 +104,91 @@ Future<Document> renderLegadoDocument(
       if (data.length > maxBytes) throw const FormatException('动态页面超过大小限制');
       return Document(base, data, contentType: 'text/html; charset=utf-8');
     } on LegadoNeedsDocument catch (pending) {
+      await resources.load(pending);
+    }
+  }
+}
+
+/// A page and all of its field extractions share one bounded set of GETs.
+/// These responses never enter the general-purpose script document cache.
+final class LegadoPageResources {
+  LegadoPageResources(
+    this.network,
+    this.source,
+    this.base,
+    this.token, {
+    required this.allowed,
+    required this.allowResources,
+    required this.requestGuard,
+  });
+  final DocumentClient network;
+  final BookSource source;
+  final Uri base;
+  final CancellationToken token;
+  final bool Function(BookSource, Uri) allowed;
+  final bool allowResources;
+  final BookRequestGuard? requestGuard;
+  final documents = <String, String>{};
+  int _bytesLeft = 2 * 1024 * 1024;
+
+  void check() {
+    token.check();
+    if (base.origin != source.endpoint.origin || !allowed(source, base)) {
+      throw const RequestCancelled();
+    }
+  }
+
+  Future<void> load(LegadoNeedsDocument pending) async {
+    check();
+    if (documents.length >= LegadoPageDom.maxResources ||
+        documents.containsKey(pending.address)) {
+      throw const FormatException('动态页面请求超过限制');
+    }
+    final target = Uri.tryParse(pending.address);
+    // A denied resource is absent, like a failed script in the browser.
+    if (!allowResources ||
+        target == null ||
+        target.scheme != 'https' ||
+        !target.hasAuthority ||
+        target.userInfo.isNotEmpty ||
+        target.origin != base.origin ||
+        !allowed(source, target) ||
+        _bytesLeft <= 0) {
+      documents[pending.address] = '';
+      return;
+    }
+    final safe = source.requestTarget(target);
+    if (source.legado?.concurrentRate != null) {
+      await waitForLegadoRate(network, source, token);
       check();
-      if (resources.length >= LegadoPageDom.maxResources ||
-          resources.containsKey(pending.address)) {
-        throw const FormatException('动态页面请求超过限制');
+      if (!allowed(source, safe)) throw const RequestCancelled();
+    }
+    requestGuard?.call(safe, null);
+    try {
+      final fetched = await network.get(
+        safe,
+        cancellation: token,
+        maxBytes: _bytesLeft.clamp(1, 768 * 1024),
+        networkTimeout: const Duration(seconds: 8),
+        validateTarget: (next) {
+          check();
+          if (next != safe || !allowed(source, next)) {
+            throw const RequestCancelled();
+          }
+          requestGuard?.call(next, null);
+        },
+        mapRedirect: (_) => throw const FormatException('动态页面的附加请求不允许跳转'),
+      );
+      check();
+      if (fetched.uri != safe || !allowed(source, safe)) {
+        throw const RequestCancelled();
       }
-      final target = Uri.tryParse(pending.address);
-      // A denied resource is absent, like a failed script in the browser.
-      if (!allowResources ||
-          target == null ||
-          target.scheme != 'https' ||
-          !target.hasAuthority ||
-          target.userInfo.isNotEmpty ||
-          target.origin != base.origin ||
-          !allowed(source, target) ||
-          bytesLeft <= 0) {
-        resources[pending.address] = '';
-        continue;
-      }
-      final safe = source.requestTarget(target);
-      if (source.legado?.concurrentRate != null) {
-        await waitForLegadoRate(network, source, token);
-        check();
-        if (!allowed(source, safe)) throw const RequestCancelled();
-      }
-      requestGuard?.call(safe, null);
-      try {
-        final fetched = await network.get(
-          safe,
-          cancellation: token,
-          maxBytes: bytesLeft.clamp(1, 768 * 1024),
-          networkTimeout: const Duration(seconds: 8),
-          validateTarget: (next) {
-            check();
-            if (next != safe || !allowed(source, next)) {
-              throw const RequestCancelled();
-            }
-            requestGuard?.call(next, null);
-          },
-          mapRedirect: (_) => throw const FormatException('动态页面的附加请求不允许跳转'),
-        );
-        check();
-        if (fetched.uri != safe || !allowed(source, safe)) {
-          throw const RequestCancelled();
-        }
-        bytesLeft -= fetched.bytes.length;
-        resources[pending.address] = fetched.legadoText;
-      } on RemoteFailure catch (error) {
-        check();
-        if (error.status != 404 && error.status != 410) rethrow;
-        resources[pending.address] = '';
-      }
+      _bytesLeft -= fetched.bytes.length;
+      documents[pending.address] = fetched.legadoText;
+    } on RemoteFailure catch (error) {
+      check();
+      if (error.status != 404 && error.status != 410) rethrow;
+      documents[pending.address] = '';
     }
   }
 }

@@ -425,7 +425,13 @@ final class LegadoSource {
   static bool declaresUrlScript(String rule) => _urlScript.hasMatch(rule);
   late final bool usesUrlScripts = urlRules.any(declaresUrlScript);
 
-  late final bool requestsRendering =
+  late final bool usesWebJsRules = evaluationRules.values.any(
+    RegExp(r'@webjs:', caseSensitive: false).hasMatch,
+  );
+
+  bool get requestsRendering => usesWebJsRules || requestsWebView;
+
+  late final bool requestsWebView =
       callsWebView ||
       [
         search,
@@ -458,7 +464,7 @@ final class LegadoSource {
     if (usesFonts) {
       yield '脚本可读取内嵌或本站的 TrueType 字体，用字形匹配还原正文。单份最多 1 MiB，匹配结果可能有误';
     }
-    if (requestsRendering && chapterResourcePattern.isNotEmpty) {
+    if (requestsWebView && chapterResourcePattern.isNotEmpty) {
       yield '章节网页可把符合规则的本站公开资源地址交给正文脚本';
     }
     if (usesZip) {
@@ -499,6 +505,9 @@ final class LegadoSource {
     }
     if (asksBrowser) {
       yield '书源可能请求打开本站网页。每次都由你确认，浏览器的登录状态不会传给书源';
+    }
+    if (usesWebJsRules) {
+      yield '网页规则会把选中的字段交给当前页面脚本处理，页面可在本站发起读取请求';
     }
     if (callsWebView) {
       yield '书源可在后台解析本站网页或规则提供的 HTML，不会读取浏览器的登录状态';

@@ -24,6 +24,31 @@ BookSource _source([
 
 void main() {
   test(
+    'web fields request separate approval even alongside another capability',
+    () {
+      final source = _source(
+        '/s,{"webView":true}',
+        r'a@href@WeBJs:JSON.parse(result)',
+      );
+      final copy = BookSource.fromJson(source.toJson());
+      expect(copy.needsScriptReview, isTrue);
+      expect(copy.legado!.usesWebJsRules, isTrue);
+      expect(copy.legado!.cautions.join(), contains('选中的字段'));
+      expect(bookScriptApprovalKey(copy), startsWith('web-rules-v1:'));
+      expect(bookScriptApprovalKey(_source()), startsWith('web-v1:'));
+      final fields = _source('/s', r'a@href@webjs:JSON.parse(result)');
+      expect(fields.hasLegadoWeb, isTrue);
+      expect(
+        LegadoRequest.parse(
+          fields,
+          fields.endpoint,
+          '/chapter,{"webView":true}',
+        ).web,
+        isNull,
+      );
+    },
+  );
+  test(
     'URL options may only select complete, declared scripts, never code from a page',
     () {
       BookSource make(String body) => parseBookSourceRecord({

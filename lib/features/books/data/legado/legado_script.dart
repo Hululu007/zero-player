@@ -417,7 +417,9 @@ const java = (() => {
       }
       return connection(key,'get',args[0]);
     },
-    log: () => {}, toast: () => {}, longToast: () => {},
+    // Some rules end with java.log(result). Preserve the value without
+    // publishing source data to application logs.
+    log: value => value, logType: () => {}, toast: () => {}, longToast: () => {},
   });
 })();
 // No shared browser cookies are attached to source requests.

@@ -55,6 +55,9 @@ List<String> splitLegadoRule(String input, String operator) {
 
 final legadoScriptMarker = RegExp(r'<js>|@js:', caseSensitive: false);
 
+// @webjs: is a field extraction mode. It is never a URL script.
+final legadoFieldMarker = RegExp(r'<js>|@(?:web)?js:', caseSensitive: false);
+
 // A common template is a newline or a separator. Decode just literal
 // expressions here, leaving calls and other JS operators to the sandbox.
 final _stringLiteral = RegExp(

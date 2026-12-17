@@ -351,7 +351,10 @@ final class LegadoRequest {
         : _requestObject(rule.substring(start + 1), page);
     if (options is! Map) throw const FormatException('Legado URL 请求选项无效');
     final (charset, encoding) = _requestCharset(options);
-    final web = source.kind == BookKind.text && !media && source.hasLegadoWeb
+    final web =
+        source.kind == BookKind.text &&
+            !media &&
+            source.legado?.requestsWebView == true
         ? LegadoWebOptions.parse(options)
         : null;
     final zip =

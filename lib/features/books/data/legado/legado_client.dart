@@ -1092,6 +1092,23 @@ final class LegadoBookClient {
     final batch = LegadoAjaxBatch();
     final reading = _ReadingRequests(this, job, requestGuard, detailQueries);
     final replay = LegadoReplay();
+    final allowedPage = allowPage;
+    final webRules =
+        job.source.kind == BookKind.text &&
+            job.source.legado!.usesWebJsRules &&
+            job.uri.origin == job.source.endpoint.origin &&
+            allowedPage != null &&
+            allowedPage(job.source, job.uri)
+        ? LegadoPageResources(
+            network,
+            job.source,
+            job.uri,
+            token,
+            allowed: allowedPage,
+            allowResources: allowDiscoveryNetworkExpansion,
+            requestGuard: requestGuard,
+          )
+        : null;
     bool fontsApproved() =>
         job.source.kind == BookKind.text &&
         job.source.legado!.usesFonts &&
@@ -1105,6 +1122,7 @@ final class LegadoBookClient {
         allowPage?.call(job.source, job.source.endpoint) == true;
     for (var attempt = 0; ; attempt++) {
       try {
+        webRules?.check();
         final allowed = cipherApproved();
         final zip = zipApproved();
         final fonts = fontsApproved();
@@ -1127,18 +1145,26 @@ final class LegadoBookClient {
           allowRuleCipher: allowed,
           allowZip: zip,
           allowFonts: fonts,
+          webRuleResources: webRules?.documents,
           replay: replay,
           onSourceUpdate: (value) => state.update = value,
           cache: state.frame,
           onCacheUpdate: (value) => state.result = value,
         );
         checkUrlScripts();
+        webRules?.check();
         if (fonts && !fontsApproved()) throw const RequestCancelled();
         if (zip && !zipApproved()) throw const RequestCancelled();
         if (allowed && !cipherApproved()) throw const RequestCancelled();
         await state.publish();
         return page;
       } on LegadoNeedsDocument catch (pending) {
+        if (pending.mode == 'webRuleResource' && webRules != null) {
+          await webRules.load(pending);
+          // Resource replay has its own, per-document limit.
+          attempt--;
+          continue;
+        }
         if (pending.mode == 'reGetBook' &&
             reGetBook != null &&
             documents['\x00lookup'] == 'pending') {

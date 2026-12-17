@@ -8,7 +8,6 @@ import 'legado_script_stub.dart'
     as engine;
 import 'legado_rules.dart' show legadoRegex;
 import 'legado_replay.dart';
-import 'legado_web_bridge.dart';
 import 'legado_web_dom.dart';
 
 /// This runs in the existing killable worker. It has no connection to a
@@ -19,6 +18,7 @@ String renderLegadoPage(
   LegadoWebOptions options,
   Map<String, String> resources, {
   required LegadoReplay replay,
+  ({String result, List<Object?> fields})? rule,
 }) {
   final doc = html.parse(raw);
   final pattern = options.sourceRegex.trim();
@@ -62,13 +62,17 @@ String renderLegadoPage(
   String? result;
   try {
     result = engine.evaluateLegadoPage(
-      'const __zpEpoch=${replay.now()}, __zpLocation=$location;\n$legadoPageBridge',
+      'const __zpEpoch=${replay.now()}, __zpLocation=$location;',
       scripts.steps,
       extraction,
       delay + 100,
       pattern.isNotEmpty,
       bridge.call,
       () => bridge.failure != null,
+      ruleSetup: rule == null
+          ? null
+          : 'globalThis.result=${jsonEncode(rule.result)};'
+                'const __zpFields=${jsonEncode(rule.fields)};',
     );
   } on Object {
     if (bridge.failure case final Object error) throw error;

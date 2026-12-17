@@ -14,5 +14,6 @@ String? evaluateLegadoPage(
   int delay,
   bool watchResources,
   String Function(Object?) handle,
-  bool Function() failed,
-) => throw const FormatException('动态页面需要应用中的 QuickJS 引擎');
+  bool Function() failed, {
+  String? ruleSetup,
+}) => throw const FormatException('动态页面需要应用中的 QuickJS 引擎');
