@@ -61,14 +61,10 @@ final class LegadoCatalog {
     if (previous != null) {
       if (!keepLast) return;
       _order.remove(id);
-      for (final pair in previous.variables.entries) {
-        _size -= pair.key.length + pair.value.length;
-      }
+      _size -= previous.variableSize;
     }
     _order[id] = item;
-    for (final pair in item.variables.entries) {
-      _size += pair.key.length + pair.value.length;
-    }
+    _size += item.variableSize;
     _checkSize();
   }
 

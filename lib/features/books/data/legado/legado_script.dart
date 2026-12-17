@@ -101,9 +101,25 @@ const java = (() => {
   installReplay(()=>request('clock',''),()=>request('random',''));
   const store = Object.assign(Object.create(null),
     typeof __zpBindings === 'object' ? __zpBindings : {});
-  __zpLegadoBindings = () => Object.entries(store).slice(0,64)
+  const bookStore = typeof __zpBookBindings === 'object'
+      ? Object.assign(Object.create(null),__zpBookBindings) : store;
+  const bindingsOf = (values,scope) => Object.entries(values).slice(0,64)
     .filter(([k,v]) => k.length <= 128 && ['string','number','boolean'].includes(typeof v)
-      && String(v).length <= 4096).map(([k,v]) => [k,String(v)]);
+      && String(v).length <= 4096).map(([k,v]) => [k,String(v),scope]);
+  __zpLegadoBindings = () => bindingsOf(store,0).concat(
+      store === bookStore ? [] : bindingsOf(bookStore,1));
+  const bindVariables = (target,values) => {
+    target.getVariable = key => values[key] ?? '';
+    target.putVariable = (key,value) => {
+      const existed = Object.prototype.hasOwnProperty.call(values,key);
+      // Persist an empty override so clearing a value on one page does not
+      // restore the chapter's original value on the following page.
+      values[key] = value == null ? '' : String(value);
+      return value != null || existed;
+    };
+  };
+  bindVariables(book,bookStore);
+  bindVariables(chapter,store);
   const original = Object.freeze({__zpCurrentRow:true});
   let current = original;
   let raw;
@@ -178,7 +194,7 @@ const java = (() => {
   if (typeof __zpBookState === 'string') {
     // Keep this value out of per-chapter bindings and exported snapshots.
     let custom = __zpBookState;
-    Object.defineProperty(store, 'custom', {
+    Object.defineProperty(bookStore, 'custom', {
       enumerable:false,
       get:()=>custom,
       set:value=>{
@@ -444,12 +460,13 @@ const java = (() => {
     hexDecodeToString: value => request('hexDecode', String(value)),
     md5Encode: value => request('md5', String(value)),
     // String.match returns an array, while AnalyzeRule.put stores text.
-    put: (key, value) => (store[key] = Array.isArray(value) ? String(value) : value),
+    put: (key, value) => (store[key] = Array.isArray(value) ? String(value) : value ?? ''),
     get: (key,...args) => {
       if (!args.length) {
         if (key === 'bookName' && book.name) return book.name;
         if (key === 'title' && chapter.title) return chapter.title;
-        return store[key] ?? '';
+        const own = store[key];
+        return own == null || own === '' ? bookStore[key] ?? '' : own;
       }
       return connection(key,'get',args[0]);
     },
@@ -471,10 +488,7 @@ source.getVariable = java.sourceRead;
 source.setVariable = java.sourceWrite;
 source.getKey = () => source.bookSourceUrl;
 source.getTag = () => source.bookSourceName;
-for(const target of [source,book,chapter]){
-  target.putVariable = java.put;
-  target.getVariable ??= key => java.get(key ?? 'source.variable');
-}
+source.putVariable = java.put;
 book.getBookUrl = () => book.bookUrl;
 book.getTocUrl = () => book.tocUrl;
 book.getKind = () => book.kind;
@@ -507,6 +521,7 @@ Object? runLegadoScript(
   required LegadoReplay replay,
   bool javaValues = false,
   Map<String, String>? bindings,
+  Map<String, String>? bookBindings,
   required Map<String, Object?> context,
   required Map<String, String> documents,
   required Object? Function(String method, String rule, Object? input) select,
@@ -564,14 +579,16 @@ Object? runLegadoScript(
   }
   if (bindings != null && evaluation.bindings.isNotEmpty) {
     budget.chargeJson(evaluation.bindings);
-    for (final pair in evaluation.bindings.take(64).whereType<List>()) {
-      if (pair.length == 2 &&
+    for (final pair in evaluation.bindings.take(128).whereType<List>()) {
+      if (pair.length != 3) continue;
+      final target = pair[2] == 1 ? bookBindings : bindings;
+      if (target != null &&
           pair[0] is String &&
           pair[1] is String &&
           (pair[0] as String).length <= 128 &&
           (pair[1] as String).length <= 4096 &&
-          (bindings.length < 64 || bindings.containsKey(pair[0]))) {
-        bindings[pair[0] as String] = pair[1] as String;
+          (target.length < 64 || target.containsKey(pair[0]))) {
+        target[pair[0] as String] = pair[1] as String;
       }
     }
   }

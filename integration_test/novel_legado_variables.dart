@@ -94,4 +94,162 @@ void _legadoPageVariables() {
       }
     },
   );
+
+  testWidgets(
+    'chapter overrides fall back to book values without losing their own scope',
+    (_) async {
+      final source = parseBookSourceRecord({
+        'bookSourceName': '章节变量',
+        'bookSourceUrl': 'https://page-state.fixture.example',
+        'searchUrl': '/search',
+        'ruleToc': {
+          'chapterList': 'li',
+          'chapterName': r"""a@text@js:
+          if(result==='甲')book.putVariable('choice','目录');
+          chapter.putVariable('choice',result==='丙'?'':result);
+          result""",
+          'chapterUrl': 'a@href',
+          'updateTime':
+              r"""@js:[book.getVariable('choice'),chapter.getVariable('choice'),java.get('choice')].join('|')""",
+        },
+        'ruleContent': {
+          'content': r"""@js:
+          const prior = [book.getVariable('choice'),chapter.getVariable('choice'),java.get('choice')];
+          chapter.putVariable('choice',null);
+          prior.concat(java.get('choice'),chapter.getVariable('choice'),book.getVariable('choice')).join('|')""",
+        },
+      });
+      final book = Book(
+        source.id,
+        BookKind.text,
+        '春秋',
+        '甲',
+        source.endpoint,
+        variables: const {'choice': '默认'},
+      );
+      final page = await runLegadoJob(
+        LegadoJob(
+          source,
+          book.uri,
+          LegadoOperation.toc,
+          book: book,
+          input:
+              '<li><a href="/a">甲</a></li><li><a href="/b">乙</a></li><li><a href="/c">丙</a></li>',
+        ),
+        CancellationToken(),
+      );
+      expect(page.chapters.map((item) => item.updatedLabel), [
+        '目录|甲|甲',
+        '目录|乙|乙',
+        '目录||目录',
+      ]);
+      final chapters = page.chapters.map(
+        (chapter) => BookChapter.fromJson(chapter.forDownload().toJson()),
+      );
+      final values = await Future.wait(
+        chapters.map((part) async {
+          final parsed = await runLegadoJob(
+            LegadoJob(
+              source,
+              part.uri,
+              LegadoOperation.content,
+              book: book,
+              chapter: part,
+              input: '<p>正文</p>',
+            ),
+            CancellationToken(),
+          );
+          return parsed.content;
+        }),
+      );
+      expect(values, ['目录|甲|甲|目录||目录', '目录|乙|乙|目录||目录', '目录||目录|目录||目录']);
+      expect(book.variables, {'choice': '默认'});
+    },
+  );
+
+  testWidgets(
+    'parallel chapters retain their own page variables through a failed continuation GET and offline reload',
+    (_) async {
+      const host = 'chapter-state.fixture.example';
+      final source = parseBookSourceRecord({
+        'bookSourceName': '分页变量',
+        'bookSourceUrl': 'https://$host',
+        'searchUrl': '/search',
+        'ruleSearch': {'bookList': 'li', 'name': 'a@text', 'bookUrl': 'a@href'},
+        'ruleBookInfo': {'intro': 'p@text', 'tocUrl': 'a@href'},
+        'ruleToc': {
+          'chapterList':
+              r"""@js:book.putVariable('prefix','目录');java.getElements('li')""",
+          'chapterName':
+              r"""a@text@js:chapter.putVariable('prefix',result);result""",
+          'chapterUrl': 'a@href',
+        },
+        'ruleContent': {
+          'content': r"""p@text@js:
+          if(page===1){
+            if(book.getVariable('prefix')!=='目录'||java.get('prefix')!==title)
+              throw Error('catalog vs chapter');
+            book.putVariable('prefix',title+'续');
+            chapter.putVariable('next',title+'2');
+          }else{
+            if(java.get('loaded')!==title+page || java.get('next')!==title+page)
+              throw Error('retry lost chapter variables');
+            if(page===2)chapter.putVariable('prefix',null);
+            chapter.putVariable('next',title+(page+1));
+          }
+          java.get('prefix')+result""",
+          'nextContentUrl':
+              r'''a.more@href##$##,{"bodyJs":"java.put('loaded',java.get('next'));result"}''',
+        },
+      });
+      final counts = <String, int>{};
+      final secondStarted = Completer<void>();
+      var overlap = false;
+      await _verifySelectorDownload(
+        host,
+        source,
+        (request) async {
+          final path = request.uri.path;
+          final n = counts.update(path, (old) => old + 1, ifAbsent: () => 1);
+          if (path == '/first') {
+            await secondStarted.future.timeout(
+              const Duration(seconds: 3),
+              onTimeout: () {},
+            );
+            overlap = secondStarted.isCompleted;
+          }
+          if (path == '/second' && !secondStarted.isCompleted)
+            secondStarted.complete();
+          final response = request.response;
+          response.headers.contentType = ContentType.html;
+          if (path == '/first/2' && n == 1) {
+            response.statusCode = 503;
+            response.write('暂时不可用');
+          } else {
+            response.write(switch (path) {
+              '/search' => '<li><a href="/book">春秋</a></li>',
+              '/book' => '<p>故事简介</p><a href="/toc">目录</a>',
+              '/toc' =>
+                '<li><a href="/first">第一章</a></li><li><a href="/second">第二章</a></li>',
+              '/first' ||
+              '/second' => '<p>开头</p><a class="more" href="$path/2">续</a>',
+              '/first/2' ||
+              '/second/2' => '<p>中段</p><a class="more" href="3">续</a>',
+              '/first/3' || '/second/3' => '<p>结尾</p>',
+              _ => '错误地址',
+            });
+          }
+          await response.close();
+        },
+        retryCount: 1,
+        expectedBody: (t) => '$t开头\n\n$t续中段\n\n$t续结尾',
+      );
+      expect(overlap, isTrue);
+      for (final chapter in ['first', 'second']) {
+        expect(counts['/$chapter'], 1);
+        expect(counts['/$chapter/2'], chapter == 'first' ? 2 : 1);
+        expect(counts['/$chapter/3'], 1);
+      }
+    },
+  );
 }

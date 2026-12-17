@@ -590,6 +590,7 @@ Future<void> _verifySelectorDownload(
   BookSource source,
   Future<void> Function(HttpRequest) respond, {
   String Function(String title)? expectedBody,
+  int retryCount = 0,
 }) async {
   String expected(String title) =>
       expectedBody?.call(title) ?? '$title正文\n\n末段';
@@ -629,12 +630,12 @@ Future<void> _verifySelectorDownload(
             final task = app.bookDownloads.start(
               book,
               chapters,
-              const BookDownloadPlan(
+              BookDownloadPlan(
                 1,
                 2,
                 false,
                 fullBook: true,
-                retryCount: 0,
+                retryCount: retryCount,
               ),
             );
             await task.done;

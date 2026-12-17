@@ -220,4 +220,92 @@ void main() {
       throwsFormatException,
     );
   });
+
+  test(
+    'chapter fallback works for templates and survives save and download copies',
+    () {
+      final book = Book(
+        source.id,
+        BookKind.text,
+        '书名',
+        '作者',
+        source.endpoint,
+        variables: const {'id': 'book', 'path': 'original'},
+      );
+      final original = BookChapter(
+        '正文',
+        source.endpoint.resolve('/read'),
+        variables: const {'id': 'chapter', 'path': ''},
+        catalogVariables: const {
+          'id': 'catalog',
+          'path': 'second',
+          'page': '2',
+        },
+      );
+      final chapter = BookChapter.fromJson(
+        original.forDownload(position: 2).withContentTitle('正文标题').toJson(),
+      );
+      expect(chapter.variables, {
+        'id': 'chapter',
+        'path': 'second',
+        'page': '2',
+      });
+      expect(chapter.chapterVariables, {'id': 'chapter', 'path': ''});
+      expect(chapter.catalogVariables, original.catalogVariables);
+      final rules = LegadoRules(
+        source,
+        chapter.uri,
+        '<p>正文</p>',
+        book: book,
+        chapter: chapter,
+      );
+      expect(
+        rules.field('@get:{id}/@get:{path}/@get:{page}', rules.root),
+        'chapter/second/2',
+      );
+      expect(
+        rules.field(r'@put:{"id":"#absent@text"}@get:{id}', rules.root),
+        'catalog',
+      );
+      expect(rules.snapshot()['id'], '');
+      expect(rules.catalogSnapshot()['id'], 'catalog');
+      expect(original.chapterVariables['id'], 'chapter');
+      expect(book.variables['id'], 'book');
+    },
+  );
+
+  test(
+    'legacy chapter records work and both variable scopes share the size limit',
+    () {
+      final legacy = BookChapter.fromJson({
+        'title': '正文',
+        'url': source.endpoint.toString(),
+        'variables': {'id': 'original'},
+      });
+      expect(legacy.toJson().containsKey('catalogVariables'), isFalse);
+      expect(legacy.chapterVariables, {'id': 'original'});
+      final saved = BookChapter.fromJson({
+        ...legacy.toJson(),
+        'variables': {'id': 'chapter', 'cookie': 'dropped'},
+        'catalogVariables': {'region': 'north', 'token': 'dropped'},
+      });
+      expect(saved.variables, {'id': 'chapter', 'region': 'north'});
+      expect(saved.toJson()['catalogVariables'], {'region': 'north'});
+      expect(
+        () => BookChapter.fromJson({
+          ...legacy.toJson(),
+          'variables': {'id': 'A' * 4095},
+          'catalogVariables': {'edition': 'B' * 4095},
+        }),
+        throwsFormatException,
+      );
+      expect(
+        () => BookChapter.fromJson({
+          ...legacy.toJson(),
+          'catalogVariables': {for (var i = 0; i < 64; i++) 'item$i': 'v'},
+        }),
+        throwsFormatException,
+      );
+    },
+  );
 }

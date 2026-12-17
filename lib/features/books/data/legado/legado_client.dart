@@ -1267,6 +1267,7 @@ final class LegadoBookClient {
     Book? book,
     BookChapter? chapter,
     Map<String, String>? bindings,
+    Map<String, String>? catalogBindings,
     LegadoSearchSession? search,
     bool Function(Uri)? formRedirect,
     bool checkBatch = false,
@@ -1397,6 +1398,7 @@ final class LegadoBookClient {
         book: book,
         chapter: chapter,
         bindings: bindings,
+        catalogBindings: catalogBindings,
       );
     }
     final web = request.web;

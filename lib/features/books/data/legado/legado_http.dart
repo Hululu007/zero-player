@@ -214,6 +214,7 @@ extension _LegadoHttp on LegadoBookClient {
     Book? book,
     BookChapter? chapter,
     Map<String, String>? bindings,
+    Map<String, String>? catalogBindings,
   }) async {
     void check() {
       token.check();
@@ -236,6 +237,7 @@ extension _LegadoHttp on LegadoBookClient {
           input: document.legadoText,
           address: request.bodyScript,
           variables: bindings ?? const {},
+          catalogVariables: catalogBindings,
           query: query,
           page: page,
           book: book,
@@ -251,6 +253,11 @@ extension _LegadoHttp on LegadoBookClient {
     final bytes = utf8.encode(result.content);
     if (bytes.length > maxBytes) throw const FormatException('处理后的响应超过大小限制');
     bindings?.addAll(result.variables);
+    if (catalogBindings != null) {
+      catalogBindings
+        ..clear()
+        ..addAll(result.catalogVariables);
+    }
     return Document(
       document.uri,
       bytes,

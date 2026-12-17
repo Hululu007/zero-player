@@ -54,14 +54,20 @@ final class LegadoRules {
     LegadoScriptCodec? codec,
     LegadoReplay? replay,
     Map<String, String> variables = const {},
+    Map<String, String>? catalogVariables,
   }) : replay = replay ?? LegadoReplay(),
        _codec = codec ?? LegadoScriptCodec() {
     if (source.kind == BookKind.text) {
-      _variables.addAll({
-        ...?book?.variables,
-        ...?chapter?.variables,
-        ...variables,
-      });
+      final active = chapter;
+      if (active == null) {
+        _variables.addAll({...?book?.variables, ...variables});
+      } else {
+        _bookScope = {
+          ...?book?.variables,
+          ...(catalogVariables ?? active.catalogVariables),
+        };
+        _variables.addAll({...active.chapterVariables, ...variables});
+      }
     }
   }
 
@@ -69,11 +75,20 @@ final class LegadoRules {
       source.kind != BookKind.text
       ? const {}
       : legadoVariables(
-          delta
+          delta && _bookScope == null
               ? (Map.of(_variables)
                   ..removeWhere((key, value) => book?.variables[key] == value))
               : _variables,
         );
+
+  Map<String, String> catalogSnapshot() {
+    final parent = _bookScope;
+    if (parent == null || parent.isEmpty) return const {};
+    return legadoVariables({
+      for (final entry in parent.entries)
+        if (book?.variables[entry.key] != entry.value) entry.key: entry.value,
+    });
+  }
 
   final LegadoReplay replay;
   final LegadoScriptCodec _codec;
@@ -119,7 +134,10 @@ final class LegadoRules {
   String _getVariable(String name) => switch (name) {
     'bookName' when bookFields['name']!.isNotEmpty => bookFields['name']!,
     'title' when _title.isNotEmpty => _title,
-    _ => _variables[name] ?? '',
+    _ =>
+      _variables[name]?.isNotEmpty == true
+          ? _variables[name]!
+          : _bookScope?[name] ?? '',
   };
 
   final Map<String, String> documents;
@@ -218,13 +236,26 @@ final class LegadoRules {
     return _paths.read(rule, target, limit);
   }
 
-  final _variables = <String, String>{};
+  // The current scope is normally a book. TOC rows and content scripts
+  // get a local scope with a fallback to the book, including catalog writes.
+  var _variables = <String, String>{};
+  Map<String, String>? _bookScope;
   static final _get = RegExp(r'@get:\{([^{}]+)\}', caseSensitive: false);
   static final _capture = RegExp(r'\$(\d{1,2})');
 
   // Variables belong to a single row. Page-level bindings remain visible
   // but a missing field must not inherit the previous book's value.
-  Iterable<Object?> rows(List<Object?> items) sync* {
+  Iterable<Object?> rows(
+    List<Object?> items, {
+    bool chapterRows = false,
+  }) sync* {
+    final parent = _bookScope;
+    final shared = _variables;
+    final scoped = chapterRows && source.kind == BookKind.text;
+    if (scoped) {
+      _bookScope = shared;
+      _variables = {};
+    }
     final initial = Map.of(_variables);
     final initialBook = Map.of(bookFields);
     final initialChapter = Map.of(chapterFields);
@@ -240,11 +271,16 @@ final class LegadoRules {
         ..addAll(initialChapter);
     }
 
-    for (final item in items) {
+    try {
+      for (final item in items) {
+        reset();
+        yield item;
+      }
+    } finally {
       reset();
-      yield item;
+      _variables = shared;
+      _bookScope = parent;
     }
-    reset();
   }
 
   // AnalyzeRule.getElement keeps selected elements together for bookInfo.init
@@ -545,10 +581,11 @@ final class LegadoRules {
         'result': encode(value),
         if (jsonRows) '__zpJsonRows': true,
         '__zpBindings': Map.of(_variables),
+        if (_bookScope != null) '__zpBookBindings': _bookScope,
         if (scopedBook != null)
           '__zpBookState':
               cache!.bookValue(scopedBook.id, 'custom') ??
-              _variables['custom'] ??
+              (_bookScope ?? _variables)['custom'] ??
               '',
         '__zpFields': fields,
         if (source.legado!.usesExploreChoices && cache != null)
@@ -580,6 +617,7 @@ final class LegadoRules {
         'chapter': chapterFields,
       },
       bindings: _variables,
+      bookBindings: _bookScope,
       documents: documents,
       select: (method, rule, data) {
         if (method == 'codec') return _codec(rule, data);
@@ -644,8 +682,7 @@ final class LegadoRules {
         if (method == 'sourceRead') {
           return sourceUpdate ??
               documents['\x00source'] ??
-              _variables['source.variable'] ??
-              '';
+              _getVariable('source.variable');
         }
         if (method == 'sourceWrite') {
           if (rule.length > 4096 || rule.contains('\x00')) {

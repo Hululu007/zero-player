@@ -829,13 +829,45 @@ final class BookChapter {
     this.volume = '',
     this.nextChapterId,
     this.catalogTitle = '',
-    this.variables = const {},
+    Map<String, String> variables = const {},
+    this.catalogVariables = const {},
     this.isVip = false,
     this.isPaid = false,
     this.updatedLabel = '',
     this.index,
-  });
-  final Map<String, String> variables;
+  }) : chapterVariables = variables {
+    if (catalogVariables.isNotEmpty &&
+        (variableSize > 8192 ||
+            catalogVariables.length + chapterVariables.length > 64)) {
+      throw const FormatException('书源变量过长');
+    }
+  }
+
+  int get variableSize {
+    var size = 0;
+    for (final scope in [catalogVariables, chapterVariables]) {
+      for (final pair in scope.entries) {
+        size += pair.key.length + pair.value.length;
+      }
+    }
+    return size;
+  }
+
+  final Map<String, String> chapterVariables;
+  // Existing callers read the values visible on this chapter, including
+  // the resolved catalog address and pre-update values.
+  late final Map<String, String> variables = catalogVariables.isEmpty
+      ? chapterVariables
+      : Map.unmodifiable({
+          ...catalogVariables,
+          for (final entry in chapterVariables.entries)
+            if (entry.value.isNotEmpty ||
+                !catalogVariables.containsKey(entry.key))
+              entry.key: entry.value,
+        });
+  // Book-level values introduced by the Legado catalog. Keep only the
+  // difference from the book, separate from chapter-specific overrides.
+  final Map<String, String> catalogVariables;
   final bool isVip, isPaid;
   final String updatedLabel;
   final int? index;
@@ -869,7 +901,8 @@ final class BookChapter {
     catalogTitle: originalTitle ?? catalogTitle,
     request: request,
     volume: formattedVolume ?? volume,
-    variables: variables,
+    variables: chapterVariables,
+    catalogVariables: catalogVariables,
     isVip: isVip,
     isPaid: isPaid,
     updatedLabel: updatedLabel,
@@ -887,8 +920,9 @@ final class BookChapter {
   Map<String, Object?> toJson() => {
     'title': title,
     'url': uri.toString(),
-    if (variables.isNotEmpty) 'variables': variables,
+    if (chapterVariables.isNotEmpty) 'variables': chapterVariables,
     if (request.isNotEmpty) 'request': request,
+    if (catalogVariables.isNotEmpty) 'catalogVariables': catalogVariables,
     if (volume.isNotEmpty) 'volume': volume,
     if (catalogTitle.isNotEmpty) 'catalogTitle': catalogTitle,
     'index': ?index,
@@ -902,6 +936,7 @@ final class BookChapter {
     Uri.parse(data['url'] as String),
     variables: legadoVariables(data['variables']),
     request: data['request'] as String? ?? '',
+    catalogVariables: legadoVariables(data['catalogVariables']),
     volume: bookLabel(data['volume']),
     catalogTitle: bookLabel(data['catalogTitle']),
     index: data['index'] as int?,

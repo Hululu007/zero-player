@@ -81,6 +81,7 @@ final class LegadoJob {
     this.headings = const {},
     this.documents = const {},
     this.variables = const {},
+    this.catalogVariables,
   });
   final BookSource source;
   final Uri uri;
@@ -97,6 +98,7 @@ final class LegadoJob {
   final List<BookChapter> chapters;
   final Map<int, LegadoVolume> headings;
   final Map<String, String> documents, variables;
+  final Map<String, String>? catalogVariables;
 
   LegadoJob withDocuments(Map<String, String> values) => LegadoJob(
     source,
@@ -122,6 +124,7 @@ final class LegadoJob {
     reverseToc: reverseToc,
     documents: values,
     variables: variables,
+    catalogVariables: catalogVariables,
   );
 }
 
@@ -143,6 +146,7 @@ final class LegadoPage {
     this.separateToc = false,
     this.headers = const {},
     this.variables = const {},
+    this.catalogVariables = const {},
   });
   final List<Book> books;
   final List<BookChapter> chapters;
@@ -159,7 +163,7 @@ final class LegadoPage {
   final String? lastVolume;
   final bool separateToc;
   final Map<String, String> headers;
-  final Map<String, String> variables;
+  final Map<String, String> variables, catalogVariables;
 }
 
 Future<LegadoPage> runLegadoJob(
@@ -311,6 +315,7 @@ final class _LegadoEvaluation {
         chapter: job.chapter,
         documents: job.documents,
         variables: job.variables,
+        catalogVariables: job.catalogVariables,
         listLimit: job.operation == LegadoOperation.toc
             ? bookTransferCatalogLimit + 1
             : job.operation == LegadoOperation.articles
@@ -443,6 +448,7 @@ final class _LegadoEvaluation {
     if (value == null) throw const FormatException('响应脚本未返回内容');
     return LegadoPage(
       content: value is String ? value : jsonEncode(value),
+      catalogVariables: evaluator.catalogSnapshot(),
       variables: evaluator.snapshot(),
     );
   }
@@ -1019,7 +1025,8 @@ final class _LegadoEvaluation {
     final result = LegadoCatalog(keepLast: text && !reverse);
     var volume = job.volume;
 
-    for (final (number, row) in evaluator.rows(rows).indexed) {
+    for (final (number, row)
+        in evaluator.rows(rows, chapterRows: true).indexed) {
       final title = bookLabel(_field('chapterTitle', row));
       if (title.isEmpty) continue;
       final fields = evaluator.chapterFields;
@@ -1080,6 +1087,7 @@ final class _LegadoEvaluation {
           isPaid: paid,
           updatedLabel: updated,
           variables: evaluator.snapshot(delta: true),
+          catalogVariables: evaluator.catalogSnapshot(),
         ),
         key: request.targetKey,
       );
@@ -1204,6 +1212,7 @@ final class _LegadoEvaluation {
     return LegadoPage(
       content: body,
       illustrations: job.keepImages ? _pictures.addresses : const [],
+      catalogVariables: evaluator.catalogSnapshot(),
       variables: evaluator.snapshot(),
     );
   }
@@ -1241,6 +1250,7 @@ final class _LegadoEvaluation {
       content: content,
       illustrations: job.keepImages ? _pictures.addresses : const [],
       links: links,
+      catalogVariables: evaluator.catalogSnapshot(),
       variables: evaluator.snapshot(),
     );
   }

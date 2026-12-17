@@ -82,7 +82,8 @@ extension _LegadoChapterPages on LegadoBookClient {
     var indexed = false;
     var deferredCleanup = false;
     late final Document firstPage;
-    var variables = Map.of(chapter.variables);
+    var variables = Map.of(chapter.chapterVariables);
+    var catalogVariables = Map.of(chapter.catalogVariables);
     Future<LegadoPage> evaluate(
       LegadoOperation operation,
       Uri uri,
@@ -98,6 +99,7 @@ extension _LegadoChapterPages on LegadoBookClient {
         keepImages: keepImages,
         getNextPage: !indexed,
         variables: variables,
+        catalogVariables: catalogVariables,
         input: operation == LegadoOperation.cleanContent
             ? firstPage.legadoText
             : input,
@@ -112,6 +114,7 @@ extension _LegadoChapterPages on LegadoBookClient {
     );
     void append(LegadoPage result) {
       variables = Map.of(result.variables);
+      catalogVariables = Map.of(result.catalogVariables);
       illustrations.addAll(result.illustrations);
       if (illustrations.length > BookResourceLimits.chapterImages) {
         throw const FormatException('章节插图数量超过限制');
@@ -136,6 +139,7 @@ extension _LegadoChapterPages on LegadoBookClient {
               chapter: chapter,
               page: pageNumber,
               bindings: variables,
+              catalogBindings: catalogVariables,
             );
       return continuation && request.form == null && request.json == null
           ? retryBookPage(token, fetch)

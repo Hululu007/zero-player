@@ -34,7 +34,7 @@ final class LegadoContentBatch {
       {
         ...legadoChapterData(item, item.index ?? i),
         'absoluteUrl': item.uri.toString(),
-        'variables': item.variables,
+        'variables': item.chapterVariables,
       },
   ];
 
