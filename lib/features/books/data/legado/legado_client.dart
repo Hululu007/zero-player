@@ -443,6 +443,7 @@ final class LegadoBookClient {
     BookRequestGuard? requestGuard,
     Future<void> Function(Document)? onDetail,
     LegadoDetailPage? detailPage,
+    void Function(LegadoCatalogPages)? onCatalogPages,
     int pageConcurrency = 4,
   }) async {
     if (source.legado!.webFile) {
@@ -483,6 +484,16 @@ final class LegadoBookClient {
     final queue = <LegadoRequest>[first];
     var volume = '';
     final textCatalog = !articles && source.kind == BookKind.text;
+    final catalogPages =
+        onCatalogPages != null &&
+            textCatalog &&
+            requestGuard != null &&
+            source.format == BookFormat.html &&
+            source.legado!.headerScript.isEmpty &&
+            !source.legado!.separateReading &&
+            siteCookies?.call(source, book) == null
+        ? LegadoCatalogPages._(source, book)
+        : null;
     var indexed = false;
     var separateToc = false;
     Uri? tocUri;
@@ -549,6 +560,7 @@ final class LegadoBookClient {
           requestGuard: requestGuard,
         );
         variables = result.variables;
+        catalogPages?._remember(queue[index], document, result.chapters);
         if (result.separateToc) separateToc = true;
         if (!articles &&
             source.kind == BookKind.text &&
@@ -687,6 +699,9 @@ final class LegadoBookClient {
         allowPage?.call(source, tocUri) == true) {
       scriptMemory?.call(source, book)?.directory(book, tocUri);
     }
+    if (catalogPages != null && catalogPages._pages.isNotEmpty) {
+      onCatalogPages?.call(catalogPages);
+    }
     return book.kind == BookKind.text &&
             (spec.readsNavigation ||
                 (spec.rules['nextContent'] ?? '').isNotEmpty)
@@ -704,8 +719,7 @@ final class LegadoBookClient {
   }) async {
     final rules = source.legado!.rules;
     if (!rules.keys.any((key) => key.startsWith('info'))) {
-      if (searchPage != null &&
-          (source.legado!.evaluationRules['preUpdateJs'] ?? '').isEmpty) {
+      if (searchPage != null && _canShareDetails(source)) {
         onPage?.call(searchPage);
       }
       return book;
@@ -754,7 +768,7 @@ final class LegadoBookClient {
         text &&
         !spec.webFile &&
         !request.zip &&
-        (spec.evaluationRules['preUpdateJs'] ?? '').isEmpty &&
+        _canShareDetails(source) &&
         document.statusCode == 200 &&
         document.uri == book.uri &&
         document.uri.origin == source.endpoint.origin &&
@@ -805,6 +819,7 @@ final class LegadoBookClient {
     CancellationToken token, {
     Book? book,
     BookRequestGuard? requestGuard,
+    LegadoCatalogPages? catalogPages,
     void Function(String)? onContentTitle,
     void Function(List<BookChapterSegment>)? onSegments,
   }) async {
@@ -840,6 +855,7 @@ final class LegadoBookClient {
       token,
       book: book,
       requestGuard: requestGuard,
+      catalogPages: catalogPages,
       onContentTitle: onContentTitle,
       onSegments: onSegments,
     );

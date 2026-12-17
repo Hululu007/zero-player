@@ -185,6 +185,7 @@ extension _BookChapterDownload on BooksRepository {
                   freshChapter,
                   active,
                   book: candidate,
+                  catalogPages: _chapterPages(source, candidate),
                   onContentTitle: (title) =>
                       proof = evidence.withContentTitle(title),
                   onSegments: (segments) => mixed = segments,

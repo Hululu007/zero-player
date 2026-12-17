@@ -6,27 +6,31 @@ typedef _DirectTextLinks = ({
   BookDownloadLease lease,
 });
 
+final class _BookPageResponses {
+  final search = _PendingPages<Book, LegadoDetailPage>(4);
+  final detail = _PendingPages<CancellationToken, LegadoDetailPage>(2);
+  final catalog = _PendingPages<Book, LegadoCatalogPages>(2);
+
+  void clear() {
+    search.clear();
+    detail.clear();
+    catalog.clear();
+  }
+}
+
 /// A search result can be opened under a new request token. Its page belongs
-/// to that exact Book object. Details and TOC share the opening token instead.
-final class _PendingBookPages<K extends Object> {
-  _PendingBookPages(this.limit);
+/// to that exact Book object, as do freshly loaded chapters on the same
+/// catalogue page. Details and TOC share the opening token instead.
+final class _PendingPages<K extends Object, V extends Object> {
+  _PendingPages(this.limit);
   final int limit;
   final _pending =
       Map<
         K,
-        ({
-          LegadoDetailPage page,
-          BookDownloadLease lease,
-          void Function() detach,
-        })
+        ({V page, BookDownloadLease lease, void Function() detach})
       >.identity();
 
-  void offer(
-    K key,
-    CancellationToken token,
-    LegadoDetailPage page,
-    BookDownloadLease lease,
-  ) {
+  void offer(K key, CancellationToken token, V page, BookDownloadLease lease) {
     token.check();
     take(key);
     if (_pending.length >= limit) take(_pending.keys.first);
@@ -37,7 +41,16 @@ final class _PendingBookPages<K extends Object> {
     );
   }
 
-  LegadoDetailPage? take(K key, [BookDownloadLease? lease]) {
+  bool get isEmpty => _pending.isEmpty;
+
+  V? current(K key, BookDownloadLease lease) {
+    final item = _pending[key];
+    if (item == null || item.lease == lease) return item?.page;
+    take(key);
+    return null;
+  }
+
+  V? take(K key, [BookDownloadLease? lease]) {
     final item = _pending.remove(key);
     item?.detach();
     return item?.lease == lease ? item?.page : null;
@@ -208,7 +221,8 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
     CancellationToken token,
     BookPolicyObservation observation,
   ) {
-    _detailPages.take(token);
+    _bookPages.detail.take(token);
+    _bookPages.catalog.take(book);
     final revision = _discoveryRevision;
     final fingerprint = bookSourceCheckFingerprint(source);
     return _withBookRequestGuard(source, book, token, (active, guard) async {
@@ -228,7 +242,7 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
         }
       }
 
-      final searchPage = _searchPages.take(book, downloadGuard.lease());
+      final searchPage = _bookPages.search.take(book, downloadGuard.lease());
       final reuse = _canPassDetails(source, book);
       LegadoDetailPage? page;
       final result = await client.details(
@@ -258,7 +272,7 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
       }
       authorizeObservation();
       if (page != null && _canPassDetails(source, result)) {
-        _detailPages.offer(token, token, page!, downloadGuard.lease());
+        _bookPages.detail.offer(token, token, page!, downloadGuard.lease());
       }
       return result;
     });
@@ -272,12 +286,17 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
     required bool reuseDetail,
   }) => _withBookRequestGuard(source, book, token, (active, guard) async {
     _directText.remove(book.id);
-    final detailPage = _detailPages.take(token, downloadGuard.lease());
+    _bookPages.catalog.take(book);
+    LegadoCatalogPages? catalog;
+    final detailPage = _bookPages.detail.take(token, downloadGuard.lease());
     final raw = await client.chapters(
       source,
       book,
       active,
       requestGuard: guard,
+      onCatalogPages: _canPassDetails(source, book)
+          ? (page) => catalog = page
+          : null,
       detailPage:
           reuseDetail && detailPage != null && _canPassDetails(source, book)
           ? detailPage
@@ -296,8 +315,20 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
     if (source.legado?.readsNavigation == true) {
       client.scriptMemory?.call(source, book)?.visible(book, chapters);
     }
+    if (catalog != null &&
+        chapters.length == raw.length &&
+        _canPassDetails(source, book)) {
+      _bookPages.catalog.offer(book, token, catalog!, downloadGuard.lease());
+    }
     return chapters;
   });
+
+  LegadoCatalogPages? _chapterPages(BookSource source, Book book) {
+    final catalog = _bookPages.catalog;
+    if (catalog.isEmpty) return null;
+    final pages = catalog.current(book, downloadGuard.lease());
+    return pages != null && _canPassDetails(source, book) ? pages : null;
+  }
 
   Iterable<LegadoCategory> _restrictedCategories(BookSource source) => [
     ...?source.legado?.categories,

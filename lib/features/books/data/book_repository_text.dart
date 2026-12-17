@@ -141,6 +141,7 @@ extension _BookRepositoryText on BooksRepository {
         chapter,
         active,
         book: book,
+        catalogPages: _chapterPages(source, book),
         onContentTitle: useTitle,
         onSegments: (parts) {
           if (!policy.supervision.enabled &&

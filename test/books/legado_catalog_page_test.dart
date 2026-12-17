@@ -91,6 +91,15 @@ void main() {
         address: next,
       );
       expect(explicit.chapters.single.request, next);
+      final wholePage = await _page(
+        _source(list: ''),
+        html,
+        request: root,
+        path: '/toc',
+        address: next,
+      );
+      expect(wholePage.chapters.single.request, next);
+      expect(wholePage.chapters.single.title, '春秋');
       expect(explicit.chapters.single.uri.path, '/toc');
       final redirected = await _page(
         source,

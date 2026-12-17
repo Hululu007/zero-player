@@ -6,6 +6,7 @@ extension _LegadoChapterPages on LegadoBookClient {
     BookChapter chapter,
     CancellationToken token, {
     Book? book,
+    LegadoCatalogPages? catalogPages,
     BookRequestGuard? requestGuard,
     void Function(String)? onContentTitle,
     void Function(List<BookChapterSegment>)? onSegments,
@@ -109,6 +110,17 @@ extension _LegadoChapterPages on LegadoBookClient {
     bool plain(LegadoRequest request) =>
         request.reference.isEmpty &&
         request.uri.origin == source.endpoint.origin;
+    if (!separate) {
+      final page = catalogPages?._take(
+        this,
+        source,
+        book,
+        next,
+        requestGuard,
+        token,
+      );
+      if (page != null) ready[next] = page;
+    }
     while (true) {
       token.check();
       final page = pages.begin(next.resourceKey);

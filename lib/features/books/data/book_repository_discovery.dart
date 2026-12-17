@@ -368,7 +368,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
             found.any((item) => identical(item, book)) &&
             _canPassDetails(source, book) &&
             bookAllowed(book)) {
-          _searchPages.offer(book, parent, hit.page, lease);
+          _bookPages.search.offer(book, parent, hit.page, lease);
         }
       }
       return found;
@@ -792,8 +792,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
   void _invalidateDiscovery() {
     _discoveryRevision++;
     _discoveryCursors.clear();
-    _searchPages.clear();
-    _detailPages.clear();
+    _bookPages.clear();
     for (final token in _discoveryTokens.keys.toList()) {
       token.cancel();
     }

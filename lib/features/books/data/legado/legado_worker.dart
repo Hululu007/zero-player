@@ -911,13 +911,18 @@ final class _LegadoEvaluation {
         job.book != null &&
         (rules['content'] ?? '').isNotEmpty) {
       final book = job.book!;
+      final page =
+          source.kind == BookKind.text && source.legado!.chapterSite == null
+          ? _request(_catalogTarget())
+          : null;
       return LegadoPage(
         chapters: [
           BookChapter(
             book.title,
             job.uri,
             variables: evaluator.snapshot(delta: true),
-            request: job.uri == book.uri ? book.request : '',
+            request:
+                page?.reference ?? (job.uri == book.uri ? book.request : ''),
           ),
         ],
       );

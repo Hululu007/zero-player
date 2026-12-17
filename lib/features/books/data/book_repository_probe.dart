@@ -86,6 +86,7 @@ extension _BookRepositoryProbe on BooksRepository {
         );
         if (!bookAllowed(details)) throw const ContentBlocked();
         stage = '目录';
+        LegadoCatalogPages? catalog;
         final chapters = await _withBookRequestGuard(
           source,
           details,
@@ -96,6 +97,11 @@ extension _BookRepositoryProbe on BooksRepository {
             active,
             requestGuard: guard,
             detailPage: store.vault.isPrivate(details.id) ? null : probePage,
+            onCatalogPages:
+                SourceCertificate.current == null &&
+                    !store.vault.isPrivate(details.id)
+                ? (page) => catalog = page
+                : null,
           ),
           allowDisabled: true,
         );
@@ -113,7 +119,7 @@ extension _BookRepositoryProbe on BooksRepository {
             : source.kind == BookKind.comic
             ? '图片'
             : '音频';
-        await _probeChapter(source, book, details, chapter, token);
+        await _probeChapter(source, book, details, chapter, token, catalog);
         authorizeObservation();
         status = '可用 · ${watch.elapsedMilliseconds} ms';
       } on RequestCancelled {
@@ -179,13 +185,17 @@ extension _BookRepositoryProbe on BooksRepository {
     Book details,
     BookChapter chapter,
     CancellationToken token,
+    LegadoCatalogPages? catalog,
   ) => _withBookRequestGuard(source, book, token, (active, guard) async {
     if (source.kind == BookKind.text) {
       final body = await client.text(
         source,
         chapter,
         active,
-        book: source.legado?.webFile == true ? details : book,
+        book: catalog != null || source.legado?.webFile == true
+            ? details
+            : book,
+        catalogPages: catalog,
         onContentTitle: (title) {
           if (!policy.textAllowed(title)) throw const ContentBlocked();
         },

@@ -44,7 +44,72 @@ final class LegadoDetailPage {
   }
 }
 
+/// A catalogue may itself contain the chapter. Keep a small number of
+/// responses for this opening only, never serialized as book or chapter data.
+final class LegadoCatalogPages {
+  LegadoCatalogPages._(BookSource source, this._book)
+    : _fingerprint = bookDownloadSourceFingerprint(source);
+
+  final Book _book;
+  final String _fingerprint;
+  final _age = Stopwatch()..start();
+  final _pages = <String, Document>{};
+  int _remaining = 2 * 1024 * 1024;
+
+  void _remember(LegadoRequest request, Document page, List<BookChapter> rows) {
+    if (request.uri != page.uri ||
+        request.web != null ||
+        request.bodyScript.isNotEmpty ||
+        request.zip ||
+        page.statusCode != 200 ||
+        page.bytes.isEmpty ||
+        page.bytes.length > _remaining ||
+        _pages.length >= 4 ||
+        !rows.any(
+          (row) => row.uri == request.uri && row.request == request.reference,
+        )) {
+      return;
+    }
+    _remaining -= page.bytes.length;
+    _pages[request.targetKey] = page;
+  }
+
+  Document? _take(
+    LegadoBookClient client,
+    BookSource source,
+    Book? book,
+    LegadoRequest request,
+    BookRequestGuard? guard,
+    CancellationToken token,
+  ) {
+    token.check();
+    if (!_pages.containsKey(request.targetKey)) return null;
+    if (guard == null ||
+        !identical(book, _book) ||
+        _age.elapsed >= const Duration(seconds: 30) ||
+        _fingerprint != bookDownloadSourceFingerprint(source) ||
+        request.uri.origin != source.endpoint.origin ||
+        client.siteCookies?.call(source, book) != null) {
+      _pages.clear();
+      return null;
+    }
+    final page = _pages.remove(request.targetKey);
+    if (page == null || page.uri != request.uri) return null;
+    guard(request.uri, request.targetKey);
+    token.check();
+    return page;
+  }
+}
+
 extension _LegadoHttp on LegadoBookClient {
+  // AnalyzeRule.refreshTocUrl skips loading details again when already
+  // opening from book info. Other update scripts can change the request.
+  bool _canShareDetails(BookSource source) {
+    final script = (source.legado!.evaluationRules['preUpdateJs'] ?? '').trim();
+    return script.isEmpty ||
+        RegExp(r'^java\s*\.\s*refreshTocUrl\s*\(\s*\)\s*;?$').hasMatch(script);
+  }
+
   Future<List<Book>> _openAddress(
     BookSource source,
     Uri address,

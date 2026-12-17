@@ -740,6 +740,7 @@ final class BookClient {
     CancellationToken token, {
     BookRequestGuard? requestGuard,
     LegadoDetailPage? detailPage,
+    void Function(LegadoCatalogPages)? onCatalogPages,
     bool resolveDownloads = false,
   }) async {
     _requireNovelSource(source);
@@ -762,6 +763,7 @@ final class BookClient {
         token,
         requestGuard: requestGuard,
         detailPage: detailPage,
+        onCatalogPages: onCatalogPages,
         pageConcurrency: _limits[BookOperation.catalog.forKind(book.kind)],
         onDetail: onTextDownload == null || book.kind != BookKind.text
             ? null
@@ -823,6 +825,7 @@ final class BookClient {
     CancellationToken token, {
     Book? book,
     void Function(List<BookChapterSegment>)? onSegments,
+    LegadoCatalogPages? catalogPages,
     void Function(String)? onContentTitle,
     BookRequestGuard? requestGuard,
   }) async {
@@ -832,6 +835,7 @@ final class BookClient {
         chapter,
         token,
         book: book,
+        catalogPages: catalogPages,
         onContentTitle: onContentTitle,
         onSegments: onSegments,
         requestGuard: requestGuard,
