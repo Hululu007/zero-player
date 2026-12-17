@@ -201,6 +201,7 @@ final class BookClient {
     BookRequestGuard? requestGuard,
     void Function(LegadoDetailPage)? onLegadoPage,
     LegadoDetailPage? searchPage,
+    LegadoBookLookup? lookup,
   }) async {
     _requireNovelSource(source);
     if (source.format == BookFormat.shuyin) {
@@ -218,6 +219,7 @@ final class BookClient {
         requestGuard: requestGuard,
         onPage: onLegadoPage,
         searchPage: searchPage,
+        lookup: lookup,
       );
     }
     if (!source.rules.keys.any((key) => key.startsWith('info'))) return book;
@@ -740,6 +742,7 @@ final class BookClient {
     CancellationToken token, {
     BookRequestGuard? requestGuard,
     LegadoDetailPage? detailPage,
+    LegadoBookLookup? lookup,
     void Function(LegadoCatalogPages)? onCatalogPages,
     bool resolveDownloads = false,
   }) async {
@@ -763,6 +766,7 @@ final class BookClient {
         token,
         requestGuard: requestGuard,
         detailPage: detailPage,
+        lookup: lookup,
         onCatalogPages: onCatalogPages,
         pageConcurrency: _limits[BookOperation.catalog.forKind(book.kind)],
         onDetail: onTextDownload == null || book.kind != BookKind.text

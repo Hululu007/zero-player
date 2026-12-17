@@ -84,6 +84,7 @@ final class BookSourceEntry {
     this.siteCookies = false,
     this.searchRedirect = false,
     this.readingQueries = false,
+    this.bookLookup = false,
     this.retired = false,
   });
   final BookSource source;
@@ -94,7 +95,7 @@ final class BookSourceEntry {
   final bool fromCatalog;
   // Local consent is deliberately absent from BookSource.toJson/imports.
   final bool rulesReviewed;
-  final bool siteCookies, searchRedirect, readingQueries;
+  final bool siteCookies, searchRedirect, readingQueries, bookLookup;
   bool get searchReviewed => rulesReviewed && source.needsSearchReview;
   // Historical rules are needed to assess imports, never for new connections.
   final bool retired;
@@ -112,6 +113,7 @@ final class BookSourceEntry {
     siteCookies: siteCookies,
     searchRedirect: searchRedirect,
     readingQueries: readingQueries,
+    bookLookup: bookLookup,
     retired: retired,
   );
 }
@@ -447,6 +449,7 @@ final class BookStore {
     siteCookies: BookSiteOption.cookies.approved(source, state),
     searchRedirect: BookSiteOption.searchRedirect.approved(source, state),
     readingQueries: BookSiteOption.readingQueries.approved(source, state),
+    bookLookup: BookSiteOption.bookLookup.approved(source, state),
     retired: _retired(state, source),
   );
 

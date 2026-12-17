@@ -80,7 +80,7 @@ final class LegadoRules {
     'origin': source.endpoint.origin,
     'name': book?.title ?? '',
     'author': book?.author ?? '',
-    'bookUrl': book?.uri.toString() ?? '',
+    'bookUrl': documents['\x00located'] ?? book?.uri.toString() ?? '',
     'tocUrl': (tocUri ?? book?.uri)?.toString() ?? '',
     'kind': book?.legadoKind ?? '',
     'intro': book?.description ?? '',

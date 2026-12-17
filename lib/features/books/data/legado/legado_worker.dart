@@ -831,7 +831,7 @@ final class _LegadoEvaluation {
     final original = job.address.isNotEmpty
         ? job.address
         : job.page == 1
-        ? job.book?.request ?? ''
+        ? job.documents['\x00locatedRequest'] ?? job.book?.request ?? ''
         : '';
     return original.isNotEmpty &&
             legadoAddressPart(original) == job.uri.toString()
@@ -899,7 +899,9 @@ final class _LegadoEvaluation {
     if (tocRequest != null &&
         (tocRequest.uri != job.uri ||
             (tocRequest.reference.isNotEmpty &&
-                tocRequest.reference != job.book?.request))) {
+                tocRequest.reference !=
+                    (job.documents['\x00locatedRequest'] ??
+                        job.book?.request)))) {
       return LegadoPage(
         links: [tocRequest.targetKey],
         separateToc: true,

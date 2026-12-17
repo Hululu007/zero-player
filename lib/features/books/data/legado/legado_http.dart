@@ -10,12 +10,14 @@ final class LegadoDetailPage {
     this._book,
     this._document, [
     this._queries,
+    this._located,
   ]) : _fingerprint = bookDownloadSourceFingerprint(source);
 
   final String _fingerprint;
   final Book _book;
   final Document _document;
   final _DetailQueries? _queries;
+  final Book? _located;
   final _age = Stopwatch()..start();
   bool _used = false;
 
@@ -34,7 +36,7 @@ final class LegadoDetailPage {
         _fingerprint != bookDownloadSourceFingerprint(source) ||
         _document.uri != request.uri ||
         _document.uri.origin != source.endpoint.origin ||
-        request.reference != book.request ||
+        request.reference != (_located ?? book).request ||
         guard == null) {
       return null;
     }

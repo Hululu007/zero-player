@@ -61,6 +61,7 @@ part 'novel_legado_search_pages.dart';
 part 'novel_legado_post.dart';
 part 'novel_legado_reading_queries.dart';
 part 'novel_legado_catalog_pages.dart';
+part 'novel_legado_book_lookup.dart';
 part 'novel_legado_list_details.dart';
 part 'novel_legado_paging.dart';
 part 'novel_legado_headers.dart';
@@ -200,6 +201,7 @@ void main() {
   _legadoPostResponses();
   _legadoReadingQueries();
   _legadoCatalogPages();
+  _legadoBookLookup();
   _legadoListDetails();
   _legadoPaging();
   _legadoHeaders();

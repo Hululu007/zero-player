@@ -75,7 +75,7 @@ import 'book_catalog_window.dart';
 import 'local_book_library.dart';
 import 'legado/legado_encoding.dart';
 import 'legado/legado_client.dart'
-    show LegadoCatalogPages, LegadoDetailPage, LegadoPageSink;
+    show LegadoBookLookup, LegadoCatalogPages, LegadoDetailPage, LegadoPageSink;
 import 'legado/legado_content_batch.dart';
 import 'book_legado_cache.dart';
 import 'legado/legado_cookies.dart';
@@ -97,6 +97,7 @@ part 'book_repository_mutations.dart';
 part 'book_repository_media_access.dart';
 part 'book_repository_policy_review.dart';
 part 'book_repository_request_policy.dart';
+part 'book_repository_lookup.dart';
 part 'book_repository_probe.dart';
 part 'book_repository_text.dart';
 part 'book_repository_site_checks.dart';

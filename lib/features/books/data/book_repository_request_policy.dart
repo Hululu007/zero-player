@@ -261,6 +261,7 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
         active,
         requestGuard: guard,
         searchPage: reuse ? searchPage : null,
+        lookup: _bookLookup(source, book, active, guard),
         onLegadoPage: reuse ? (value) => page = value : null,
       );
       authorizeObservation();
@@ -304,6 +305,7 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
       book,
       active,
       requestGuard: guard,
+      lookup: _bookLookup(source, book, active, guard),
       onCatalogPages: _canPassDetails(source, book)
           ? (page) => catalog = page
           : null,

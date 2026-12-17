@@ -5,7 +5,8 @@ part of 'book_store.dart';
 enum BookSiteOption {
   cookies('approvedSiteCookies'),
   searchRedirect('approvedSearchRedirect'),
-  readingQueries('approvedReadingQueries');
+  readingQueries('approvedReadingQueries'),
+  bookLookup('approvedBookLookup');
 
   const BookSiteOption(this.key);
   final String key;
@@ -14,12 +15,14 @@ enum BookSiteOption {
     cookies => source.supportsLegadoCookies,
     searchRedirect => source.supportsLegadoSearchRedirect,
     readingQueries => source.readingQueries.isNotEmpty,
+    bookLookup => source.supportsLegadoLookup,
   };
 
   bool granted(BookSourceEntry entry) => switch (this) {
     cookies => entry.siteCookies,
     searchRedirect => entry.searchRedirect,
     readingQueries => entry.readingQueries,
+    bookLookup => entry.bookLookup,
   };
 
   bool approved(BookSource source, Map state) =>

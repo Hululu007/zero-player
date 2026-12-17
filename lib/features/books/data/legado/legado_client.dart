@@ -48,6 +48,7 @@ part 'legado_state.dart';
 part 'legado_headers.dart';
 part 'legado_http.dart';
 part 'legado_reading_requests.dart';
+part 'legado_book_lookup.dart';
 
 typedef LegadoCookiesFor = LegadoCookieRequest? Function(BookSource, Book?);
 
@@ -443,6 +444,7 @@ final class LegadoBookClient {
     BookRequestGuard? requestGuard,
     Future<void> Function(Document)? onDetail,
     LegadoDetailPage? detailPage,
+    LegadoBookLookup? lookup,
     void Function(LegadoCatalogPages)? onCatalogPages,
     int pageConcurrency = 4,
   }) async {
@@ -451,7 +453,7 @@ final class LegadoBookClient {
       return file.chapters.toList();
     }
     final articles = source.format == BookFormat.feed;
-    final first =
+    var first =
         articles &&
             (!source.isLegadoTextFeed ||
                 (book.uri == source.endpoint &&
@@ -465,14 +467,18 @@ final class LegadoBookClient {
           )
         : _stored(source, book.uri, book.request);
     if (first == null) return [];
-    final previous = detailPage?._take(
+    final opening = await _catalogOpening(
       source,
       book,
       first,
-      requestGuard,
       token,
+      requestGuard,
+      lookup,
+      detailPage,
     );
-    final queries = previous != null ? detailPage?._queries : null;
+    first = opening.request;
+    final previous = opening.document;
+    final queries = opening.queries;
     final feedTemplate = source.isLegadoTextFeed
         ? _feedTemplate(source, book, first)
         : null;
@@ -497,7 +503,7 @@ final class LegadoBookClient {
     var indexed = false;
     var separateToc = false;
     Uri? tocUri;
-    var variables = book.variables;
+    var variables = opening.variables;
     var variableSize = 0;
     var index = 0;
     while (index < queue.length) {
@@ -557,6 +563,7 @@ final class LegadoBookClient {
           ),
           token,
           detailQueries: index == 0 ? queries : null,
+          located: opening.located,
           requestGuard: requestGuard,
         );
         variables = result.variables;
@@ -716,69 +723,16 @@ final class LegadoBookClient {
     BookRequestGuard? requestGuard,
     void Function(LegadoDetailPage)? onPage,
     LegadoDetailPage? searchPage,
-  }) async {
-    final rules = source.legado!.rules;
-    if (!rules.keys.any((key) => key.startsWith('info'))) {
-      if (searchPage != null && _canShareDetails(source)) {
-        onPage?.call(searchPage);
-      }
-      return book;
-    }
-    final request = _stored(source, book.uri, book.request);
-    final document =
-        searchPage?._take(source, book, request, requestGuard, token) ??
-        await _fetch(
-          source,
-          request,
-          token,
-          book: book,
-          requestGuard: requestGuard,
-        );
-    final queries =
-        onPage != null &&
-            requestGuard != null &&
-            source.legado!.headerScript.isEmpty &&
-            readingApproval?.call(source, book) != null &&
-            siteCookies?.call(source, book) == null
-        ? _DetailQueries(2 * 1024 * 1024 - document.bytes.length)
-        : null;
-    final result = await _run(
-      LegadoJob(
-        source,
-        document.uri,
-        LegadoOperation.details,
-        input: document.legadoText,
-        book: book,
-        address: book.request,
-      ),
-      token,
-      requestGuard: requestGuard,
-      detailQueries: queries,
-    );
-    final details = result.books.firstOrNull;
-    if (details == null) return book;
-    final text =
-        source.kind == BookKind.text && source.format == BookFormat.html;
-    final spec = source.legado!;
-    final updated = book.withDetails(
-      details,
-      canRename: text ? spec.chapterFields['infoCanRename'] == '1' : null,
-    );
-    if (onPage != null &&
-        text &&
-        !spec.webFile &&
-        !request.zip &&
-        _canShareDetails(source) &&
-        document.statusCode == 200 &&
-        document.uri == book.uri &&
-        document.uri.origin == source.endpoint.origin &&
-        document.bytes.isNotEmpty &&
-        document.bytes.length <= 2 * 1024 * 1024 &&
-        request.reference == book.request) {
-      onPage(LegadoDetailPage._(source, updated, document, queries));
-    }
-    return updated;
-  }
+    LegadoBookLookup? lookup,
+  }) => _details(
+    source,
+    book,
+    token,
+    requestGuard: requestGuard,
+    onPage: onPage,
+    searchPage: searchPage,
+    lookup: lookup,
+  );
 
   Future<Map<String, String>> contentBatch(
     BookSource source,
@@ -1057,6 +1011,7 @@ final class LegadoBookClient {
     LegadoJob job,
     CancellationToken token, {
     _DetailQueries? detailQueries,
+    Book? located,
     LegadoSearchSession? session,
     bool allowDiscoveryNetworkExpansion = true,
     BookRequestGuard? requestGuard,
@@ -1108,6 +1063,10 @@ final class LegadoBookClient {
         ? siteCookies?.call(job.source, job.book)
         : null;
     final documents = <String, String>{
+      if (located != null) ...{
+        '\x00located': located.uri.toString(),
+        '\x00locatedRequest': located.request,
+      },
       if (cookieScope != null) '\x00cookieReset': 'ready',
       if (state.variable != null) '\x00source': state.variable!,
     };
@@ -1330,6 +1289,7 @@ final class LegadoBookClient {
     LegadoSearchSession? search,
     bool Function(Uri)? formRedirect,
     bool checkBatch = false,
+    LegadoBookLookup? lookup,
     String? binaryHelper,
     DocumentProbe? probe,
     BookRequestGuard? requestGuard,
@@ -1392,7 +1352,7 @@ final class LegadoBookClient {
             request.uri.origin == source.endpoint.origin
         ? siteCookies?.call(source, book)
         : null;
-    var document = await _requestDocument(
+    final response = _requestDocument(
       source,
       request,
       token,
@@ -1413,6 +1373,7 @@ final class LegadoBookClient {
       cookies: cookies,
       dynamicHeaders: dynamicHeaders,
     );
+    var document = await (lookup == null ? response : lookup._watch(response));
     requireReadingSite(document.uri);
     if (binary) {
       token.check();

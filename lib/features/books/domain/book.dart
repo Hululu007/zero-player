@@ -367,6 +367,12 @@ final class BookSource {
       legado != null &&
       !legado!.webFile;
 
+  bool get supportsLegadoLookup =>
+      supportsLegadoCookies &&
+      legado!.search.isNotEmpty &&
+      !legado!.separateReading &&
+      alternateLegadoSearch == null;
+
   bool get supportsLegadoSearchRedirect =>
       kind == BookKind.text &&
       format == BookFormat.html &&

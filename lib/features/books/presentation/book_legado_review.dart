@@ -28,12 +28,50 @@ extension _LegadoSourceReview on _BookSourcesPageState {
         value: 'readingQueries',
         child: Text(entry.readingQueries ? '关闭书目和正文查询' : '允许书目和正文查询…'),
       ),
+    if (entry.enabled && entry.source.supportsLegadoLookup)
+      PopupMenuItem(
+        value: 'bookLookup',
+        child: Text(entry.bookLookup ? '关闭书籍地址找回' : '允许找回书籍地址…'),
+      ),
     if (entry.enabled && entry.source.supportsLegadoSearchRedirect)
       PopupMenuItem(
         value: 'searchRedirect',
         child: Text(entry.searchRedirect ? '关闭搜索结果跳转' : '允许搜索结果跳转…'),
       ),
   ];
+
+  Future<void> _configureBookLookup(BookSourceEntry entry) async {
+    final source = entry.source;
+    if (!entry.bookLookup) {
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          scrollable: true,
+          title: const Text('允许重新搜索书名？'),
+          content: Text(
+            '${source.name}（${source.endpoint.origin}）\n\n'
+            '原书页已失效（404 或 410） 时，应用会把书名再次发给这个书源。书架更新和整本下载时也可能触发，网站会知道你在读哪本书。\n\n'
+            '只使用书名和作者完全一致的唯一结果。找不到时保留原目录和下载。仅对当前规则生效，随时可以关闭。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('允许找回地址'),
+            ),
+          ],
+        ),
+      );
+      if (accepted != true || !mounted) return;
+    }
+    await _run(() async {
+      await _services.books.setLegadoBookLookup(entry, !entry.bookLookup);
+      _notice(entry.bookLookup ? '已关闭书籍地址找回' : '已允许在本站找回书籍地址');
+    }, protected: true);
+  }
 
   Future<void> _configureReadingQueries(BookSourceEntry entry) async {
     final source = entry.source;

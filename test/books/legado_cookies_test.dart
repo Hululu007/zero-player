@@ -191,6 +191,20 @@ void main() {
     await tester.tap(find.text('允许本站查询'));
     await tester.pumpAndSettle();
     expect(await queries(), isTrue);
+    Future<bool> lookup() async =>
+        (await app.books.sourceEntry(BookKind.text, source.id))!.bookLookup;
+    expect(await lookup(), isFalse);
+    await open('允许找回书籍地址…');
+    expect(find.textContaining('404 或 410'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(await lookup(), isFalse);
+    await open('允许找回书籍地址…');
+    await tester.tap(find.text('允许找回地址'));
+    await tester.pumpAndSettle();
+    expect(await lookup(), isTrue);
+    await open('关闭书籍地址找回');
+    expect(await lookup(), isFalse);
     await open('关闭并清除临时 Cookie');
     expect(await permitted(), isFalse);
     expect(await redirect(), isTrue);
