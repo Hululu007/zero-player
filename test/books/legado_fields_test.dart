@@ -168,6 +168,26 @@ void main() {
     },
   );
 
+  test('long @put lists are transient, size bounded and replaceable', () {
+    final pages = List.generate(260, (i) => '/catalog/long-address/$i');
+    final rules = LegadoRules(
+      source,
+      source.endpoint,
+      '<a href="/one">短</a><nav>${pages.map((p) => '<a href="$p">一页</a>').join()}</nav>'
+      '<b>${'长' * (270 * 1024)}</b>',
+    );
+    rules.field(r'@put:{"导航":"nav a@href"}a.0@text', rules.root);
+    expect(rules.catalogLinks('@get:{导航}', rules.root), pages);
+    expect(rules.snapshot(), isEmpty);
+    rules.field(r'@put:{"导航":"b@text"}a@text', rules.root);
+    expect(
+      () => rules.field(r'@put:{"其他":"b@text"}a@text', rules.root),
+      throwsFormatException,
+    );
+    rules.field(r'@put:{"导航":"a.0@href","其他":"b@text"}a.0@text', rules.root);
+    expect(rules.snapshot(), {'导航': '/one'});
+  });
+
   test('legacy @put accepts bare selectors without relaxing request JSON', () {
     final rules = LegadoRules(
       source,

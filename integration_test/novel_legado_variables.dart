@@ -218,8 +218,9 @@ void _legadoPageVariables() {
             );
             overlap = secondStarted.isCompleted;
           }
-          if (path == '/second' && !secondStarted.isCompleted)
+          if (path == '/second' && !secondStarted.isCompleted) {
             secondStarted.complete();
+          }
           final response = request.response;
           response.headers.contentType = ContentType.html;
           if (path == '/first/2' && n == 1) {
@@ -249,6 +250,57 @@ void _legadoPageVariables() {
         expect(counts['/$chapter'], 1);
         expect(counts['/$chapter/2'], chapter == 'first' ? 2 : 1);
         expect(counts['/$chapter/3'], 1);
+      }
+    },
+  );
+
+  testWidgets(
+    'large page lists are available to following rules only in this job',
+    (_) async {
+      final source = parseBookSourceRecord({
+        'bookSourceName': '长目录',
+        'bookSourceUrl': 'https://page-state.fixture.example',
+        'searchUrl': '/search',
+        'ruleToc': {
+          'chapterList': r'''@js:
+          const pages=Array.from({length:180},(_,i)=>"/catalog/"+String(i+2)+"/long-directory-address");
+          java.put("页",pages.join("\n"));
+          java.put("标签",java.get("页"));
+          java.getElements('li')''',
+          'nextTocUrl': r'''@js:
+            java.put('标签',java.get('标签')===java.get('页')?'春秋':'错误');
+            java.get('页')''',
+          'chapterName': 'a@text',
+          'chapterUrl': 'a@href',
+          'updateTime': r'''@js:
+          const all=book.getVariable('页');
+          [java.get('标签'),java.get('页')===all,all.split("\n").length].join('/')''',
+        },
+        'ruleContent': {'content': 'p@text'},
+      });
+      final page = await runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.toc,
+          book: Book(source.id, BookKind.text, '春秋', '甲', source.endpoint),
+          input: '<li><a href="/a">甲</a></li><li><a href="/b">乙</a></li>',
+        ),
+        CancellationToken(),
+      );
+      expect(page.links, hasLength(180));
+      expect(page.links.first, '/catalog/2/long-directory-address');
+      expect(page.links.last, '/catalog/181/long-directory-address');
+      expect(page.variables, {'标签': '春秋'});
+      expect(page.chapters.map((c) => c.updatedLabel), [
+        '春秋/true/180',
+        '春秋/true/180',
+      ]);
+      for (final chapter in page.chapters) {
+        expect(
+          jsonEncode(chapter.toJson()),
+          isNot(contains('long-directory-address')),
+        );
       }
     },
   );

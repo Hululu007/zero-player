@@ -580,8 +580,6 @@ final class LegadoRules {
         // for JSON. Only selected rows and intermediate values are objects.
         'result': encode(value),
         if (jsonRows) '__zpJsonRows': true,
-        '__zpBindings': Map.of(_variables),
-        if (_bookScope != null) '__zpBookBindings': _bookScope,
         if (scopedBook != null)
           '__zpBookState':
               cache!.bookValue(scopedBook.id, 'custom') ??
@@ -616,6 +614,7 @@ final class LegadoRules {
         },
         'chapter': chapterFields,
       },
+      allowLongValues: source.kind == BookKind.text,
       bindings: _variables,
       bookBindings: _bookScope,
       documents: documents,
@@ -898,10 +897,14 @@ final class LegadoRules {
             list: false,
             depth: depth + 1,
           );
-          final raw = _asText(_scalar(values, limit: 4096));
-          final item = source.kind == BookKind.text ? legadoScalar(raw) : raw;
-          if (item.length > 4096) throw const FormatException('Legado 变量过长');
-          _variables[name] = item;
+          final text = source.kind == BookKind.text;
+          final raw = _asText(
+            _scalar(values, limit: text ? legadoScopeLimit : 4096),
+          );
+          if (!text && raw.length > 4096) {
+            throw const FormatException('Legado 变量过长');
+          }
+          setLegadoVariable(_variables, name, text ? legadoScalar(raw) : raw);
         }
         return '';
       }).trim();

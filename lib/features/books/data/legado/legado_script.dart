@@ -103,11 +103,40 @@ const java = (() => {
     typeof __zpBindings === 'object' ? __zpBindings : {});
   const bookStore = typeof __zpBookBindings === 'object'
       ? Object.assign(Object.create(null),__zpBookBindings) : store;
-  const bindingsOf = (values,scope) => Object.entries(values).slice(0,64)
-    .filter(([k,v]) => k.length <= 128 && ['string','number','boolean'].includes(typeof v)
-      && String(v).length <= 4096).map(([k,v]) => [k,String(v),scope]);
-  __zpLegadoBindings = () => bindingsOf(store,0).concat(
-      store === bookStore ? [] : bindingsOf(bookStore,1));
+  // A long value can be shared by thousands of chapter fields. Read it
+  // once per runtime, and only export it again if the rule overwrites it.
+  const installLazy = (values,scope) => {
+    for (const key of Object.keys(values)) {
+      if (values[key] !== null) continue;
+      let cached;
+      Object.defineProperty(values,key,{
+        configurable:true,enumerable:false,
+        get:()=>cached ??= request('largeBinding',key,scope),
+        set:value=>Object.defineProperty(values,key,{
+          value,writable:true,configurable:true,enumerable:true
+        })
+      });
+    }
+  };
+  installLazy(store,0);
+  if (bookStore !== store) installLazy(bookStore,1);
+  __zpLegadoBindings = () => {
+    const result = [];
+    let remaining = 1048576;
+    const collect = (values,scope) => {
+      for (const [key,value] of Object.entries(values).slice(0,64)) {
+        if (key.length > 128 || !['string','number','boolean'].includes(typeof value)) continue;
+        const text = String(value);
+        if (text.length > 4096 && typeof __zpLongValues === 'undefined') continue;
+        if (text.length > 4096) remaining -= text.length;
+        if (remaining < 0) throw new Error('Rule variables too large');
+        result.push([key,text,scope]);
+      }
+    };
+    collect(store,0);
+    if (store !== bookStore) collect(bookStore,1);
+    return result;
+  };
   const bindVariables = (target,values) => {
     target.getVariable = key => values[key] ?? '';
     target.putVariable = (key,value) => {
@@ -515,12 +544,30 @@ book.getDurChapterTitle = () => book.durChapterTitle;
 book.getDurChapterIndex = () => book.durChapterIndex;
 ''';
 
+// A parser owns at most a chapter and a book scope. Long values are for
+// the current document only. legadoVariables still filters all snapshots.
+const legadoScopeLimit = 512 * 1024;
+
+void setLegadoVariable(Map<String, String> scope, String key, String value) {
+  if (value.length > 4096) {
+    var remaining = legadoScopeLimit - value.length;
+    for (final entry in scope.entries) {
+      if (entry.key != key && entry.value.length > 4096) {
+        remaining -= entry.value.length;
+      }
+    }
+    if (remaining < 0) throw const FormatException('Legado 临时变量过长');
+  }
+  scope[key] = value;
+}
+
 Object? runLegadoScript(
   String script, {
   required String library,
   required LegadoReplay replay,
   bool javaValues = false,
-  Map<String, String>? bindings,
+  required Map<String, String> bindings,
+  required bool allowLongValues,
   Map<String, String>? bookBindings,
   required Map<String, Object?> context,
   required Map<String, String> documents,
@@ -529,8 +576,17 @@ Object? runLegadoScript(
   final budget = LegadoScriptBudget();
   // Check before building the JavaScript setup string, including initial DOM
   // values and source metadata supplied as context.
-  LegadoScriptBudget().chargeJson(context);
-  final variables = context.entries
+  Map<String, String?> expose(Map<String, String> values) => values.map(
+    (key, value) => MapEntry(key, value.length > 4096 ? null : value),
+  );
+  final setup = {
+    ...context,
+    '__zpBindings': expose(bindings),
+    if (bookBindings != null) '__zpBookBindings': expose(bookBindings),
+    if (allowLongValues) '__zpLongValues': true,
+  };
+  LegadoScriptBudget().chargeJson(setup);
+  final variables = setup.entries
       .map((item) => 'var ${item.key} = ${jsonEncode(item.value)};')
       .join('\n');
   // A selector must not replay earlier script side effects for every node.
@@ -552,6 +608,8 @@ Object? runLegadoScript(
         throw const FormatException('Legado 脚本辅助数据超过限制');
       }
       final result = switch (request[0]) {
+        'largeBinding' when allowLongValues && request.length == 3 =>
+          (request[2] == 1 ? bookBindings : bindings)?[request[1]] ?? '',
         'clock' => replay.now(),
         'random' => replay.random(),
         _ => _result(request[0], request[1], request, documents, select),
@@ -577,7 +635,7 @@ Object? runLegadoScript(
   if (evaluation.failed) {
     throw const FormatException('Legado 脚本接口不兼容或超过执行限制');
   }
-  if (bindings != null && evaluation.bindings.isNotEmpty) {
+  if (evaluation.bindings.isNotEmpty) {
     budget.chargeJson(evaluation.bindings);
     for (final pair in evaluation.bindings.take(128).whereType<List>()) {
       if (pair.length != 3) continue;
@@ -586,9 +644,9 @@ Object? runLegadoScript(
           pair[0] is String &&
           pair[1] is String &&
           (pair[0] as String).length <= 128 &&
-          (pair[1] as String).length <= 4096 &&
+          (allowLongValues || (pair[1] as String).length <= 4096) &&
           (target.length < 64 || target.containsKey(pair[0]))) {
-        target[pair[0] as String] = pair[1] as String;
+        setLegadoVariable(target, pair[0] as String, pair[1] as String);
       }
     }
   }
