@@ -1,5 +1,31 @@
 part of 'books_repository.dart';
 
+extension BookSourceCookies on BooksRepository {
+  Future<void> setLegadoCookies(BookSourceEntry reviewed, bool enabled) =>
+      _withEvidenceMutation(() async {
+        policy.supervision.require(SensitiveOperation.channels);
+        await ensureSourceRiskLoaded();
+        final current = _sourceAccess.entry(reviewed.source.id);
+        if (current == null ||
+            bookDownloadSourceFingerprint(current.source) !=
+                bookDownloadSourceFingerprint(reviewed.source)) {
+          throw const FormatException('书源已变化，请刷新后重试');
+        }
+        await store.setSiteCookies(reviewed, enabled, (entry) {
+          policy.supervision.require(SensitiveOperation.channels);
+          if (closing ||
+              !sourceEntryAllowed(entry) ||
+              _sourceAccess.blocked(entry.source.id) ||
+              enabled &&
+                  (policy.supervision.enabled ||
+                      policy.supervision.corrupted)) {
+            throw const ContentBlocked();
+          }
+        });
+        await _refreshChangedSources();
+      }, sourceConfiguration: true);
+}
+
 extension _BookRepositorySourceChanges on BooksRepository {
   Future<void> _restoreDefaultSources(BookKind kind) async {
     policy.supervision.require(SensitiveOperation.channels);

@@ -113,8 +113,12 @@ extension _LegadoHttp on LegadoBookClient {
     BookRequestGuard? requestGuard,
     DocumentProbe? probe,
     bool captureRedirect = false,
+    LegadoCookieRequest? cookies,
     required Map<String, String> dynamicHeaders,
   }) {
+    final client = cookies == null
+        ? network
+        : DocumentClient.withSiteCookies(network, cookies);
     final uri = source.requestTarget(request.uri, media: media);
     requestGuard?.call(uri, request.targetKey);
     final sameOrigin =
@@ -126,7 +130,7 @@ extension _LegadoHttp on LegadoBookClient {
       throw const FormatException('Legado POST 仅支持来源同源地址');
     }
     if (request.json case final Map<String, Object?> body) {
-      return network.postJson(
+      return client.postJson(
         uri,
         body,
         headers: headers,
@@ -136,7 +140,7 @@ extension _LegadoHttp on LegadoBookClient {
       );
     }
     if (request.form case final Map<String, String> body) {
-      return network.postForm(
+      return client.postForm(
         uri,
         body,
         headers: headers,
@@ -146,7 +150,7 @@ extension _LegadoHttp on LegadoBookClient {
         encoding: request.encoding,
       );
     }
-    return network.get(
+    return client.get(
       uri,
       probe: probe,
       headers: headers,
@@ -161,5 +165,30 @@ extension _LegadoHttp on LegadoBookClient {
           ? null
           : (_) => throw const FormatException('当前书源请求不允许重定向'),
     );
+  }
+}
+
+LegadoRequest _stored(
+  BookSource source,
+  Uri uri,
+  String reference, {
+  bool media = false,
+}) {
+  final safe = source.requestTarget(uri, media: media);
+  final request = LegadoRequest.parse(
+    source,
+    safe,
+    reference.isEmpty ? '$safe' : reference,
+    media: media,
+  );
+  if (request.uri != safe) throw const FormatException('已保存的 Legado 请求地址不一致');
+  return request;
+}
+
+LegadoRequest? _link(BookSource source, Uri base, String raw, int page) {
+  try {
+    return LegadoRequest.parse(source, base, raw, page: page);
+  } on FormatException {
+    return null;
   }
 }

@@ -77,6 +77,7 @@ import 'legado/legado_encoding.dart';
 import 'legado/legado_client.dart' show LegadoDetailPage;
 import 'legado/legado_content_batch.dart';
 import 'book_legado_cache.dart';
+import 'legado/legado_cookies.dart';
 import 'legado/legado_memory.dart';
 import 'qidian_catalog.dart';
 import 'ximalaya_audio_client.dart';
@@ -312,18 +313,8 @@ final class BooksRepository {
         _allowLegadoPage(source, source.endpoint) &&
         novelServiceAllowed(uri.host) &&
         !_restrictedBookTarget(source, uri, null),
-    scriptMemory: (source, book) {
-      if (!_allowLegadoPage(source, source.endpoint) ||
-          book != null && store.vault.isPrivate(book.id)) {
-        return null;
-      }
-      final memory =
-          Zone.current[_probeMemory] as LegadoMemory? ?? _scriptMemory;
-      return memory.forSource(source, (
-        _sourceAccess.generation,
-        _bookPolicy.generation,
-      ));
-    },
+    scriptMemory: _legadoMemory,
+    siteCookies: _legadoCookies,
     onTextDownload: (source, book, links) {
       _directText.remove(book.id);
       if (links.isEmpty || store.vault.isPrivate(book.id)) return;

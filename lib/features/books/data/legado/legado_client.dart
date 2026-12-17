@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import '../../../../core/network/cancellation_token.dart';
 import '../../../../core/network/document_client.dart';
 import '../../../../core/network/header_policy.dart';
+import 'legado_cookies.dart';
 import '../../domain/book.dart';
 import '../../domain/book_search.dart';
 import '../../domain/legado_source.dart';
@@ -46,16 +47,20 @@ part 'legado_state.dart';
 part 'legado_headers.dart';
 part 'legado_http.dart';
 
+typedef LegadoCookiesFor = LegadoCookieRequest? Function(BookSource, Book?);
+
 final class LegadoBookClient {
   const LegadoBookClient(
     this.network, {
     this.allowPage,
     this.allowChapter,
     this.scriptMemory,
+    this.siteCookies,
   });
   final LegadoSourceMemory? Function(BookSource, Book?)? scriptMemory;
   final bool Function(BookSource, Uri)? allowPage, allowChapter;
   final DocumentClient network;
+  final LegadoCookiesFor? siteCookies;
 
   Future<List<LegadoCategory>> categories(
     BookSource source,
@@ -1045,7 +1050,13 @@ final class LegadoBookClient {
       token,
       allowDiscoveryNetworkExpansion,
     );
+    final cookieScope =
+        allowDiscoveryNetworkExpansion &&
+            job.uri.origin == job.source.endpoint.origin
+        ? siteCookies?.call(job.source, job.book)
+        : null;
     final documents = <String, String>{
+      if (cookieScope != null) '\x00cookieReset': 'ready',
       if (state.variable != null) '\x00source': state.variable!,
     };
     final rendered = <Uri, Document>{};
@@ -1086,6 +1097,15 @@ final class LegadoBookClient {
         await state.publish();
         return page;
       } on LegadoNeedsDocument catch (pending) {
+        if (pending.mode == 'cookieReset' &&
+            cookieScope != null &&
+            documents['\x00cookieReset'] == 'ready') {
+          token.check();
+          cookieScope.reset();
+          documents['\x00cookieReset'] = 'done';
+          attempt--;
+          continue;
+        }
         if (!allowDiscoveryNetworkExpansion) {
           throw const FormatException('成人过滤期间发现规则不支持脚本辅助网络请求');
         }
@@ -1116,6 +1136,7 @@ final class LegadoBookClient {
             request,
             token,
             binaryHelper: pending.mode,
+            book: job.book,
             requestGuard: requestGuard,
           );
           token.check();
@@ -1164,6 +1185,7 @@ final class LegadoBookClient {
               request,
               active,
               maxBytes: budget,
+              book: job.book,
               requestGuard: requestGuard,
               allowRedirects: false,
               checkBatch: true,
@@ -1200,6 +1222,7 @@ final class LegadoBookClient {
           token,
           requestGuard: requestGuard,
           search: session,
+          book: job.book,
           probe: probe,
           inspectSearchPost:
               pending.mode == 'connect' &&
@@ -1337,6 +1360,12 @@ final class LegadoBookClient {
             request.uri.origin == source.endpoint.origin
         ? await publicHeaders(source, request.uri, token, search: search)
         : const <String, String>{};
+    final cookies =
+        !media &&
+            identical(source, owner) &&
+            request.uri.origin == source.endpoint.origin
+        ? siteCookies?.call(source, book)
+        : null;
     final document = await _requestDocument(
       source,
       request,
@@ -1355,6 +1384,7 @@ final class LegadoBookClient {
           : requestGuard,
       probe: probe,
       captureRedirect: inspectSearchPost,
+      cookies: cookies,
       dynamicHeaders: dynamicHeaders,
     );
     requireReadingSite(document.uri);
@@ -1400,6 +1430,7 @@ final class LegadoBookClient {
           token,
           allowRedirects: false,
           search: search,
+          book: book,
           requestGuard: requestGuard,
           maxBytes: maxBytes,
         ),
@@ -1448,30 +1479,5 @@ final class LegadoBookClient {
       allowed: allowed,
       requestGuard: requestGuard,
     );
-  }
-}
-
-LegadoRequest _stored(
-  BookSource source,
-  Uri uri,
-  String reference, {
-  bool media = false,
-}) {
-  final safe = source.requestTarget(uri, media: media);
-  final request = LegadoRequest.parse(
-    source,
-    safe,
-    reference.isEmpty ? '$safe' : reference,
-    media: media,
-  );
-  if (request.uri != safe) throw const FormatException('已保存的 Legado 请求地址不一致');
-  return request;
-}
-
-LegadoRequest? _link(BookSource source, Uri base, String raw, int page) {
-  try {
-    return LegadoRequest.parse(source, base, raw, page: page);
-  } on FormatException {
-    return null;
   }
 }

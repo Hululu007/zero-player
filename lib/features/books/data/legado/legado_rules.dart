@@ -508,6 +508,19 @@ final class LegadoRules {
           }
           return active.invoke(rule, data);
         }
+        if (method == 'cookieReset') {
+          if (documents['\x00cookieReset'] == 'ready' && rule.length <= 2048) {
+            final target = Uri.tryParse(rule);
+            if (target != null &&
+                target.scheme == 'https' &&
+                target.host.isNotEmpty &&
+                target.userInfo.isEmpty &&
+                target.origin == source.endpoint.origin) {
+              throw const LegadoNeedsDocument('', 'cookieReset');
+            }
+          }
+          return '';
+        }
         if (method == 'sourceRead') {
           return sourceUpdate ??
               documents['\x00source'] ??

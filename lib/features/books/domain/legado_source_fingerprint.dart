@@ -11,6 +11,7 @@ String legadoSourceFingerprint(LegadoSource source) {
   final legacy = source.toJson()
     ..remove('chapterFields')
     ..remove('concurrentRate')
+    ..remove('enabledCookieJar')
     ..remove('requiresLogin')
     ..remove('loginPage')
     ..remove('usesBrowser')

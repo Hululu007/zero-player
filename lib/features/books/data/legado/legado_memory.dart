@@ -6,6 +6,7 @@ import '../../domain/book.dart';
 import '../../domain/legado_source.dart';
 import '../book_download_evidence.dart';
 import 'legado_cache.dart';
+import 'legado_cookies.dart';
 
 /// One repository (or one explicitly reviewed probe). Replacing a rule or
 /// revoking access must not make the previous state available to a new rule.
@@ -15,11 +16,21 @@ final class LegadoMemory {
   final _sources = <String, LegadoSourceMemory>{};
   (int, int)? _generation;
 
-  void clear() => _sources.clear();
+  void clearCookies() {
+    for (final state in _sources.values) {
+      state._cookies?.clear();
+      state._cookies = null;
+    }
+  }
+
+  void clear() {
+    clearCookies();
+    _sources.clear();
+  }
 
   LegadoSourceMemory forSource(BookSource source, (int, int) generation) {
     if (_generation != generation) {
-      _sources.clear();
+      clear();
       _generation = generation;
     }
     final key = bookDownloadSourceFingerprint(source);
@@ -41,6 +52,8 @@ final class LegadoSourceMemory {
   LegadoSourceMemory([LegadoCacheStorage? storage])
     : cache = LegadoCache(storage);
   final LegadoCache cache;
+  LegadoCookieJar? _cookies;
+  LegadoCookieJar cookies(Uri site) => _cookies ??= LegadoCookieJar(site);
   List<LegadoExploreChoice> choices = const [];
   int choiceRevision = 0;
 

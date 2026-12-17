@@ -72,6 +72,7 @@ extension LegadoDownloads on LegadoBookClient {
         request,
         token,
         allowRedirects: false,
+        book: book,
         requestGuard: check,
       );
       if (page.uri != index) throw const FormatException('下载列表地址已变化');

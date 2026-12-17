@@ -8,6 +8,13 @@ import 'request_trace.dart';
 import 'network_target_policy.dart';
 import 'source_certificate.dart';
 
+/// Optional state for a single HTTPS origin. Only the transport sees response
+/// cookie headers. A caller supplies a fresh scope for each document request.
+abstract interface class HttpSiteCookies {
+  String header(Uri target);
+  void receive(Uri target, List<String> values);
+}
+
 final class HttpPayload {
   const HttpPayload(this.uri, this.response, this.body);
   final Uri uri;
@@ -102,6 +109,7 @@ final class MediaHttpClient {
     Duration? bodyIdleTimeout,
     bool followRedirects = true,
     bool legacyQueryEncoding = false,
+    HttpSiteCookies? siteCookies,
   }) async {
     if (!{'GET', 'POST', 'HEAD'}.contains(method) ||
         (method == 'HEAD' &&
@@ -135,6 +143,14 @@ final class MediaHttpClient {
         priority: priority,
         cancellation: cancellation,
       );
+      final cookies =
+          uri.scheme == 'https' &&
+              HeaderPolicy.origin(uri) == initialOrigin &&
+              certificate == null &&
+              !legacyQueryEncoding &&
+              range == null
+          ? siteCookies
+          : null;
       final payload = await _openResource(
         uri,
         method,
@@ -148,6 +164,7 @@ final class MediaHttpClient {
         beforeSend: beforeSend,
         bodyIdleTimeout: bodyIdleTimeout,
         certificate: scoped,
+        siteCookies: cookies,
         legacyQueryTarget: uri == legacyQueryTarget ? uri : null,
       );
       if (!followRedirects ||
@@ -184,6 +201,7 @@ final class MediaHttpClient {
     required Duration? bodyIdleTimeout,
     required SourceCertificate? certificate,
     required Uri? legacyQueryTarget,
+    required HttpSiteCookies? siteCookies,
   }) async {
     HttpClientRequest? request;
     void Function()? remove;
@@ -208,7 +226,7 @@ final class MediaHttpClient {
         cancellation,
         method,
       );
-      if (beforeSend != null) request.done.ignore();
+      if (beforeSend != null || siteCookies != null) request.done.ignore();
       request.followRedirects = false;
       if (certificate != null) {
         if (!certificate.active()) throw const RequestCancelled();
@@ -225,6 +243,12 @@ final class MediaHttpClient {
       );
       if (beforeSend != null) await beforeSend();
       cancellation?.check();
+      if (siteCookies != null) {
+        final value = siteCookies.header(uri);
+        if (value.isNotEmpty) {
+          request.headers.set(HttpHeaders.cookieHeader, value);
+        }
+      }
       if (body != null) {
         request.contentLength = body.length;
         request.add(body);
@@ -236,6 +260,13 @@ final class MediaHttpClient {
         request.headers,
         response,
       );
+      if (siteCookies != null &&
+          cancellation?.isCancelled != true &&
+          response.statusCode >= 200 &&
+          response.statusCode < 400) {
+        final values = response.headers[HttpHeaders.setCookieHeader];
+        if (values != null) siteCookies.receive(uri, values);
+      }
       final scopedClient = isolated;
       return HttpPayload(
         uri,

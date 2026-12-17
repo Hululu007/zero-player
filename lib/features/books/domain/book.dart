@@ -355,6 +355,13 @@ final class BookSource {
       !hasLegadoSupplement &&
       (legado?.rules['contentBatch'] ?? '').isNotEmpty;
 
+  bool get supportsLegadoCookies =>
+      kind == BookKind.text &&
+      format == BookFormat.html &&
+      endpoint.scheme == 'https' &&
+      legado != null &&
+      !legado!.webFile;
+
   bool get hasLegadoWeb =>
       kind == BookKind.text && legado?.requestsRendering == true;
 

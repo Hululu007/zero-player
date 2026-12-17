@@ -80,6 +80,7 @@ final class BookSourceEntry {
     this.subscriptionId,
     this.fromCatalog = false,
     this.rulesReviewed = false,
+    this.siteCookies = false,
     this.retired = false,
   });
   final BookSource source;
@@ -90,6 +91,7 @@ final class BookSourceEntry {
   final bool fromCatalog;
   // Local consent is deliberately absent from BookSource.toJson/imports.
   final bool rulesReviewed;
+  final bool siteCookies;
   bool get searchReviewed => rulesReviewed && source.needsSearchReview;
   // Historical rules are needed to assess imports, never for new connections.
   final bool retired;
@@ -104,6 +106,7 @@ final class BookSourceEntry {
     subscriptionId: subscriptionId,
     fromCatalog: fromCatalog,
     rulesReviewed: rulesReviewed,
+    siteCookies: siteCookies,
     retired: retired,
   );
 }
@@ -436,6 +439,11 @@ final class BookStore {
         state['enabled'] == true &&
         source.needsScriptReview &&
         state['reviewedScriptSearch'] == bookScriptApprovalKey(source),
+    siteCookies:
+        source.supportsLegadoCookies &&
+        state['enabled'] == true &&
+        state['approvedSiteCookies'] != null &&
+        state['approvedSiteCookies'] == bookDownloadSourceFingerprint(source),
     retired: _retired(state, source),
   );
 
@@ -477,10 +485,45 @@ final class BookStore {
           changes.containsKey('reviewedScriptSearch') ||
           changes['removed'] == true) {
         updated.remove('reviewedScriptSearch');
+        updated.remove('approvedSiteCookies');
+      }
+      if (changes.containsKey('approvedSiteCookies')) {
+        updated.remove('approvedSiteCookies');
       }
       await write(key, updated);
     }, tables: {'app_meta'});
   }
+
+  Future<void> setSiteCookies(
+    BookSourceEntry reviewed,
+    bool enabled,
+    void Function(BookSourceEntry) check,
+  ) => db.atomic(() async {
+    final origin = reviewed.source;
+    final key = 'books_source:${origin.id}';
+    final saved = await read(key);
+    if (saved is! Map || saved['removed'] == true || saved['enabled'] != true) {
+      throw const FormatException('请先启用该书源');
+    }
+    final current = _sourceEntry(
+      origin.builtin ? origin : BookSource.fromJson(saved['source'] as Map),
+      saved,
+    );
+    final fingerprint = bookDownloadSourceFingerprint(origin);
+    if (current.retired ||
+        !current.source.supportsLegadoCookies ||
+        current.siteCookies != reviewed.siteCookies ||
+        bookDownloadSourceFingerprint(current.source) != fingerprint ||
+        current.source.needsScriptReview && !current.rulesReviewed && enabled) {
+      throw const FormatException('书源或授权已变化，请刷新后重新确认');
+    }
+    check(current);
+    final updated = Map.of(saved)..remove('approvedSiteCookies');
+    if (enabled) updated['approvedSiteCookies'] = fingerprint;
+    await siteRevisions.change(origin.id);
+    await write(key, updated);
+    check(current);
+  }, tables: {'app_meta'});
 
   Future<void> deleteSource(BookSource source) => db.atomic(() async {
     await db.write(_bumpEpochSql, [_contentEpochKey(source.id)]);
@@ -520,6 +563,9 @@ final class BookStore {
         final state = old == null
             ? <String, Object?>{}
             : jsonDecode(old) as Map;
+        if (!enabled || state['enabled'] != true) {
+          state.remove('approvedSiteCookies');
+        }
         if (state['enabled'] != enabled) {
           batch.customStatement(BookSiteRevisions.upsertSql, [
             BookSiteRevisions.key(id),
@@ -600,6 +646,10 @@ final class BookStore {
                     bookDownloadSourceFingerprint(previous!.source) ==
                         bookDownloadSourceFingerprint(source))
                   'reviewedScriptSearch': bookScriptApprovalKey(source),
+                if (previous?.siteCookies == true &&
+                    bookDownloadSourceFingerprint(previous!.source) ==
+                        bookDownloadSourceFingerprint(source))
+                  'approvedSiteCookies': bookDownloadSourceFingerprint(source),
                 'favorite': previous?.favorite ?? false,
                 if (previous != null) 'group': previous.group,
                 'subscription': ?subscriptionId,

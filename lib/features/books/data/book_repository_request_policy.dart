@@ -308,6 +308,53 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
         _restrictedCategories(source),
       );
 
+  LegadoSourceMemory _memoryFor(BookSource source) {
+    final memory = Zone.current[_probeMemory] as LegadoMemory? ?? _scriptMemory;
+    return memory.forSource(source, (
+      _sourceAccess.generation,
+      _bookPolicy.generation,
+    ));
+  }
+
+  LegadoSourceMemory? _legadoMemory(BookSource source, Book? book) {
+    if (!_allowLegadoPage(source, source.endpoint) ||
+        book != null && store.vault.isPrivate(book.id)) {
+      return null;
+    }
+    return _memoryFor(source);
+  }
+
+  LegadoCookieRequest? _legadoCookies(BookSource source, Book? book) {
+    final stamp = _sourceAccess.generation;
+    final policyStamp = _bookPolicy.generation;
+    final configuration = sourceConfigurationRevision;
+    bool current() {
+      final entry = _sourceAccess.entry(source.id);
+      return entry != null &&
+          entry.siteCookies &&
+          entry.enabled &&
+          (!source.needsScriptReview || entry.rulesReviewed) &&
+          source.supportsLegadoCookies &&
+          !closing &&
+          _sourceAccess.ready &&
+          !sourceConfigurationChanging &&
+          configuration == sourceConfigurationRevision &&
+          stamp == _sourceAccess.generation &&
+          policyStamp == _bookPolicy.generation &&
+          SourceCertificate.current == null &&
+          !policy.supervision.enabled &&
+          !policy.supervision.corrupted &&
+          (book == null || !store.vault.isPrivate(book.id)) &&
+          novelServiceAllowed(source.endpoint.host) &&
+          sourceEntryAllowed(entry) &&
+          bookDownloadSourceFingerprint(entry.source) ==
+              bookDownloadSourceFingerprint(source);
+    }
+
+    if (!current()) return null;
+    return _memoryFor(source).cookies(source.endpoint).request(current);
+  }
+
   bool _allowLegadoPage(BookSource source, Uri uri) {
     final current = _sourceAccess.entry(source.id);
     if ((!source.hasLegadoWeb && !source.hasLegadoHelpers) ||

@@ -56,6 +56,7 @@ extension _BookRepositoryMutations on BooksRepository {
       }, sourceConfiguration: true);
 
   Future<void> _refreshChangedSources() async {
+    _scriptMemory.clearCookies();
     _sourceAccess.invalidate(unload: true);
     _sourceRiskChanges.value++;
     try {

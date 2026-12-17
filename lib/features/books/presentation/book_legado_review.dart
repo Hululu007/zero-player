@@ -17,6 +17,45 @@ List<String> legadoReviewReasons(BookSourceEntry entry) {
 }
 
 extension _LegadoSourceReview on _BookSourcesPageState {
+  Future<void> _configureCookies(BookSourceEntry entry) async {
+    final source = entry.source;
+    if (!entry.siteCookies) {
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('允许这个书源使用临时 Cookie？'),
+          scrollable: true,
+          content: Text(
+            [
+              '${source.name}（${source.endpoint.origin}）',
+              if (source.legado!.enabledCookieJar)
+                '该书源声明需要 Cookie 来连续加载搜索结果、目录或正文。'
+              else
+                '如果搜索后无法打开目录或正文，可以尝试此选项。',
+              '网站可以据此关联你的访问。Cookie 只在同一书源的本站请求间传递，不读取浏览器数据，也不提供给脚本。',
+              '应用会记住你的选择。Cookie 只保留在内存中，最长 8 小时，退出应用、停用书源或关闭此选项时清除。',
+            ].join('\n\n'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('允许此书源'),
+            ),
+          ],
+        ),
+      );
+      if (accepted != true || !mounted) return;
+    }
+    await _run(() async {
+      await _services.books.setLegadoCookies(entry, !entry.siteCookies);
+      _notice(entry.siteCookies ? '已关闭并清除临时 Cookie' : '已允许此书源使用临时 Cookie');
+    }, protected: true);
+  }
+
   Future<void> _openLoginPage(BookSource source) => _run(() async {
     final target = source.legadoLoginPage;
     if (!mounted || target == null) return;

@@ -324,6 +324,7 @@ const java = (() => {
       putFile: (key,value,seconds=0)=>{request('cache','putFile',[String(key),String(value),Number(seconds)]);},
       delete: key=>{request('cache','delete',[String(key)]);}
     }),
+    removeCookie: url => request('cookieReset',String(url),null),
     sourceRead: () => request('sourceRead','',null),
     sourceWrite: value => request('sourceWrite',value == null ? '' : String(value),null),
     ajaxAll: urls => {
@@ -398,7 +399,7 @@ const java = (() => {
   });
 })();
 // No shared browser cookies are attached to source requests.
-const cookie = Object.freeze({removeCookie: () => ''});
+const cookie = Object.freeze({removeCookie: java.removeCookie});
 source.key = source.bookSourceUrl;
 const cache = java.cache;
 const infoMap = typeof __zpInfo === 'object'
@@ -605,6 +606,7 @@ Object? _result(
     'bookState' ||
     'explore' ||
     'cache' ||
+    'cookieReset' ||
     'sourceRead' ||
     'sourceWrite' ||
     'cacheContent' ||

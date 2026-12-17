@@ -85,6 +85,7 @@ final class LegadoSource {
       comment = _string(data['comment'], 64 * 1024),
       categories = readCategories(data['explore']),
       enabledExplore = data['enabledExplore'] != false,
+      enabledCookieJar = data['enabledCookieJar'] == true,
       bookUrlPattern = _string(data['bookUrlPattern'], 4096),
       chapterFields = _strings(data['chapterFields'], 9, 64 * 1024),
       rules = _strings(data['rules'], 48, 64 * 1024),
@@ -518,6 +519,8 @@ final class LegadoSource {
     caseSensitive: false,
   );
 
+  // This is an upstream hint, never user consent.
+  final bool enabledCookieJar;
   final List<LegadoCategory> categories;
   final Map<String, String> rules, headers, chapterFields;
   Map<String, String> get evaluationRules => chapterFields.isEmpty
@@ -556,6 +559,7 @@ final class LegadoSource {
     if (categories.isNotEmpty)
       'explore': categories.map((category) => category.toJson()).toList(),
     if (!enabledExplore) 'enabledExplore': false,
+    if (enabledCookieJar) 'enabledCookieJar': true,
     if (bookUrlPattern.isNotEmpty) 'bookUrlPattern': bookUrlPattern,
     if (chapterFields.isNotEmpty) 'chapterFields': chapterFields,
     'rules': rules,

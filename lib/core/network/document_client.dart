@@ -61,7 +61,15 @@ final class Document {
 }
 
 final class DocumentClient {
-  const DocumentClient(this.http, {this.sourceCertificates = false});
+  const DocumentClient(this.http, {this.sourceCertificates = false})
+    : _siteCookies = null;
+
+  DocumentClient.withSiteCookies(DocumentClient base, HttpSiteCookies cookies)
+    : http = base.http,
+      sourceCertificates = base.sourceCertificates,
+      _siteCookies = cookies;
+
+  final HttpSiteCookies? _siteCookies;
   final MediaHttpClient http;
   final bool sourceCertificates;
 
@@ -138,6 +146,7 @@ final class DocumentClient {
     try {
       final response = await http.open(
         uri,
+        siteCookies: _siteCookies,
         method: 'POST',
         body: bytes,
         policy: HeaderPolicy({
@@ -286,6 +295,7 @@ final class DocumentClient {
     try {
       final response = await http.open(
         uri,
+        siteCookies: _siteCookies,
         method: probe == DocumentProbe.head ? 'HEAD' : 'GET',
         followRedirects: probe == null,
         policy: HeaderPolicy({uri: headers}),

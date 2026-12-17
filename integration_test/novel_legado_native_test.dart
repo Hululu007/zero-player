@@ -56,6 +56,7 @@ part 'novel_legado_zip.dart';
 part 'novel_legado_fonts.dart';
 part 'novel_legado_selectors.dart';
 part 'novel_legado_jsoup.dart';
+part 'novel_legado_cookies.dart';
 part 'novel_legado_paging.dart';
 part 'novel_legado_headers.dart';
 
@@ -189,6 +190,7 @@ void main() {
   _legadoFonts();
   _legadoSelectors();
   _legadoJsoup();
+  _legadoCookies();
   _legadoPaging();
   _legadoHeaders();
   _scriptConnections();

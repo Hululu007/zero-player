@@ -43,6 +43,7 @@ extension _LegadoWebCalls on LegadoBookClient {
       source,
       request,
       token,
+      book: job.book,
       requestGuard: check,
       allowRedirects: false,
     );
@@ -96,6 +97,7 @@ extension _LegadoWebCalls on LegadoBookClient {
         source,
         request,
         token,
+        book: job.book,
         requestGuard: check,
         allowRedirects: false,
       );

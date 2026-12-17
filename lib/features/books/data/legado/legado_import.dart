@@ -137,6 +137,8 @@ BookSource importLegadoBook(Map raw, {bool stageSearchSites = false}) {
       'search': search,
       'explore': explore.map((category) => category.toJson()).toList(),
       'enabledExplore': raw['enabledExplore'] != false,
+      if (kind == 'text' && raw['enabledCookieJar'] == true)
+        'enabledCookieJar': true,
       if (alternate) 'originalHost': declaredBase.host,
       if (kind == 'text' &&
           (_text(raw['loginUrl']).isNotEmpty ||
