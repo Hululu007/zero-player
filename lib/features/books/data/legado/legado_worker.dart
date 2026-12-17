@@ -17,6 +17,7 @@ import 'legado_chapter_scripts.dart';
 import 'legado_content_batch.dart';
 import 'legado_discovery.dart';
 import 'legado_request.dart';
+import 'legado_search_session.dart';
 import 'legado_rule_tokens.dart';
 import 'legado_rules.dart';
 import 'legado_script.dart';
@@ -276,29 +277,38 @@ final class _LegadoEvaluation {
         links.add(value);
         continue;
       }
-      final request = LegadoRequest.parse(
-        source,
-        job.uri,
-        value,
-        key: job.query,
-        page: job.page,
-        evaluate: (expression) {
-          if (expression == 'source.getKey()' ||
-              expression == 'source.key' ||
-              expression == 'source.bookSourceUrl') {
-            return source.endpoint.toString();
-          }
-          final output = evaluator.script(expression, job.query);
-          if (output == null) return '';
-          if (output is! String && output is! num && output is! bool) {
-            throw const FormatException('书源地址表达式没有返回文本');
-          }
-          if (output.toString().length > 4096) {
-            throw const FormatException('书源地址表达式超长');
-          }
-          return output.toString();
-        },
-      );
+      String evaluate(String expression) {
+        if (expression == 'source.getKey()' ||
+            expression == 'source.key' ||
+            expression == 'source.bookSourceUrl') {
+          return source.endpoint.toString();
+        }
+        final output = evaluator.script(expression, job.query);
+        if (output == null) return '';
+        if (output is! String && output is! num && output is! bool) {
+          throw const FormatException('书源地址表达式没有返回文本');
+        }
+        if (output.toString().length > 4096) {
+          throw const FormatException('书源地址表达式超长');
+        }
+        return output.toString();
+      }
+
+      final request =
+          source.declaredLegadoSearch != null &&
+              job.address == source.legado!.search
+          ? LegadoSearchSession(
+              source,
+              null,
+            ).parse(value, job.query, job.page, evaluate: evaluate)
+          : LegadoRequest.parse(
+              source,
+              job.uri,
+              value,
+              key: job.query,
+              page: job.page,
+              evaluate: evaluate,
+            );
       links.add(request.targetKey);
     }
     return LegadoPage(links: links, variables: evaluator.snapshot());
@@ -310,7 +320,12 @@ final class _LegadoEvaluation {
         ? 'explore'
         : 'search';
     final pattern = source.legado!.bookUrlPattern;
-    if (!job.discovery && pattern.isNotEmpty && _matchBookUrl().matches) {
+    final externalSearch =
+        !job.discovery && job.uri.origin != source.endpoint.origin;
+    if (!job.discovery &&
+        !externalSearch &&
+        pattern.isNotEmpty &&
+        _matchBookUrl().matches) {
       return _detailBook();
     }
     final selector = rules['${prefix}List'] ?? '';
@@ -319,7 +334,9 @@ final class _LegadoEvaluation {
       root,
     );
     if (rows.isEmpty) {
-      return pattern.isEmpty ? _detailBook() : const LegadoPage();
+      return !externalSearch && pattern.isEmpty
+          ? _detailBook()
+          : const LegadoPage();
     }
     final result = <String, Book>{};
     for (final row in evaluator.rows(rows)) {
@@ -331,7 +348,12 @@ final class _LegadoEvaluation {
                 : job.address
           : _link(linkRule, row);
       if (name.isEmpty || link.isEmpty) continue;
-      final request = _request(link);
+      // The search-only site cannot become a reading endpoint. Interpret
+      // relative book links at the original source, validate all absolutes.
+      final request = _request(
+        link,
+        base: externalSearch ? source.endpoint : null,
+      );
       if (request == null) continue;
       result.putIfAbsent(
         request.targetKey,
@@ -817,12 +839,13 @@ final class _LegadoEvaluation {
     String value, {
     bool media = false,
     bool comicChapter = false,
+    Uri? base,
   }) {
     if (value.isEmpty) return null;
     try {
       return LegadoRequest.parse(
         source,
-        job.uri,
+        base ?? job.uri,
         value,
         key: job.query,
         page: job.page,

@@ -449,6 +449,8 @@ extension _BookRepositoryDiscovery on BooksRepository {
         if (current == null ||
             !(oneShot || current.enabled && current.searchReviewed) ||
             !sourceAllowed(target) ||
+            (target.endpoint.host != source.endpoint.host &&
+                !novelServiceAllowed(target.endpoint.host)) ||
             !policy.textAllowed(target.endpoint.host)) {
           throw const ContentBlocked('请在书源管理中重新确认本次搜索使用的站点与提交方式');
         }

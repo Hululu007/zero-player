@@ -8,7 +8,7 @@ List<String> legadoReviewReasons(BookSourceEntry entry) {
     if (bookSourceHasDynamicCode(source)) '规则会动态执行代码',
     ...source.legado!.cautions,
     if (source.alternateLegadoSearch case final url?)
-      '搜索词会发送给 ${url.host}，详情与章节仍从 ${source.endpoint.host} 获取',
+      '搜索词会发送给 ${url.host}，仅允许访问声明的搜索路径。详情与章节仍从 ${source.endpoint.host} 获取',
     if (entry.health.isNotEmpty && !entry.health.startsWith('可用')) '上次检测未通过',
   ];
 }

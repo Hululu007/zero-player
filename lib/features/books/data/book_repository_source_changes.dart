@@ -95,7 +95,10 @@ extension _BookRepositorySourceChanges on BooksRepository {
       }).load(uri, token);
       token.check();
       final file = kind == BookKind.text ? LegadoPackage.match(uri) : null;
-      final all = await parseBookSourcesOffThread(input);
+      final all = await parseBookSourcesOffThread(
+        input,
+        stageSearchSites: kind == BookKind.text,
+      );
       final parsed = file == null ? all : _novelPackage(file, all);
       token.check();
       if (parsed.sources.isEmpty) {

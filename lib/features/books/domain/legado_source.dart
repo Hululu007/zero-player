@@ -45,6 +45,40 @@ final class LegadoSource {
     caseSensitive: false,
   );
 
+  // Only a literal search operation with its own result mapping can be
+  // separated from a book site. Never infer a host from a script, a result,
+  // a redirect, or an option supplied by a downloaded page.
+  static final _fixedSearch = RegExp(
+    r'^https?://[a-z0-9.-]+(?::443)?/(?:[\w./~=-]|\{\{(?:key|page)\}\})*(?=\?|,\s*\{|$)',
+    caseSensitive: false,
+  );
+  Uri? declaredSearch(Uri site) {
+    if (originalHost.isNotEmpty ||
+        !(rules['searchList']?.isNotEmpty ?? false) ||
+        !(rules['searchTitle']?.isNotEmpty ?? false) ||
+        !(rules['searchLink']?.isNotEmpty ?? false) ||
+        !RegExp(
+          r'\{\{\s*(?:key|(?:java\.encodeURI|encodeURIComponent)\(key\))\s*\}\}',
+        ).hasMatch(search)) {
+      return null;
+    }
+    final literal = _fixedSearch.firstMatch(search)?[0];
+    if (literal == null ||
+        literal.contains('/../') ||
+        literal.contains('/./') ||
+        literal.endsWith('/..') ||
+        literal.endsWith('/.')) {
+      return null;
+    }
+    final target = Uri.tryParse(literal);
+    if (target == null ||
+        target.host == site.host ||
+        (target.scheme == 'http' && target.port != 80)) {
+      return null;
+    }
+    return target.replace(scheme: 'https', port: 443);
+  }
+
   /// An alternate search endpoint must be a literal www/mobile counterpart
   /// with a fixed path. This never extends the allowed book or media hosts.
   Uri? alternateSearch(Uri site) {

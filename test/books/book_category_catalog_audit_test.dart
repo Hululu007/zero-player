@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as path;
 import 'package:zero_player/app/app_services.dart';
@@ -34,6 +35,15 @@ const _ambiguousOrOrdinary = <(String, String)>{
   ('a8ab7fbe1df5ba8cbf622958009ec4be6145e217194cb0d897b1d543d0bd6d32', '禁忌之恋'),
   ('f0a6c5facb5c7d6d48154f9b1ebe05dbf89149a3e25c5c6e278123a7c79100ce', '成人教育'),
 };
+
+// The historical snapshot predates annotated host labels and dedicated
+// search services. Keep its assertions and audit both current import modes.
+const _education = (
+  'ec59a27ad8a29a040924394d7ebbadb0618633c586dbd3b2563c953b4d6248df',
+  '成人教育',
+);
+const _restrictedSource =
+    '07ecca4dedcee2b67975e0452b0b474c4380064c918adc3ff13d2a1212465efc';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -99,10 +109,10 @@ Future<void> _verifyCatalog(AppServices services) async {
             ).readAsString(),
           )
           as Map;
-  final imported = parseBookSourceRecords([
+  final packed = [
     for (final pack in manifest['packs'] as List)
       for (final index in packs[pack['id']] as List) records[index as int],
-  ]);
+  ];
   final ledger =
       jsonDecode(
             await File(
@@ -114,13 +124,72 @@ Future<void> _verifyCatalog(AppServices services) async {
     for (final row in ledger['sources'] as List)
       (row as Map)['source_id'] as String: row,
   };
+  final imported = parseBookSourceRecords([
+    for (final entry in byId.values)
+      records[entry['selected_record_index'] as int],
+  ]);
   expect(imported.sources.length, 2139);
   expect(
     imported.sources.map((source) => source.id).toSet(),
     byId.keys.toSet(),
   );
 
+  _checkLabels(
+    services,
+    imported,
+    byId,
+    categories: 44109,
+    candidates: 136,
+    ordinary: _ambiguousOrOrdinary,
+  );
+
+  for (final staged in [false, true]) {
+    final current = parseBookSourceRecords(packed, stageSearchSites: staged);
+    final ids = current.sources.map((s) => s.id).toSet();
+    expect(ids, containsAll(byId.keys));
+    final added = ids.difference(byId.keys.toSet()).toList()..sort();
+    expect(added, hasLength(staged ? 181 : 92));
+    // Pin the added source IDs independently so one replacement cannot
+    // silently pass by keeping the same source/category counts.
+    expect(
+      sha256.convert(utf8.encode(jsonEncode(added))).toString(),
+      staged
+          ? '9dd48bda496addef378c8f427d0e7597859b6237aa48627ad51b3caaaa66ff46'
+          : 'e19f4b5fcdac3455f5383f49586a132785b51a7854e17b006e4ec1af3d895a6e',
+    );
+    expect(parseBookSourceRecord(records[2251]).id, _education.$1);
+    if (staged) {
+      final restricted = parseBookSourceRecord(
+        records[4186],
+        stageSearchSites: true,
+      );
+      expect(restricted.id, _restrictedSource);
+      expect(restricted.needsScriptReview, isTrue);
+      expect(services.books.sourceAllowed(restricted), isFalse);
+    }
+    _checkLabels(
+      services,
+      current,
+      byId,
+      categories: staged ? 49434 : 46823,
+      candidates: staged ? 141 : 137,
+      ordinary: {..._ambiguousOrOrdinary, _education},
+      restrictedMatches: staged ? 4 : 0,
+    );
+  }
+}
+
+void _checkLabels(
+  AppServices services,
+  BookSourceImport imported,
+  Map<String, Map> byId, {
+  required int categories,
+  required int candidates,
+  required Set<(String, String)> ordinary,
+  int restrictedMatches = 0,
+}) {
   var categoryCount = 0;
+  var restrictedCount = 0;
   var candidateCount = 0;
   var po18Matches = 0;
   final exceptionsSeen = <(String, String)>{};
@@ -139,7 +208,12 @@ Future<void> _verifyCatalog(AppServices services) async {
       candidateCount++;
       final allowed = bookCategoryAllowed(services.contentPolicy, category);
       final key = (source.id, category.title);
-      if (_ambiguousOrOrdinary.contains(key)) {
+      if (source.id == _restrictedSource) {
+        restrictedCount++;
+        expect(sourceAllowed, isFalse);
+        expect(allowed, isFalse);
+      }
+      if (ordinary.contains(key)) {
         exceptionsSeen.add(key);
         expect(allowed, isTrue, reason: 'ordinary or ambiguous catalog label');
       }
@@ -147,19 +221,20 @@ Future<void> _verifyCatalog(AppServices services) async {
         po18Matches++;
         expect(allowed, isFalse, reason: 'explicit mixed catalog label');
       }
-      if (sourceAllowed && allowed && !_ambiguousOrOrdinary.contains(key)) {
+      if (sourceAllowed && allowed && !ordinary.contains(key)) {
         unexpected.add((
           source.id,
-          byId[source.id]!['selected_record_index'] as int,
+          byId[source.id]?['selected_record_index'] as int? ?? -1,
           category.title,
         ));
       }
     }
   }
-  expect(categoryCount, 44109);
-  expect(candidateCount, 136);
+  expect(categoryCount, categories);
+  expect(candidateCount, candidates);
+  expect(restrictedCount, restrictedMatches);
   expect(po18Matches, 3);
-  expect(exceptionsSeen, _ambiguousOrOrdinary);
+  expect(exceptionsSeen, ordinary);
   if (unexpected.isNotEmpty) {
     final first = unexpected.first;
     fail(

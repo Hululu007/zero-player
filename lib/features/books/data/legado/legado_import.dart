@@ -37,9 +37,9 @@ BookSource importLegadoBook(Map raw) {
     throw const FormatException('缺少 Legado 搜索或发现入口');
   }
   final key = legadoAddressPart(_text(raw['bookSourceUrl']));
-  final declared = _declaredEndpoint(key);
+  final declared = _declaredEndpoint(_cleanSourceLabel(key, search));
   final declaredBase = declared == null
-      ? Uri.parse('${_endpoint(search).origin}/')
+      ? Uri.parse('${_endpoint(_searchLiteral(search)).origin}/')
       : legacyBookUri(declared);
   // Keep a single allowed origin for desktop/mobile variants.
   final endpoint = kind == 'text'
@@ -110,24 +110,43 @@ BookSource importLegadoBook(Map raw) {
       throw const FormatException('原书源受内容策略限制');
     }
   }
-  final literal = legadoAddressPart(search);
+  final literal = _searchLiteral(search);
   if (literal.startsWith('https://') || literal.startsWith('http://')) {
-    source.resolve(
-      endpoint,
-      literal.replaceAll(RegExp(r'\{\{.*?\}\}'), 'test'),
+    final target = legacyBookUri(
+      endpoint.resolve(literal),
+      legacyQueryEncoding: true,
     );
+    final fixed = source.declaredLegadoSearch;
+    if (fixed == null ||
+        fixed.origin != target.origin ||
+        fixed.path !=
+            Uri.parse(legadoAddressPart(search).split('?').first).path) {
+      source.requestTarget(target);
+    } else {
+      publicBookUri(fixed);
+    }
   }
   return source;
 }
 
+// Validate only the URL template here. A trailing @js: stage is evaluated
+// in the worker and its final URL goes through the ordinary target checks.
+String _searchLiteral(String search) {
+  if (RegExp(r'^https?://[^/?#]*\{\{', caseSensitive: false).hasMatch(search)) {
+    throw const FormatException('搜索站点必须是固定的公网域名');
+  }
+  final text = search.replaceAll(RegExp(r'\{\{.*?\}\}', dotAll: true), 'test');
+  return legadoAddressPart(
+    text,
+  ).split(RegExp(r'@js:|<js>', caseSensitive: false)).first.trim();
+}
+
 Uri _searchSite(Uri base, String search) {
-  final address = legadoAddressPart(search);
+  final address = _searchLiteral(search);
   if (!RegExp(r'^https?://', caseSensitive: false).hasMatch(address)) {
     return base;
   }
-  final target = Uri.tryParse(
-    address.replaceAll(RegExp(r'\{\{.*?\}\}', dotAll: true), 'test'),
-  );
+  final target = Uri.tryParse(address);
   if (target == null || target.host == base.host) return base;
   final prefix = RegExp(r'^(?:www|m|wap|so|search|api)\.');
   final site = base.host.replaceFirst(prefix, '');
@@ -284,7 +303,30 @@ Map _map(Object? raw) {
 
 String _text(Object? raw) => raw is String ? raw.trim() : '';
 
+// A few legacy exports use an annotated site name as the source key.
+// Recover only when an independently declared, literal search URL agrees
+// on the exact hostname. Keep the original label for identity.
+String _cleanSourceLabel(String key, String search) {
+  if (!RegExp(r'^https?://', caseSensitive: false).hasMatch(key)) return key;
+  final site = RegExp(
+    r'^https?://([a-z0-9.-]+)(?:/|\?|$)',
+    caseSensitive: false,
+  ).firstMatch(search);
+  if (site == null) return key;
+  final expected = site[1]!;
+  final name = key.substring(key.indexOf('://') + 3);
+  if (!name.toLowerCase().startsWith(expected.toLowerCase())) return key;
+  final tail = name.substring(expected.length);
+  if (!RegExp(r'^(?:[^\x00-\x7f]{1,12}|-By [A-Za-z ]{1,32})$').hasMatch(tail)) {
+    return key;
+  }
+  return '${key.split('://').first}://$expected#${Uri.encodeComponent(tail)}';
+}
+
 Uri? _declaredEndpoint(String value) {
+  if (value.startsWith('[图片]http://') || value.startsWith('[图片]https://')) {
+    return Uri.tryParse(value.substring(4));
+  }
   if (value.contains('://')) return Uri.parse(value);
   if (RegExp(
     r'^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?#]|$)',

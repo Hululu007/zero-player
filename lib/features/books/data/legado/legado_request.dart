@@ -19,7 +19,34 @@ bool needsLegadoExpression(String rule) => _placeholders
       (m) => !_staticPlaceholder.hasMatch(m[1]!.replaceAll(RegExp(r'\s+'), '')),
     );
 
+// Old exports occasionally omit the comma before a method option or
+// delimit a charset-only option with angle brackets. Limit repairs to the
+// final options object. Page choices such as <,2> are unrelated.
+final _methodOption = RegExp(
+  r"""(?<!\{)\{\s*["']?method["']?\s*:\s*["'](?:GET|POST)["']\s*\}\s*$""",
+  caseSensitive: false,
+);
+final _charsetOption = RegExp(
+  r""",\s*<\s*(["']charset["']\s*:\s*["'][\w-]+["'])\s*>\s*$""",
+  caseSensitive: false,
+);
+
+String _requestSyntax(String rule) {
+  if (rule.contains(_optionsStart)) return rule;
+  if (rule.endsWith('}')) {
+    final marker = _methodOption.firstMatch(rule);
+    if (marker != null && marker.start > 0) {
+      return rule.replaceRange(marker.start, marker.start, ',');
+    }
+  }
+  if (rule.endsWith('>')) {
+    return rule.replaceFirstMapped(_charsetOption, (m) => ',{${m[1]}}');
+  }
+  return rule;
+}
+
 String legadoAddressPart(String rule) {
+  rule = _requestSyntax(rule);
   final index = rule.indexOf(_optionsStart);
   return (index == -1 ? rule : rule.substring(0, index)).trim();
 }
@@ -64,18 +91,42 @@ int? _pageValue(String expression, int page) {
   return (page + (match[1] == '-' ? -offset : offset)) * factor;
 }
 
-// Legado permits unquoted placeholders inside JSON bodies. Parse the structure
-// before inserting user text. Quoted "page" values stay strings, bare page
-// expressions retain their numeric type.
+final _looseOptions = RegExp(
+  r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|;(?=\s*["']?\w+["']?\s*:)""",
+);
+Object? _decodeOptions(String raw) {
+  try {
+    return decodeLegadoJson(raw);
+  } on FormatException {
+    // A broken export writes an HTML form identifier as the only option
+    // for a GET. There is no HTTP request body for that method.
+    if (RegExp(
+      r'^\s*\{\s*"body"\s*:\s*"id"\s*=\s*"[\w.-]+"\s*\}\s*$',
+    ).hasMatch(raw)) {
+      return const {};
+    }
+    // The legacy Android reader accepts semicolons between keys. Some
+    // exports wrap long form values on a second line after an ampersand.
+    final normalized = raw.replaceAllMapped(_looseOptions, (m) {
+      final token = m[0]!;
+      if (token == ';') return ',';
+      return token.replaceAll(RegExp(r'&[ \t]*[\r\n]+[ \t]*'), '&');
+    });
+    if (normalized == raw) rethrow;
+    return decodeLegadoJson(normalized);
+  }
+}
+
+// Quoted page expressions stay strings. Unquoted ones are JSON numbers.
 Object? _requestObject(String raw, int page) {
-  if (!raw.contains('{{')) return decodeLegadoJson(raw);
+  if (!raw.contains('{{')) return _decodeOptions(raw);
   final normalized = raw.replaceAllMapped(_tokens, (match) {
     final code = match[1];
     if (code == null) return match[0]!;
     final number = _pageValue(code.replaceAll(RegExp(r'\s+'), ''), page);
     return number?.toString() ?? jsonEncode(match[0]!);
   });
-  return decodeLegadoJson(normalized);
+  return _decodeOptions(normalized);
 }
 
 Map<String, String> legadoHeaders(
@@ -137,6 +188,29 @@ Map<String, String> legadoHeaders(
   return headers;
 }
 
+// EncoderUtils.escape works on UTF-16 code units. Carry the literal %u
+// through Uri/form encoding so the endpoint receives the escaped argument.
+String legadoEscape(String input) {
+  final out = StringBuffer();
+  for (final unit in input.codeUnits) {
+    if (unit >= 48 && unit <= 57 ||
+        unit >= 65 && unit <= 90 ||
+        unit >= 97 && unit <= 122) {
+      out.writeCharCode(unit);
+    } else {
+      out.write(
+        unit < 16
+            ? '%0'
+            : unit < 256
+            ? '%'
+            : '%u',
+      );
+      out.write(unit.toRadixString(16));
+    }
+  }
+  return out.toString();
+}
+
 final class LegadoRequest {
   LegadoRequest._(
     this.uri,
@@ -157,17 +231,18 @@ final class LegadoRequest {
     bool media = false,
     String Function(String)? evaluate,
   }) {
+    rule = _requestSyntax(rule);
     final start = rule.indexOf(_optionsStart);
     final options = start == -1
         ? const {}
         : _requestObject(rule.substring(start + 1), page);
     if (options is! Map) throw const FormatException('Legado URL 请求选项无效');
-    final charset = '${options['charset'] ?? 'utf-8'}'.toLowerCase().replaceAll(
-      '_',
-      '-',
-    );
+    final charset = '${options['charset'] ?? 'utf-8'}'
+        .trim()
+        .toLowerCase()
+        .replaceAll('_', '-');
     final encoding = switch (charset) {
-      'utf-8' || 'utf8' => utf8,
+      '' || 'escape' || 'utf-8' || 'utf8' => utf8,
       'gbk' || 'gb2312' || 'gb-2312' || 'gb18030' || 'cp936' => gbk,
       'ascii' => ascii,
       'latin1' || 'iso-8859-1' => latin1,
@@ -177,9 +252,12 @@ final class LegadoRequest {
         ? LegadoWebOptions.parse(options)
         : null;
     final String method = '${options['method'] ?? 'GET'}'.toUpperCase();
+    String encodedValue(String value) => charset == 'escape'
+        ? encodeDocumentComponent(legadoEscape(value), utf8)
+        : encodeDocumentComponent(value, encoding);
     final address = _render(
       legadoAddressPart(rule),
-      key: encodeDocumentComponent(key, encoding),
+      key: encodedValue(key),
       page: page,
       base: base,
       endpoint: source.endpoint,
@@ -198,7 +276,7 @@ final class LegadoRequest {
                   code == 'source.bookSourceUrl') {
                 return value;
               }
-              return encodeDocumentComponent(value, encoding);
+              return encodedValue(value);
             },
     );
     if (address.trim().isEmpty || address.startsWith('#')) {
@@ -265,15 +343,19 @@ final class LegadoRequest {
       throw const FormatException('Legado 表单字段编码无效');
     }
     if (fields.length > 40) throw const FormatException('Legado 表单字段过多');
+    String formValue(String text) =>
+        charset == 'escape' ? legadoEscape(text) : text;
     final form = {
       for (final entry in fields.entries)
-        entry.key: _render(
-          entry.value,
-          key: key,
-          page: page,
-          base: base,
-          endpoint: source.endpoint,
-          evaluate: evaluate,
+        formValue(entry.key): formValue(
+          _render(
+            entry.value,
+            key: key,
+            page: page,
+            base: base,
+            endpoint: source.endpoint,
+            evaluate: evaluate,
+          ),
         ),
     };
     return LegadoRequest._(

@@ -56,6 +56,7 @@ const _adultExactBookHosts = {
 // a bundled source's own catalogue metadata. Apply it to the precise source
 // ID, not every variant hosted by the same domain. See the bundled-source audit.
 const _adultBundledSourceIds = {
+  '07ecca4dedcee2b67975e0452b0b474c4380064c918adc3ff13d2a1212465efc', // Legado 4186：书源名称及多项明确成人分类
   'f670f04810ccca4af8ffc8321a4b177747dac12a1a98a3d8162387a48413016c', // 绿竹
   'fd43c18e3b6b2020f3f7823c48ae7691362f156e2c3b3a1523d5a7fb5c1bbfbf', // 肉书屋
   '5c917c26905991075f4d33ffdc650a6f525e5e80f10837da497af751686cab1a', // 肉书屋：同规则独立 ID

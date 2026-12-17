@@ -10,11 +10,15 @@ final class LegadoSearchSession {
   final BookSource source;
   final void Function(BookSource)? authorize;
   final _loaded = <String, Document>{};
+  // Templated search paths are valid only for the exact request rendered
+  // from this source in this search. They do not create a host-wide grant.
+  final _rendered = <LegadoRequest, BookSource>{};
   String? _submitted;
   BookSource? _alternate;
 
   BookSource _site(Uri target) {
     if (target.host == source.endpoint.host) return source;
+    target = legacyBookUri(target, legacyQueryEncoding: true);
     final fixed = source.alternateLegadoSearch;
     if (fixed == null ||
         target.host != fixed.host ||
@@ -31,11 +35,49 @@ final class LegadoSearchSession {
     });
   }
 
-  LegadoRequest parse(String rule, String query, int page) {
+  LegadoRequest parse(
+    String rule,
+    String query,
+    int page, {
+    String Function(String)? evaluate,
+  }) {
     final base = source.endpoint;
     final target = base.resolve(legadoAddressPart(rule));
     final site = _site(target);
-    return LegadoRequest.parse(site, base, rule, key: query, page: page);
+    final request = LegadoRequest.parse(
+      site,
+      base,
+      rule,
+      key: query,
+      page: page,
+      evaluate: evaluate,
+    );
+    final fixed = source.declaredLegadoSearch;
+    if (!identical(site, source) && fixed != null) {
+      final template = fixed.pathSegments;
+      final segments = request.uri.pathSegments;
+      if (template.length != segments.length ||
+          request.uri.origin != fixed.origin) {
+        throw const FormatException('搜索地址不符合已确认的模板');
+      }
+      for (var i = 0; i < template.length; i++) {
+        final expected = template[i].replaceAllMapped(
+          RegExp(r'\{\{(key|page)\}\}'),
+          (m) => m[1] == 'key' ? query : '$page',
+        );
+        if (segments[i] != expected ||
+            expected.contains('/') ||
+            expected.contains(r'\') ||
+            expected == '.' ||
+            expected == '..') {
+          throw const FormatException('搜索路径不符合已确认的模板');
+        }
+      }
+      _rendered[request] = site;
+    } else {
+      _site(request.uri);
+    }
+    return request;
   }
 
   Future<Document> load(
@@ -43,9 +85,25 @@ final class LegadoSearchSession {
     Future<Document> Function(BookSource site) fetch, {
     required bool helper,
   }) async {
-    final site = _site(request.uri);
+    final site = _rendered[request] ?? _site(request.uri);
     site.requestTarget(request.uri);
     final post = request.form != null || request.json != null;
+    final separate = !identical(site, source);
+    if (separate && source.declaredLegadoSearch != null) {
+      if (helper || !_rendered.containsKey(request)) {
+        throw const FormatException('独立搜索站点仅用于书名查询');
+      }
+      for (final field in request.uri.query.split('&')) {
+        try {
+          final name = Uri.decodeQueryComponent(field.split('=').first);
+          if (_sensitive.hasMatch(name)) {
+            throw const FormatException('搜索地址不能含有登录或凭据字段');
+          }
+        } on ArgumentError {
+          throw const FormatException('搜索参数编码无效');
+        }
+      }
+    }
     if (helper && post && source.legado?.scriptedSearchPost != true) {
       throw const FormatException('书源没有声明搜索表单');
     }
@@ -64,6 +122,12 @@ final class LegadoSearchSession {
     final existing = _loaded[request.targetKey];
     if (existing != null) return existing;
     final document = await fetch(site);
+    if (separate) {
+      if (source.declaredLegadoSearch != null && document.uri != request.uri) {
+        throw const FormatException('独立搜索站点不能跳转');
+      }
+      authorize!(site);
+    }
     _loaded[request.targetKey] = document;
     return document;
   }

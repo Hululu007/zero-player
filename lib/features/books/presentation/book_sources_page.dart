@@ -331,7 +331,10 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
     final token = _token = CancellationToken();
     setState(() {});
     try {
-      final parsed = await readBookSourceFile(file.path);
+      final parsed = await readBookSourceFile(
+        file.path,
+        stageSearchSites: widget.kind == BookKind.text,
+      );
       token.check();
       if (!mounted) return;
       final result = await _services.books.importSources(

@@ -26,8 +26,17 @@ final class BookSourceImport {
   }
 }
 
-Future<BookSourceImport> parseBookSourcesOffThread(String input) =>
-    Isolate.run(() => parseBookSources(input));
+// Only app flows that store disabled records and present the review dialog
+// can stage a separate search site. Plain parsing stays single-site.
+Future<BookSourceImport> parseBookSourcesOffThread(
+  String input, {
+  bool stageSearchSites = false,
+}) => Isolate.run(
+  () => parseBookSourceRecords(
+    _decodeRecords(input),
+    stageSearchSites: stageSearchSites,
+  ),
+);
 
 const _bookRulesSchema = 'zero-player/book-source-rules';
 
@@ -38,24 +47,28 @@ String encodeBookSourceRules(Iterable<BookSource> sources) =>
       'sources': [for (final source in sources) source.toJson()],
     });
 
-Future<BookSourceImport> readBookSourceFile(String path) => Isolate.run(
-  () async {
-    final handle = await File(path).open();
-    try {
-      final length = await handle.length();
-      if (length > maxBookSourceBytes) {
-        throw const FormatException('来源文件超过 64 MiB');
-      }
-      final bytes = await handle.read(length + 1);
-      if (bytes.length != length) throw const FormatException('来源文件在导入期间发生变化');
-      return parseBookSourceBytes(bytes);
-    } finally {
-      await handle.close();
+Future<BookSourceImport> readBookSourceFile(
+  String path, {
+  bool stageSearchSites = false,
+}) => Isolate.run(() async {
+  final handle = await File(path).open();
+  try {
+    final length = await handle.length();
+    if (length > maxBookSourceBytes) {
+      throw const FormatException('来源文件超过 64 MiB');
     }
-  },
-);
+    final bytes = await handle.read(length + 1);
+    if (bytes.length != length) throw const FormatException('来源文件在导入期间发生变化');
+    return parseBookSourceBytes(bytes, stageSearchSites: stageSearchSites);
+  } finally {
+    await handle.close();
+  }
+});
 
-BookSourceImport parseBookSourceBytes(List<int> bytes) {
+BookSourceImport parseBookSourceBytes(
+  List<int> bytes, {
+  bool stageSearchSites = false,
+}) {
   if (bytes.length > maxBookSourceBytes) {
     throw const FormatException('来源文件超过 64 MiB');
   }
@@ -64,9 +77,10 @@ BookSourceImport parseBookSourceBytes(List<int> bytes) {
       bytes[0] == 0x50 &&
       bytes[1] == 0x4b &&
       ((bytes[2] == 3 && bytes[3] == 4) || (bytes[2] == 5 && bytes[3] == 6));
-  return zip
-      ? parseBookSourceRecords(_zipRecords(bytes))
-      : parseBookSources(decodeDocumentText(bytes));
+  return parseBookSourceRecords(
+    zip ? _zipRecords(bytes) : _decodeRecords(decodeDocumentText(bytes)),
+    stageSearchSites: stageSearchSites,
+  );
 }
 
 BookSourceImport parseBookSources(String input) =>
@@ -140,7 +154,10 @@ Iterable<Object?> _zipRecords(List<int> bytes) sync* {
   }
 }
 
-BookSourceImport parseBookSourceRecords(Iterable<Object?> records) {
+BookSourceImport parseBookSourceRecords(
+  Iterable<Object?> records, {
+  bool stageSearchSites = false,
+}) {
   final sources = <String, BookSource>{};
   final versions = <String, int>{};
   final adultEvidence = <String>{};
@@ -150,7 +167,10 @@ BookSourceImport parseBookSourceRecords(Iterable<Object?> records) {
   for (final record in records) {
     if (++count > 12000) throw const FormatException('单次导入最多解析 12000 条记录');
     try {
-      final source = parseBookSourceRecord(record);
+      final source = parseBookSourceRecord(
+        record,
+        stageSearchSites: stageSearchSites,
+      );
       if (adultBookSource(source)) adultEvidence.add(source.id);
       final version = source.updatedAt;
       final previous = versions[source.id];
@@ -225,9 +245,20 @@ Iterable<Object?> _sourceRecords(Object? value, [int depth = 0]) sync* {
   }
 }
 
-BookSource parseBookSourceRecord(Object? record) {
+BookSource parseBookSourceRecord(
+  Object? record, {
+  bool stageSearchSites = false,
+}) {
   if (record is! Map) throw const FormatException('记录格式无效');
-  if (record.containsKey('bookSourceUrl')) return importLegadoBook(record);
-  if (record.containsKey('sourceUrl')) return importLegadoFeed(record);
-  return BookSource.fromJson(record);
+  final source = record.containsKey('bookSourceUrl')
+      ? importLegadoBook(record)
+      : record.containsKey('sourceUrl')
+      ? importLegadoFeed(record)
+      : BookSource.fromJson(record);
+  final search = source.declaredLegadoSearch;
+  if (search != null) {
+    publicBookUri(search);
+    if (!stageSearchSites) throw const FormatException('独立搜索站点需要用户逐源确认');
+  }
+  return source;
 }
