@@ -10,6 +10,7 @@ import '../../../core/network/cancellation_token.dart';
 import '../../../core/network/document_client.dart';
 import '../../../core/network/document_encoding.dart';
 import '../../../core/network/header_policy.dart';
+import '../../supervision/domain/supervision_rules.dart' show ContentBlocked;
 import '../domain/book.dart';
 import '../domain/book_catalog_rules.dart';
 import '../domain/book_search.dart';
@@ -112,7 +113,7 @@ final class BookClient {
   final BookParallelism Function()? parallelismProvider;
   BookParallelism get _limits =>
       parallelismProvider?.call() ?? const BookParallelism();
-  final void Function(BookSource, Book, Uri?)? onTextDownload;
+  final void Function(BookSource, Book, List<Uri>)? onTextDownload;
 
   void _rememberTextDownload(
     BookSource source,
@@ -123,7 +124,7 @@ final class BookClient {
     if (onTextDownload == null || book.kind != BookKind.text) return;
     final volumes = advertisedVolumeIndex(source, book, base, document);
     if (volumes != null) {
-      onTextDownload!(source, book, volumes);
+      onTextDownload!(source, book, [volumes]);
       return;
     }
     Uri? address;
@@ -153,7 +154,7 @@ final class BookClient {
     } on FormatException {
       // Invalid optional download links never invalidate the chapter list.
     }
-    onTextDownload!(source, book, address);
+    onTextDownload!(source, book, [?address]);
   }
 
   final DocumentClient network;
@@ -715,6 +716,7 @@ final class BookClient {
     Book book,
     CancellationToken token, {
     BookRequestGuard? requestGuard,
+    bool resolveDownloads = false,
   }) async {
     _requireNovelSource(source);
     if (source.format == BookFormat.shuyin) {
@@ -738,18 +740,43 @@ final class BookClient {
         pageConcurrency: _limits[BookOperation.catalog.forKind(book.kind)],
         onDetail: onTextDownload == null || book.kind != BookKind.text
             ? null
-            : (uri, html) {
-                if (source.legado?.rules['downloadUrls'] != null ||
-                    bookVolumeIndex(book) != null ||
-                    (html.contains('.txt') && html.contains('download'))) {
+            : (document) async {
+                final html = document.text;
+                if (bookVolumeIndex(book) != null ||
+                    (!source.hasLegadoDownloads &&
+                        html.contains('.txt') &&
+                        html.contains('download'))) {
                   _rememberTextDownload(
                     source,
                     book,
-                    uri,
+                    document.uri,
                     parseBookHtml(html, keepNavigation: true),
                   );
-                } else {
-                  onTextDownload!(source, book, null);
+                  return;
+                }
+                onTextDownload!(source, book, const []);
+                if (!source.hasLegadoDownloads || !resolveDownloads) return;
+                try {
+                  final links = await _legado.downloadLinks(
+                    source,
+                    book,
+                    document,
+                    token,
+                    requestGuard: requestGuard,
+                  );
+                  onTextDownload!(source, book, links);
+                } on ContentBlocked {
+                  rethrow;
+                } on RemoteFailure catch (error) {
+                  if (error.status == 429 ||
+                      error.status == 403 ||
+                      error.retryAfter != null) {
+                    rethrow;
+                  }
+                  token.check();
+                } on FormatException {
+                  // Optional file rules must not discard a valid catalogue.
+                  token.check();
                 }
               },
       );

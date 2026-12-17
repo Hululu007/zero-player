@@ -172,13 +172,16 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
   Future<List<BookChapter>> _guardedBookChapters(
     BookSource source,
     Book book,
-    CancellationToken token,
-  ) => _withBookRequestGuard(source, book, token, (active, guard) async {
+    CancellationToken token, {
+    bool resolveDownloads = false,
+  }) => _withBookRequestGuard(source, book, token, (active, guard) async {
+    _directText.remove(book.id);
     final raw = await client.chapters(
       source,
       book,
       active,
       requestGuard: guard,
+      resolveDownloads: resolveDownloads,
     );
     final chapters = visibleCatalogChapters(book, raw);
     if (chapters.length != raw.length) _directText.remove(book.id);

@@ -289,9 +289,15 @@ final class BookSource {
   bool get hasLegadoWeb =>
       kind == BookKind.text && legado?.requestsRendering == true;
 
+  bool get hasLegadoDownloads =>
+      kind == BookKind.text &&
+      format == BookFormat.html &&
+      (legado?.rules['downloadUrls'] ?? '').isNotEmpty;
+
   bool get hasLegadoHelpers =>
       kind == BookKind.text &&
-      (legado?.separateReading == true ||
+      (hasLegadoDownloads ||
+          legado?.separateReading == true ||
           legado?.usesRuleCipher == true ||
           legado?.readsResponses == true ||
           legado?.sharesVariable == true ||

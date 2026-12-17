@@ -104,13 +104,22 @@ extension BookDirectDownload on BooksRepository {
       _directText[book.id]?.lease == downloadGuard.lease();
 
   bool hasVolumeText(Book book) =>
-      hasDirectText(book) && _directText[book.id]!.uri == bookVolumeIndex(book);
+      hasDirectText(book) &&
+      _directText[book.id]!.links.length == 1 &&
+      _directText[book.id]!.links.single == bookVolumeIndex(book);
 
   // Cached shelf catalogs have no in-memory links yet. The full download
   // always refreshes the catalog and requires its advertised link first.
-  bool canOfferDirectText(Book book) =>
-      hasDirectText(book) ||
-      (bookVolumeIndex(book) != null && !store.vault.isPrivate(book.id));
+  bool canOfferDirectText(Book book) {
+    if (book.kind != BookKind.text || store.vault.isPrivate(book.id)) {
+      return false;
+    }
+    if (hasDirectText(book) || bookVolumeIndex(book) != null) return true;
+    final source = _sourceAccess.entry(book.sourceId)?.source;
+    return source != null &&
+        source.hasLegadoDownloads &&
+        _allowLegadoPage(source, book.uri);
+  }
 
   Future<List<DirectBookPart>?> directTextParts(
     Book book,
@@ -133,10 +142,13 @@ extension BookDirectDownload on BooksRepository {
         )) {
       return null;
     }
-    final segmented = link.uri == bookVolumeIndex(book);
+    final segmented =
+        link.links.singleOrNull == bookVolumeIndex(book) &&
+        link.links.length == 1;
     void check() {
       token.check();
-      if (link.lease != downloadGuard.lease() ||
+      if (source.hasLegadoDownloads && !_allowLegadoPage(source, book.uri) ||
+          link.lease != downloadGuard.lease() ||
           store.vault.isPrivate(book.id)) {
         throw const ContentBlocked();
       }
@@ -176,7 +188,7 @@ extension BookDirectDownload on BooksRepository {
 
     final List<BookTextVolume> volumes;
     if (segmented) {
-      final page = await fetch(link.uri, index: true);
+      final page = await fetch(link.links.single, index: true);
       final parts = await compute(parseBookTextVolumes, (
         page,
         book,
@@ -186,7 +198,7 @@ extension BookDirectDownload on BooksRepository {
       if (parts == null) return null;
       volumes = parts;
     } else {
-      volumes = [(start: 0, end: catalog.length, uri: link.uri)];
+      volumes = [(start: 0, end: catalog.length, uri: link.links.first)];
     }
     final needed = {for (final c in pending) c.id};
     final result = <DirectBookPart>[];
@@ -200,19 +212,51 @@ extension BookDirectDownload on BooksRepository {
             ? '正在下载并核对 TXT 第 ${index + 1}/${volumes.length} 卷'
             : '正在下载整本 TXT 并核对目录',
         load: (onBytes) async {
-          final data = await fetch(volume.uri, onBytes: onBytes);
-          final type = data.contentType?.split(';').first.trim().toLowerCase();
-          if (type != 'text/plain' &&
-              !(segmented && type == 'application/octet-stream')) {
-            return null;
+          var offset = 0;
+          // Mirrors describe the same book. Only advance on a missing
+          // file, malformed response or catalogue mismatch, never on a
+          // cancellation, permission change, throttle or server refusal.
+          for (final uri in segmented ? [volume.uri] : link.links) {
+            check();
+            var received = 0;
+            Document data;
+            try {
+              data = await fetch(
+                uri,
+                onBytes: (count) {
+                  received = count;
+                  onBytes(offset + count);
+                },
+              );
+            } on RemoteFailure catch (error) {
+              if (segmented ||
+                  error.retryAfter != null ||
+                  !const {404, 410}.contains(error.status)) {
+                rethrow;
+              }
+              offset += received;
+              continue;
+            }
+            offset += received;
+            final type = data.contentType
+                ?.split(';')
+                .first
+                .trim()
+                .toLowerCase();
+            if (type != 'text/plain' &&
+                !((segmented || uri.path.toLowerCase().endsWith('.txt')) &&
+                    type == 'application/octet-stream')) {
+              continue;
+            }
+            final bodies = segmented
+                ? await compute(splitBookTextVolume, (data, book, volume, rows))
+                : await compute(_splitDirectText, (data, rows));
+            check();
+            if (bodies != null) {
+              return DirectBookText._(this, book, uri, link.lease, bodies);
+            }
           }
-          final bodies = segmented
-              ? await compute(splitBookTextVolume, (data, book, volume, rows))
-              : await compute(_splitDirectText, (data, rows));
-          check();
-          return bodies == null
-              ? null
-              : DirectBookText._(this, book, volume.uri, link.lease, bodies);
+          return null;
         },
       ));
     }

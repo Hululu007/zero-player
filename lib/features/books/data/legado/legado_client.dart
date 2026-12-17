@@ -24,6 +24,8 @@ import 'legado_web_fetch.dart';
 import 'legado_worker.dart';
 import 'yuque_book_list.dart';
 
+part 'legado_downloads.dart';
+
 final class LegadoBookClient {
   const LegadoBookClient(
     this.network, {
@@ -404,7 +406,7 @@ final class LegadoBookClient {
     Book book,
     CancellationToken token, {
     BookRequestGuard? requestGuard,
-    void Function(Uri, String)? onDetail,
+    Future<void> Function(Document)? onDetail,
     int pageConcurrency = 4,
   }) async {
     final articles = source.format == BookFormat.feed;
@@ -454,7 +456,7 @@ final class LegadoBookClient {
         token.check();
         final page = index + (separateToc ? 0 : 1);
         final html = document.text;
-        if (index == 0 && !articles) onDetail?.call(document.uri, html);
+        if (index == 0 && !articles) await onDetail?.call(document);
         if (page == 1 && !articles) tocUri = document.uri;
         final result = await _run(
           LegadoJob(
@@ -1179,7 +1181,9 @@ final class LegadoBookClient {
               identical(site, job.source) &&
               job.source.legado!.scriptedSearchPost &&
               approved(request.uri),
-          allowRedirects: identical(site, job.source),
+          allowRedirects:
+              job.operation != LegadoOperation.downloads &&
+              identical(site, job.source),
         );
         final response = session == null
             ? await fetch(job.source)

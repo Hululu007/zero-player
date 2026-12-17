@@ -490,6 +490,8 @@ final class BookDownloadCoordinator extends ChangeNotifier {
           task.token,
           refresh: true,
           persistCatalog: false,
+          resolveDownloads:
+              plan.fullBook && plan.preferDirect && !task.otherSourcesOnly,
         );
         if (fresh.isEmpty || (ids == null && fresh.length < plan.last)) {
           throw const FormatException('书源目录不完整，请核对后重试');

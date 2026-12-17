@@ -100,6 +100,24 @@ final class LegadoRules {
   final LegadoHanText? han;
   int get _fieldLimit => chapterContent ? BookChapterPages.maxNodes + 1 : 5000;
 
+  // Legado getStringList keeps the list as the input to a following
+  // script, even when only one anchor was selected.
+  Iterable<String> fileLinks(String rule, Object? row) sync* {
+    final values = _evaluate(rule, row, list: false, stringList: true);
+    var remaining = 64 * 1024;
+    for (final item in values.take(256)) {
+      final value = item is dom.Element
+          ? item.attributes['href'] ?? ''
+          : _asText(item);
+      remaining -= value.length;
+      if (remaining < 0) throw const FormatException('下载地址列表过长');
+      for (final part in const LineSplitter().convert(value)) {
+        final address = part.trim();
+        if (address.isNotEmpty) yield address;
+      }
+    }
+  }
+
   List<String> chapterLinks(String rule, Object? value) {
     final selected = _evaluate(rule, value, list: false, stringList: true);
     return BookChapterPages.checkedLinks(selected.map(_asText));

@@ -295,7 +295,10 @@ final class BooksRepository {
   downloadText;
   final bool Function()? allowAggregateCertificateExceptions;
   final _directText =
-      <String, ({Uri uri, String fingerprint, BookDownloadLease lease})>{};
+      <
+        String,
+        ({List<Uri> links, String fingerprint, BookDownloadLease lease})
+      >{};
   final _scriptMemory = LegadoMemory();
   late final client = BookClient(
     DocumentClient(_http, sourceCertificates: true),
@@ -318,12 +321,12 @@ final class BooksRepository {
         _bookPolicy.generation,
       ));
     },
-    onTextDownload: (source, book, address) {
+    onTextDownload: (source, book, links) {
       _directText.remove(book.id);
-      if (address == null || store.vault.isPrivate(book.id)) return;
+      if (links.isEmpty || store.vault.isPrivate(book.id)) return;
       if (_directText.length >= 48) _directText.remove(_directText.keys.first);
       _directText[book.id] = (
-        uri: address,
+        links: List.unmodifiable(links),
         fingerprint: bookDownloadSourceFingerprint(source),
         lease: downloadGuard.lease(),
       );
@@ -809,6 +812,7 @@ final class BooksRepository {
     CancellationToken token, {
     bool refresh = false,
     bool persistCatalog = true,
+    bool resolveDownloads = false,
   }) async {
     token.check();
     if (book.sourceId != 'local') await ensureSourceRiskLoaded();
@@ -834,7 +838,12 @@ final class BooksRepository {
       );
     }
     final source = await _active(book);
-    final fresh = await _guardedBookChapters(source, book, token);
+    final fresh = await _guardedBookChapters(
+      source,
+      book,
+      token,
+      resolveDownloads: resolveDownloads && !store.vault.isPrivate(book.id),
+    );
     token.check();
     if (persistCatalog && fresh.isNotEmpty && catalogRevision != null) {
       await store.updateShelfChapters(

@@ -255,6 +255,9 @@ final class LegadoSource {
     } else if (usesBrowser) {
       yield '部分请求需要浏览器，静态解析可能不完整';
     }
+    if ((rules['downloadUrls'] ?? '').isNotEmpty) {
+      yield '选择优先整本下载 TXT 时，下载规则可读取本站页面，依次尝试最多 4 个本站文件。核对目录失败时会逐章补齐';
+    }
     if ((rules['contentBatch'] ?? '').isNotEmpty) {
       yield '下载时会执行批量正文脚本，可向本站请求多章内容，缺少的章节会逐章补齐';
     }

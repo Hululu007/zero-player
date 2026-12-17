@@ -32,6 +32,7 @@ enum LegadoOperation {
   discovery,
   matchBookUrl,
   details,
+  downloads,
   books,
   toc,
   formatToc,
@@ -251,6 +252,7 @@ final class _LegadoEvaluation {
     ),
     LegadoOperation.matchBookUrl => _matchBookUrl(),
     LegadoOperation.details => _detailBook(),
+    LegadoOperation.downloads => _downloads(),
     LegadoOperation.books => _books(),
     LegadoOperation.toc => _toc(),
     LegadoOperation.formatToc => LegadoPage(
@@ -490,6 +492,14 @@ final class _LegadoEvaluation {
       updated: label('Updated'),
       rank: info ? '' : label('Rank'),
     );
+  }
+
+  LegadoPage _downloads() {
+    final rule = rules['downloadUrls'] ?? '';
+    if (rule.isEmpty) return const LegadoPage();
+    final row = _details(evaluator.root);
+    _bookFields('info', row, bookLabel(_optional('infoTitle', row)));
+    return LegadoPage(links: evaluator.fileLinks(rule, row).take(256).toList());
   }
 
   LegadoPage _detailBook() {

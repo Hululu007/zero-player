@@ -60,7 +60,8 @@ BookSource importLegadoBook(Map raw, {bool stageSearchSites = false}) {
     'preUpdateJs': _text(toc['preUpdateJs']),
     'formatJs': _text(toc['formatJs']),
   }..removeWhere((_, rule) => rule.isEmpty);
-  final modern = _modernBookRules(raw)..removeWhere((_, rule) => rule.isEmpty);
+  final modern = _modernBookRules(raw, text: kind == 'text')
+    ..removeWhere((_, rule) => rule.isEmpty);
   final rules = _oldBookRules(raw)
     ..removeWhere((_, rule) => rule.isEmpty)
     ..addAll(modern);
@@ -263,7 +264,7 @@ BookSource importLegadoFeed(Map raw) {
   });
 }
 
-Map<String, String> _modernBookRules(Map raw) {
+Map<String, String> _modernBookRules(Map raw, {required bool text}) {
   final search = _map(raw['ruleSearch']);
   final explore = _map(raw['ruleExplore']);
   final info = _map(raw['ruleBookInfo']);
@@ -275,7 +276,11 @@ Map<String, String> _modernBookRules(Map raw) {
     ..._listRules('explore', explore),
     'nextExplore': _text(explore['nextExploreUrl'] ?? explore['nextPageUrl']),
     'infoInit': _text(info['init']),
-    if (isStaticBookDownloadRule(download)) 'downloadUrls': download,
+    if (isStaticBookDownloadRule(download) ||
+        text &&
+            download.isNotEmpty &&
+            !download.toLowerCase().contains('addbookcase'))
+      'downloadUrls': download,
     'infoTitle': _text(info['name']),
     'infoAuthor': _text(info['author']),
     'infoDescription': _text(info['intro']),
