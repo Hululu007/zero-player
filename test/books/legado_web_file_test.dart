@@ -45,7 +45,80 @@ Map<String, Object> fileSource() => record('a@href')
   ..remove('ruleContent')
   ..remove('ruleToc');
 
+Map<String, Object> indexedSource() => record('a@href')
+  ..remove('ruleContent')
+  ..['ruleBookInfo'] = {'tocUrl': 'id.download@a@href'}
+  ..['ruleToc'] = {
+    'chapterList': 'class.downfile@a',
+    'chapterName': 'text',
+    'chapterUrl': 'href',
+    'isVip': 'data-vip',
+  };
+
 void main() {
+  test(
+    'download indexes require evidence, consent and a separate identity from text variants',
+    () {
+      final row = indexedSource();
+      final source = BookSource.fromJson(parseBookSourceRecord(row).toJson());
+      expect(source.legado!.fileIndex, isTrue);
+      expect(source.needsScriptReview, isTrue);
+      expect(source.legado!.cautions.join(), contains('下载列表'));
+      expect(
+        () => parseBookSourceRecord(record('')..remove('ruleContent')),
+        throwsFormatException,
+      );
+      for (final list in [
+        [row, record('')],
+        [record(''), row],
+      ]) {
+        expect(
+          parseBookSourceRecords(list).sources.single.legado!.webFile,
+          isFalse,
+        );
+      }
+    },
+  );
+  for (final path in [
+    'https://other.example/index',
+    '/logout',
+    '/index?token=none',
+    '/index,{"method":"POST"}',
+  ]) {
+    test(
+      'file indexes reject unsafe landing pages before fetching $path',
+      () async {
+        final source = parseBookSourceRecord(indexedSource());
+        await HttpOverrides.runWithHttpOverrides(
+          () => withPublicationCatalogue(
+            (site) async {
+              final client = MediaHttpClient();
+              addTearDown(client.close);
+              final reader = LegadoBookClient(
+                DocumentClient(client),
+                allowPage: (s, u) => true,
+              );
+              await expectLater(
+                reader.chapters(source, sample(source), CancellationToken()),
+                throwsFormatException,
+              );
+              expect(site.requests.map((u) => u.path), [detail.path]);
+            },
+            host: host,
+            respond: (req) async {
+              req.response.headers.contentType = ContentType.html;
+              req.response.write(
+                "<div id='download'><a href='$path'>下载</a></div>",
+              );
+              await req.response.close();
+            },
+          ),
+          _Local(),
+        );
+      },
+    );
+  }
+
   TestWidgetsFlutterBinding.ensureInitialized();
   test('file-only rules round trip and do not replace a chapter source', () {
     final original = fileSource();
@@ -69,7 +142,7 @@ void main() {
       );
     }
   });
-  for (final mode in ['txt', 'epub', 'Big5']) {
+  for (final mode in ['txt', 'epub', 'Big5', 'index-txt', 'index-epub']) {
     test(
       'approved $mode file resolves chapters, saves and reads back without more network access',
       () => _roundTrip(mode),
@@ -167,8 +240,11 @@ void main() {
 
 Future<void> _roundTrip(String mode) async {
   final temp = await VerifiedTempDirectory.create('legado-file-');
-  final epub = mode == 'epub';
+  final indexed = mode.startsWith('index-');
+  final epub = mode.endsWith('epub');
   final ext = epub ? 'epub' : 'txt';
+  // Keep identical archive bytes across the whole-book directory refresh.
+  final bytes = epub ? sampleEpub(image: 'https://other.example/image') : null;
   try {
     await HttpOverrides.runWithHttpOverrides(
       () => withPublicationCatalogue(
@@ -228,7 +304,10 @@ Future<void> _roundTrip(String mode) async {
               BookDownloadStatus.completed,
               reason: task.error,
             );
-            expect(task.savedChapterIds, hasLength(chapters.length));
+            expect(
+              task.savedChapterIds,
+              unorderedEquals(chapters.map((c) => c.id)),
+            );
             final before = site.requests.length;
             for (final part in chapters) {
               final saved = await repo.offlineText(
@@ -244,11 +323,13 @@ Future<void> _roundTrip(String mode) async {
               '/source',
               '/search',
               detail.path,
+              if (indexed) '/files/list',
               '/bad.txt',
-              '/novel/main.$ext',
+              indexed ? '/files/main.$ext' : '/novel/main.$ext',
               detail.path,
+              if (indexed) '/files/list',
               '/bad.txt',
-              '/novel/main.$ext',
+              indexed ? '/files/main.$ext' : '/novel/main.$ext',
             ]);
           } finally {
             await services.close();
@@ -261,19 +342,31 @@ Future<void> _roundTrip(String mode) async {
           switch (req.uri.path) {
             case '/source':
               res.headers.contentType = ContentType.json;
-              res.write(jsonEncode([fileSource()]));
+              res.write(jsonEncode([indexed ? indexedSource() : fileSource()]));
             case '/search':
               res.write('<li><a href="${detail.path}">春秋</a></li>');
+            case '/files/list':
+              res.write(
+                '<div class="downfile"><a href="/private" data-vip="true">VIP</a><a href="/bad.txt">错误文件</a><a href="main.$ext">下载</a></div>',
+              );
             case '/novel/31':
+              if (indexed) {
+                res.write(
+                  '<div id="download"><a href="/files/list">下载小说</a></div>',
+                );
+                break;
+              }
               res.write(
                 '<div id="info"><h1>春秋</h1><a href="https://other.example/book.txt">外链</a><a href="/bad.txt">不可用</a><a href="main.$ext">下载</a></div>',
               );
             case '/bad.txt':
               res.headers.contentType = ContentType.text;
               res.write('<html><body>访问失败</body></html>');
+            case '/files/main.epub':
             case '/novel/main.epub':
               res.headers.contentType = ContentType('application', 'epub+zip');
-              res.add(sampleEpub(image: 'https://other.example/image'));
+              res.add(bytes!);
+            case '/files/main.txt':
             case '/novel/main.txt':
               const text = '第一章\r\n正文第一章\r\n第二章\r\n正文第二章';
               if (mode == 'Big5') {

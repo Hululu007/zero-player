@@ -1,6 +1,81 @@
 part of 'novel_legado_native_test.dart';
 
 void _legadoFiles() {
+  testWidgets(
+    'legacy text catalogs select download mirrors from their original rows',
+    (_) async {
+      final sources = <BookSource>[];
+      if (Platform.isWindows) {
+        _originalRule('www.zxcs.info', 'class.downfile');
+        for (final row in _originalSources!) {
+          if (row['ruleToc'] is! Map ||
+              !(row['ruleToc'] as Map).toString().contains(
+                RegExp('downfile|地址栏下载'),
+              )) {
+            continue;
+          }
+          final source = parseBookSourceRecord(row, stageSearchSites: true);
+          if (source.legado!.fileIndex) sources.add(source);
+        }
+        expect(sources, hasLength(13));
+      } else {
+        sources.add(
+          parseBookSourceRecord({
+            'bookSourceUrl': 'https://www.iswsk.com',
+            'bookSourceName': '下载列表',
+            'searchUrl': '/search?q={{key}}',
+            'ruleSearch': {
+              'bookList': 'li',
+              'name': 'a@text',
+              'bookUrl': 'a@href',
+            },
+            'ruleBookInfo': {'tocUrl': 'class.col-xs-5 btn btn-info@href'},
+            'ruleToc': {
+              'chapterList': 'class.col-md-6 text-center@tag.a.0||',
+              'chapterName': "{{'点击地址栏下载'}}",
+              'chapterUrl': "{{'https://www.iswsk.com'}}{{@@href}}",
+            },
+            'ruleContent': {'content': ''},
+          }),
+        );
+      }
+      const rows =
+          '''<div class="downfile col-md-6 text-center"><a href="/novel.txt">TXT下载</a></div>
+      <div class="button"><a href="/novel.txt">文字</a></div>
+      <div class="button"><a href="/other">返回首页</a></div>''';
+      const link =
+          '<div id="download"><a class="col-xs-5 btn btn-info" href="/list">下载小说</a></div>';
+      for (final s in sources) {
+        final book = Book(
+          s.id,
+          BookKind.text,
+          '春秋',
+          '甲',
+          s.endpoint.resolve('/detail'),
+        );
+        Future<LegadoPage> parse(int page, String body) => runLegadoJob(
+          LegadoJob(
+            s,
+            page == 1 ? book.uri : s.endpoint.resolve('/list'),
+            LegadoOperation.downloads,
+            page: page,
+            book: book,
+            input: body,
+          ),
+          CancellationToken(),
+        );
+        final landing = s.legado!.rules['toc']?.isNotEmpty == true;
+        final first = await parse(1, landing ? link : rows);
+        expect(first.separateToc, landing, reason: s.name);
+        if (landing) expect(first.links.single, '/list');
+        final files = landing ? await parse(2, rows) : first;
+        expect(files.links.map((v) => s.endpoint.resolve(v).path), [
+          '/novel.txt',
+        ], reason: s.name);
+      }
+    },
+  );
+
   for (final file in [false, true]) {
     testWidgets(
       'reviewed download script resolves a list, follows a helper and saves a ${file ? 'file-only' : 'chapter'} book',

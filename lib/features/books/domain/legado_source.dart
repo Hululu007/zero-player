@@ -120,6 +120,25 @@ final class LegadoSource {
   final String originalHost;
   final bool separateReading, webFile;
 
+  // Some older text exports put download mirrors in ruleToc and leave
+  // ruleContent blank. Never infer a download from a missing field alone.
+  static bool hasFileIndex(Map<String, String> rules) =>
+      (rules['content'] ?? '').isEmpty &&
+      (rules['downloadUrls'] ?? '').isEmpty &&
+      (rules['chapters'] ?? '').isNotEmpty &&
+      (rules['chapterUrl'] ?? '').isNotEmpty &&
+      (rules['chapterTitle'] ?? '').isNotEmpty &&
+      (RegExp(r'地址栏下载|下载地址|下载链接').hasMatch(rules['chapterTitle']!) ||
+          RegExp(
+            r'\bdownfile\b',
+            caseSensitive: false,
+          ).hasMatch(rules['chapters']!) ||
+          RegExp(
+            r'下载小说|\bdownload\b',
+            caseSensitive: false,
+          ).hasMatch(rules['toc'] ?? ''));
+  late final bool fileIndex = webFile && hasFileIndex(rules);
+
   // Require independent literal book and TOC declarations. A leading script
   // may compute an ID, but its code and its return value never supply a host.
   static final _readingAddress = RegExp(
@@ -388,6 +407,7 @@ final class LegadoSource {
       yield '部分请求需要浏览器，静态解析可能不完整';
     }
     if (webFile) {
+      if (fileIndex) yield '此书源的目录列出下载地址，可能需要先打开本站的下载列表';
       yield '文件书源会在打开或刷新目录时依次尝试最多 4 个本站文件，每个最多 16 MiB。支持 TXT 和 EPUB 文字，离线保存仍需选择下载';
     } else if ((rules['downloadUrls'] ?? '').isNotEmpty) {
       yield '选择优先整本下载 TXT 时，下载规则可读取本站页面，依次尝试最多 4 个本站文件。核对目录失败时会逐章补齐';

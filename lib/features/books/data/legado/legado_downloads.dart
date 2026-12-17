@@ -20,7 +20,7 @@ extension LegadoDownloads on LegadoBookClient {
     }
 
     check(detail.uri, null);
-    final result = await _run(
+    var result = await _run(
       LegadoJob(
         source,
         detail.uri,
@@ -32,37 +32,74 @@ extension LegadoDownloads on LegadoBookClient {
       requestGuard: check,
     );
     check(detail.uri, null);
+    var base = detail.uri;
+    Uri? resolve(String raw) {
+      // An index or file address is not a URL program, form or credential.
+      if (raw.isEmpty ||
+          raw.length > 2048 ||
+          raw.startsWith('#') ||
+          RegExp(r'[\x00-\x1f{}\\]|,\s*\[').hasMatch(raw)) {
+        return null;
+      }
+      try {
+        final uri = source.resolve(base, raw);
+        if (uri == detail.uri ||
+            uri == book.uri ||
+            uri == base ||
+            uri.origin != book.uri.origin ||
+            uri.path.isEmpty ||
+            uri.path == '/' ||
+            _unsafe.hasMatch(Uri.decodeComponent(uri.path)) ||
+            uri.queryParameters.keys.any(_unsafe.hasMatch)) {
+          return null;
+        }
+        return uri;
+      } on FormatException {
+        return null;
+      }
+    }
+
+    if (source.legado!.fileIndex && result.separateToc) {
+      final index = resolve(result.links.single);
+      if (index == null) throw const FormatException('下载列表必须是本站公开地址');
+      final request = LegadoRequest.parse(source, base, index.toString());
+      if (request.uri != index || request.reference.isNotEmpty) {
+        throw const FormatException('下载列表不能使用额外请求参数');
+      }
+      check(index, null);
+      final page = await _fetch(
+        source,
+        request,
+        token,
+        allowRedirects: false,
+        requestGuard: check,
+      );
+      if (page.uri != index) throw const FormatException('下载列表地址已变化');
+      check(index, null);
+      base = index;
+      result = await _run(
+        LegadoJob(
+          source,
+          index,
+          LegadoOperation.downloads,
+          input: page.legadoText,
+          book: book,
+          page: 2,
+          variables: result.variables,
+        ),
+        token,
+        requestGuard: check,
+      );
+      check(index, null);
+    }
     final links = <Uri>{};
     for (final value in result.links) {
       final suffix = _fileType.firstMatch(value);
       final raw = suffix == null
           ? value
           : value.substring(0, suffix.start).trimRight();
-      if (raw.isEmpty) continue;
-      // The result is a file address, never an instruction to execute
-      // another script, submit a form or add credentials.
-      if (raw.length > 2048 ||
-          raw.startsWith('#') ||
-          RegExp(r'[\x00-\x1f{}\\]|,\s*\[').hasMatch(raw)) {
-        continue;
-      }
-      Uri uri;
-      try {
-        uri = source.resolve(detail.uri, raw);
-        if (_unsafe.hasMatch(Uri.decodeComponent(uri.path)) ||
-            uri.queryParameters.keys.any(_unsafe.hasMatch)) {
-          continue;
-        }
-      } on FormatException {
-        continue;
-      }
-      if (uri == detail.uri ||
-          uri == book.uri ||
-          uri.origin != book.uri.origin ||
-          uri.path.isEmpty ||
-          uri.path == '/') {
-        continue;
-      }
+      final uri = resolve(raw);
+      if (uri == null) continue;
       check(uri, null);
       if (links.add(uri) && suffix != null) {
         fileTypes?[uri] = suffix[1]!.toLowerCase();

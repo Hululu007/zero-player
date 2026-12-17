@@ -361,7 +361,8 @@ final class BookSource {
   bool get hasLegadoDownloads =>
       kind == BookKind.text &&
       format == BookFormat.html &&
-      (legado?.rules['downloadUrls'] ?? '').isNotEmpty;
+      (legado?.fileIndex == true ||
+          (legado?.rules['downloadUrls'] ?? '').isNotEmpty);
 
   Uri? get legadoLoginPage => kind == BookKind.text ? legado?.loginPage : null;
 

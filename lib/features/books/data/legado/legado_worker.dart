@@ -559,11 +559,49 @@ final class _LegadoEvaluation {
   }
 
   LegadoPage _downloads() {
+    if (source.legado!.fileIndex) return _fileIndex();
     final rule = rules['downloadUrls'] ?? '';
     if (rule.isEmpty) return const LegadoPage();
     final row = _details(evaluator.root);
     _bookFields('info', row, bookLabel(_optional('infoTitle', row)));
     return LegadoPage(links: evaluator.fileLinks(rule, row).take(256).toList());
+  }
+
+  // The same chapter URL rule can yield alternate files for a single
+  // book. Do not expose those links as saved text chapters.
+  LegadoPage _fileIndex() {
+    final root = evaluator.root;
+    if (job.page == 1) {
+      final row = _details(root);
+      _bookFields('info', row, bookLabel(_optional('infoTitle', row)));
+      final address = _link('toc', row, fallback: false);
+      if (address.isNotEmpty && job.uri.resolve(address) != job.uri) {
+        return LegadoPage(
+          separateToc: true,
+          links: [address],
+          variables: evaluator.snapshot(),
+        );
+      }
+    }
+    final rule = rules['chapters']!;
+    final selector = rule.replaceFirst(RegExp(r'^[+-]'), '');
+    final items = evaluator.elements(selector, root);
+    if (items.length > 256) throw const FormatException('下载列表超过 256 项');
+    final links = <String>[];
+    for (final row in evaluator.rows(items)) {
+      final name = _optional('chapterTitle', row, single: true);
+      evaluator.chapterFields['title'] = name;
+      if (_flag('chapterVip', row) ||
+          _flag('chapterPaid', row) ||
+          _flag('chapterVolume', row)) {
+        continue;
+      }
+      final address = _link('chapterUrl', row, fallback: false);
+      if (address.isNotEmpty) links.add(address);
+    }
+    return LegadoPage(
+      links: rule.startsWith('-') ? links.reversed.toList() : links,
+    );
   }
 
   LegadoPage _detailBook() {

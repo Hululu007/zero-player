@@ -86,10 +86,17 @@ BookSource importLegadoBook(Map raw, {bool stageSearchSites = false}) {
   final rules = _oldBookRules(raw)
     ..removeWhere((_, rule) => rule.isEmpty)
     ..addAll(modern);
-  if (file && rules['downloadUrls'] == null) {
+  final index = kind == 'text' && LegadoSource.hasFileIndex(rules);
+  final webFile =
+      file ||
+      index ||
+      (kind == 'text' &&
+          rules['content'] == null &&
+          rules['downloadUrls'] != null);
+  if (file && !index && rules['downloadUrls'] == null) {
     throw const FormatException('电子书文件源缺少下载地址规则');
   }
-  if (!file &&
+  if (!webFile &&
       rules['content']?.isNotEmpty != true &&
       (kind != 'audio' || rules['chapters']?.isNotEmpty != true)) {
     throw const FormatException('缺少 Legado 正文或媒体规则');
@@ -112,7 +119,7 @@ BookSource importLegadoBook(Map raw, {bool stageSearchSites = false}) {
         : _sourceKey(key, declared, endpoint),
     'updatedAt': int.tryParse('${raw['lastUpdateTime']}') ?? 0,
     'legado': {
-      if (file) 'webFile': true,
+      if (webFile) 'webFile': true,
       if (kind == 'text') 'concurrentRate': raw['concurrentRate'],
       'search': search,
       'explore': explore.map((category) => category.toJson()).toList(),
@@ -163,7 +170,7 @@ BookSource importLegadoBook(Map raw, {bool stageSearchSites = false}) {
       publicBookUri(fixed);
     }
   }
-  if (stageSearchSites && kind == 'text' && !file) {
+  if (stageSearchSites && kind == 'text' && !webFile) {
     return _stageReadingSite(source, declaredBase);
   }
   return source;

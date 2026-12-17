@@ -152,7 +152,12 @@ Future<void> _verifyCatalog(AppServices services) async {
         .where((source) => source.legado?.webFile == true)
         .toList();
     final fileIds = files.map((source) => source.id).toSet();
-    expect(fileIds, hasLength(staged ? 18 : 17));
+    final indexed = files
+        .where((s) => s.legado!.fileIndex)
+        .map((s) => s.id)
+        .toSet();
+    expect(indexed, hasLength(6));
+    expect(fileIds.difference(indexed), hasLength(staged ? 18 : 17));
     expect(added, containsAll(fileIds));
     for (final source in files) {
       expect(source.hasLegadoDownloads, isTrue);
@@ -169,10 +174,22 @@ Future<void> _verifyCatalog(AppServices services) async {
           : 'e19f4b5fcdac3455f5383f49586a132785b51a7854e17b006e4ec1af3d895a6e',
     );
     expect(
-      sha256.convert(utf8.encode(jsonEncode(added))).toString(),
+      sha256
+          .convert(
+            utf8.encode(
+              jsonEncode(added.where((id) => !indexed.contains(id)).toList()),
+            ),
+          )
+          .toString(),
       staged
           ? '9873200813d48c22532227341db6f47602c58dc3d82a9c4002be3e516861c619'
           : 'e96e6c00dd24a423baae189a7a50382aeae1af7836d1b6212386fc330f4632f8',
+    );
+    expect(
+      sha256.convert(utf8.encode(jsonEncode(added))).toString(),
+      staged
+          ? 'd8ba2a1ab099d3827e759ce30d83b46981353c5d902669c435450a0c311e8e9a'
+          : 'f5136cddc90f4aa9667d8b97f315a23d0ab56175a8680c283bbd08450733b23f',
     );
     expect(parseBookSourceRecord(records[2251]).id, _education.$1);
     if (staged) {
@@ -188,7 +205,7 @@ Future<void> _verifyCatalog(AppServices services) async {
       services,
       current,
       byId,
-      categories: staged ? 49669 : 47040,
+      categories: staged ? 49696 : 47067,
       candidates: staged ? 141 : 137,
       ordinary: {..._ambiguousOrOrdinary, _education},
       restrictedMatches: staged ? 4 : 0,
