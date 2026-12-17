@@ -1,0 +1,219 @@
+part of 'legado_client.dart';
+
+extension _LegadoChapterPages on LegadoBookClient {
+  Future<String> _readPages(
+    BookSource source,
+    BookChapter chapter,
+    CancellationToken token, {
+    Book? book,
+    BookRequestGuard? requestGuard,
+    void Function(String)? onContentTitle,
+    void Function(List<BookChapterSegment>)? onSegments,
+  }) async {
+    final supplement = source.hasLegadoSupplement;
+    void checkSupplement() {
+      token.check();
+      if (supplement && allowPage?.call(source, source.endpoint) != true) {
+        throw const FormatException('请在书源管理中确认章节补充内容规则');
+      }
+    }
+
+    checkSupplement();
+    final readTitle =
+        onContentTitle != null &&
+        source.legado!.chapterFields['contentTitle']?.isNotEmpty == true;
+    final navigation = book != null && source.legado!.readsNavigation
+        ? scriptMemory?.call(source, book)?.navigation(book, chapter)
+        : null;
+    Uri? permitted(Uri? address) =>
+        address != null && allowPage?.call(source, address) == true
+        ? address
+        : null;
+
+    final separate = source.legado!.chapterSite != null;
+    if (separate && chapter.request.isNotEmpty) {
+      throw const FormatException('独立正文站不支持附加请求参数');
+    }
+    var next = separate
+        ? LegadoRequest.chapter(source, chapter.uri.toString())
+        : _stored(source, chapter.uri, chapter.request);
+    final pages = BookChapterPages<LegadoRequest>();
+    final keepImages = onSegments != null && source.kind == BookKind.text;
+    final illustrations = <Uri>[];
+    var indexed = false;
+    var deferredCleanup = false;
+    late final Document firstPage;
+    var variables = chapter.variables;
+    Future<LegadoPage> evaluate(
+      LegadoOperation operation,
+      Uri uri,
+      String input, {
+      int page = 1,
+    }) => _run(
+      LegadoJob(
+        source,
+        uri,
+        operation,
+        tocUri: permitted(navigation?.toc),
+        nextUri: permitted(navigation?.next),
+        keepImages: keepImages,
+        getNextPage: !indexed,
+        variables: variables,
+        input: input,
+        page: page,
+        book: book,
+        chapter: chapter,
+      ),
+      token,
+      requestGuard: requestGuard,
+    );
+    void append(LegadoPage result) {
+      variables = result.variables;
+      illustrations.addAll(result.illustrations);
+      if (illustrations.length > BookResourceLimits.chapterImages) {
+        throw const FormatException('章节插图数量超过限制');
+      }
+      if (result.content.isNotEmpty) pages.append(result.content);
+    }
+
+    Future<Document> load(LegadoRequest request, {bool continuation = true}) {
+      Future<Document> fetch() => separate
+          ? _fetchChapter(source, request.uri, token, requestGuard)
+          : _fetch(
+              source,
+              request,
+              token,
+              requestGuard: requestGuard,
+              chapterPage: true,
+            );
+      return continuation && request.form == null && request.json == null
+          ? retryBookPage(token, fetch)
+          : fetch();
+    }
+
+    // An explicit index is complete and already clipped at the following
+    // chapter. Only prefetch plain, same-origin GETs. Consume in index order
+    // so redirects, limits, variables and image positions still apply.
+    final ready = <LegadoRequest, Document>{};
+    bool plain(LegadoRequest request) =>
+        request.reference.isEmpty &&
+        request.uri.origin == source.endpoint.origin;
+    while (true) {
+      token.check();
+      final page = pages.begin(next.resourceKey);
+      if (indexed &&
+          !separate &&
+          ready.isEmpty &&
+          plain(next) &&
+          source.legado!.concurrentRate == null) {
+        final requests = [
+          next,
+          ...pages.pendingRequests.takeWhile(plain).take(2),
+        ];
+        if (requests.length > 1) {
+          final responses = await Future.wait(requests.map(load));
+          ready.addAll(Map.fromIterables(requests, responses));
+        }
+      }
+      final document =
+          ready.remove(next) ?? await load(next, continuation: page > 1);
+      token.check();
+      pages.received(next.uri, document);
+      if (document.contentType?.toLowerCase().startsWith('image/') == true) {
+        throw const FormatException('章节仅提供图片，文本阅读器无法打开');
+      }
+      final result = await evaluate(
+        LegadoOperation.content,
+        document.uri,
+        document.legadoText,
+        page: page,
+      );
+      if (result.content.isEmpty) {
+        throw const FormatException('Legado 规则未提取到正文');
+      }
+      if (page == 1) {
+        if (supplement || readTitle) firstPage = document;
+        deferredCleanup =
+            (supplement || result.links.isNotEmpty) &&
+            (source.legado!.rules['replaceContent'] ?? '').isNotEmpty;
+      }
+      append(result);
+      final more = pages.next(
+        result.links
+            .map(
+              (link) => separate
+                  ? LegadoRequest.chapter(
+                      source,
+                      document.uri.resolve(link).toString(),
+                    )
+                  : LegadoRequest.parse(
+                      source,
+                      document.uri,
+                      link,
+                      page: page + 1,
+                    ),
+            )
+            .takeWhile(
+              (request) =>
+                  chapter.nextChapterId == null ||
+                  BookChapter('', request.uri, request: request.reference).id !=
+                      chapter.nextChapterId,
+            ),
+        (link) => link.resourceKey,
+      );
+      if (more == null) break;
+      if (page == 1 &&
+          pages.pendingRequests.isNotEmpty &&
+          source.kind == BookKind.text &&
+          legadoScriptMarker.hasMatch(
+            source.legado!.rules['nextContent'] ?? '',
+          )) {
+        indexed = true;
+      }
+      next = more;
+    }
+    // On text sources subContent is text from the first response, even if
+    // it looks like a URL. Resolve it only after all main pages succeeded.
+    if (supplement) {
+      checkSupplement();
+      append(
+        await evaluate(
+          LegadoOperation.subContent,
+          firstPage.uri,
+          firstPage.legadoText,
+        ),
+      );
+      checkSupplement();
+    }
+    var body = pages.text;
+    if (deferredCleanup) {
+      final cleaned = await evaluate(
+        LegadoOperation.cleanContent,
+        chapter.uri,
+        body,
+      );
+      if (cleaned.content.isEmpty) throw const FormatException('净化后章节正文为空');
+      body = cleaned.content;
+    }
+    token.check();
+    if (keepImages && illustrations.isNotEmpty) {
+      body = LegadoIllustrations.finish(
+        source,
+        body,
+        illustrations,
+        onSegments,
+      );
+    }
+    // A failed later page must never rename the chapter.
+    if (readTitle) {
+      final title = await evaluate(
+        LegadoOperation.contentTitle,
+        firstPage.uri,
+        firstPage.legadoText,
+      );
+      token.check();
+      if (title.content.isNotEmpty) onContentTitle(title.content);
+    }
+    return body;
+  }
+}

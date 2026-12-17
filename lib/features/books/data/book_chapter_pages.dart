@@ -92,7 +92,10 @@ final class BookChapterPages<Request extends Object> {
     return next.value.request;
   }
 
-  bool get hasPending => _pending.isNotEmpty;
+  // Insertion order is the index order only when all links came from
+  // a single page. Sliding indexes must still use next() to decide order.
+  Iterable<Request> get pendingRequests =>
+      _pending.values.map((v) => v.request);
 
   int begin(String key) {
     if (_visited.containsKey(key)) throw const BookChapterPageException(loop);

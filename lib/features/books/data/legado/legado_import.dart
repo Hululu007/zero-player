@@ -308,6 +308,7 @@ Map<String, String> _modernBookRules(Map raw, {required bool text}) {
     'chapterVolume': _text(toc['isVolume']),
     'nextToc': _text(toc['nextTocUrl']),
     'content': _text(content['content']),
+    if (text) 'subContent': _text(content['subContent']),
     'contentBatch': _text(content['contentBatch']),
     'contentWebJs': _text(content['webJs']),
     'nextContent': _text(content['nextContentUrl']),

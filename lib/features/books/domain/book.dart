@@ -340,11 +340,19 @@ final class BookSource {
       format == BookFormat.html &&
       (legado?.scriptedSearchPost == true || alternateLegadoSearch != null);
 
+  bool get hasLegadoSupplement =>
+      kind == BookKind.text &&
+      format == BookFormat.html &&
+      legado?.webFile != true &&
+      (legado?.rules['subContent'] ?? '').isNotEmpty;
+
   bool get hasLegadoBatch =>
       kind == BookKind.text &&
       format == BookFormat.html &&
       legado?.webFile != true &&
       legado?.chapterSite == null &&
+      // cacheContent returns only the body, without the source document.
+      !hasLegadoSupplement &&
       (legado?.rules['contentBatch'] ?? '').isNotEmpty;
 
   bool get hasLegadoWeb =>
@@ -359,7 +367,8 @@ final class BookSource {
 
   bool get hasLegadoHelpers =>
       kind == BookKind.text &&
-      (hasLegadoDownloads ||
+      (hasLegadoSupplement ||
+          hasLegadoDownloads ||
           legado?.separateReading == true ||
           legado?.usesRuleCipher == true ||
           legado?.readsResponses == true ||

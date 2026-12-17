@@ -37,6 +37,7 @@ import 'legado_worker.dart';
 import 'yuque_book_list.dart';
 
 part 'legado_downloads.dart';
+part 'legado_chapter_pages.dart';
 part 'legado_web_file.dart';
 part 'legado_web_calls.dart';
 part 'legado_state.dart';
@@ -720,169 +721,15 @@ final class LegadoBookClient {
       if (item != null && item.body.isNotEmpty) return item.body;
       throw const FormatException('订阅没有提供此篇正文规则');
     }
-    final navigation = book != null && source.legado!.readsNavigation
-        ? scriptMemory?.call(source, book)?.navigation(book, chapter)
-        : null;
-    Uri? permitted(Uri? address) =>
-        address != null && allowPage?.call(source, address) == true
-        ? address
-        : null;
-
-    final separate = source.legado!.chapterSite != null;
-    if (separate && chapter.request.isNotEmpty) {
-      throw const FormatException('独立正文站不支持附加请求参数');
-    }
-    var next = separate
-        ? LegadoRequest.chapter(source, chapter.uri.toString())
-        : _stored(source, chapter.uri, chapter.request);
-    final pages = BookChapterPages<LegadoRequest>();
-    final keepImages = onSegments != null && source.kind == BookKind.text;
-    final illustrations = <Uri>[];
-    var indexed = false;
-    var deferredCleanup = false;
-    Document? firstPage;
-    var variables = chapter.variables;
-    while (true) {
-      final page = pages.begin(next.resourceKey);
-      Future<Document> load() => separate
-          ? _fetchChapter(source, next.uri, token, requestGuard)
-          : _fetch(
-              source,
-              next,
-              token,
-              requestGuard: requestGuard,
-              chapterPage: true,
-            );
-      final document = page > 1 && next.form == null && next.json == null
-          ? await retryBookPage(token, load)
-          : await load();
-      pages.received(next.uri, document);
-      if (document.contentType?.toLowerCase().startsWith('image/') == true) {
-        throw const FormatException('章节仅提供图片，文本阅读器无法打开');
-      }
-      final result = await _run(
-        LegadoJob(
-          source,
-          document.uri,
-          LegadoOperation.content,
-          tocUri: permitted(navigation?.toc),
-          nextUri: permitted(navigation?.next),
-          keepImages: keepImages,
-          getNextPage: !indexed,
-          variables: variables,
-          input: document.legadoText,
-          page: page,
-          book: book,
-          chapter: chapter,
-        ),
-        token,
-        requestGuard: requestGuard,
-      );
-      variables = result.variables;
-      if (result.content.isEmpty) {
-        throw const FormatException('Legado 规则未提取到正文');
-      }
-      if (page == 1) {
-        if (onContentTitle != null &&
-            source.legado!.chapterFields['contentTitle']?.isNotEmpty == true) {
-          firstPage = document;
-        }
-        deferredCleanup =
-            result.links.isNotEmpty &&
-            (source.legado!.rules['replaceContent'] ?? '').isNotEmpty;
-      }
-      illustrations.addAll(result.illustrations);
-      if (illustrations.length > BookResourceLimits.chapterImages) {
-        throw const FormatException('章节插图数量超过限制');
-      }
-      pages.append(result.content);
-      final more = pages.next(
-        result.links
-            .map(
-              (link) => separate
-                  ? LegadoRequest.chapter(
-                      source,
-                      document.uri.resolve(link).toString(),
-                    )
-                  : LegadoRequest.parse(
-                      source,
-                      document.uri,
-                      link,
-                      page: page + 1,
-                    ),
-            )
-            .takeWhile(
-              (request) =>
-                  chapter.nextChapterId == null ||
-                  BookChapter('', request.uri, request: request.reference).id !=
-                      chapter.nextChapterId,
-            ),
-        (link) => link.resourceKey,
-      );
-      if (more == null) break;
-      if (page == 1 &&
-          pages.hasPending &&
-          source.kind == BookKind.text &&
-          legadoScriptMarker.hasMatch(
-            source.legado!.rules['nextContent'] ?? '',
-          )) {
-        indexed = true;
-      }
-      next = more;
-    }
-    // Legado applies the optional title rule to page one after joining and
-    // cleaning the whole chapter. A failed later page must never rename it.
-    Future<String> finish(String body) async {
-      token.check();
-      if (keepImages && illustrations.isNotEmpty) {
-        body = LegadoIllustrations.finish(
-          source,
-          body,
-          illustrations,
-          onSegments,
-        );
-      }
-      final first = firstPage;
-      if (first == null || onContentTitle == null) return body;
-      final title = await _run(
-        LegadoJob(
-          source,
-          first.uri,
-          LegadoOperation.contentTitle,
-          tocUri: permitted(navigation?.toc),
-          nextUri: permitted(navigation?.next),
-          variables: variables,
-          input: first.legadoText,
-          book: book,
-          chapter: chapter,
-        ),
-        token,
-        requestGuard: requestGuard,
-      );
-      token.check();
-      if (title.content.isNotEmpty) onContentTitle(title.content);
-      return body;
-    }
-
-    if (!deferredCleanup) return finish(pages.text);
-    final cleaned = await _run(
-      LegadoJob(
-        source,
-        chapter.uri,
-        LegadoOperation.cleanContent,
-        tocUri: permitted(navigation?.toc),
-        nextUri: permitted(navigation?.next),
-        keepImages: keepImages,
-        variables: variables,
-        input: pages.text,
-        book: book,
-        chapter: chapter,
-      ),
+    return _readPages(
+      source,
+      chapter,
       token,
+      book: book,
       requestGuard: requestGuard,
+      onContentTitle: onContentTitle,
+      onSegments: onSegments,
     );
-    if (cleaned.content.isEmpty) throw const FormatException('净化后章节正文为空');
-    return finish(cleaned.content);
   }
 
   Future<List<Uri>> images(

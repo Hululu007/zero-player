@@ -39,6 +39,7 @@ enum LegadoOperation {
   formatToc,
   contentBatch,
   content,
+  subContent,
   contentTitle,
   cleanContent,
   articles,
@@ -243,6 +244,7 @@ final class _LegadoEvaluation {
         cache: cache,
         chapterContent:
             job.operation == LegadoOperation.content ||
+            job.operation == LegadoOperation.subContent ||
             job.operation == LegadoOperation.contentTitle,
         key: job.query,
         page: job.page,
@@ -280,6 +282,7 @@ final class _LegadoEvaluation {
     ),
     LegadoOperation.contentBatch => _batch(),
     LegadoOperation.content => _content(),
+    LegadoOperation.subContent => _supplement(),
     LegadoOperation.contentTitle => LegadoPage(
       content: bookLabel(
         _optional(
@@ -829,6 +832,20 @@ final class _LegadoEvaluation {
 
   late final _pictures = LegadoIllustrations(source, job.uri);
 
+  LegadoPage _supplement() {
+    final body = evaluator.field(
+      rules['subContent'] ?? '',
+      evaluator.root,
+      long: true,
+      image: job.keepImages ? _pictures.image : null,
+    );
+    return LegadoPage(
+      content: body,
+      illustrations: job.keepImages ? _pictures.addresses : const [],
+      variables: evaluator.snapshot(),
+    );
+  }
+
   LegadoPage _content() {
     final root = evaluator.root;
     final rule = rules['content'] ?? '';
@@ -844,7 +861,10 @@ final class _LegadoEvaluation {
     final links = job.getNextPage
         ? _links('nextContent', root)
         : const <String>[];
-    final content = job.page == 1 && links.isEmpty ? _cleanContent(body) : body;
+    final content =
+        job.page == 1 && links.isEmpty && !source.hasLegadoSupplement
+        ? _cleanContent(body)
+        : body;
     if (content.isEmpty &&
         evaluator
             .elements(rule.replaceFirst(RegExp(r'@(?:text|html)$'), ''), root)

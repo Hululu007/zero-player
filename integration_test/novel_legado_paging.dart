@@ -25,7 +25,8 @@ list''',
         'ruleBookInfo': {'tocUrl': '#toc@href'},
         'ruleToc': toc,
         'ruleContent': {
-          'content': 'p@text',
+          'content': 'p@text@js:java.put("end", String(page)); result',
+          'subContent': '#note@text@js:result+"（共"+java.get("end")+"页）"',
           'nextContentUrl': r'''a@href@js:
             if (result.length < 3) throw Error("only on first page");
             result''',
@@ -34,6 +35,8 @@ list''',
       });
       final temp = await VerifiedTempDirectory.create('legado-paging-');
       final token = CancellationToken();
+      final pageThree = Completer<void>();
+      var overlapped = false;
       try {
         await HttpOverrides.runWithHttpOverrides(
           () => withPublicationCatalogue(
@@ -51,6 +54,8 @@ list''',
                   BookKind.text,
                   source.id,
                 ))!;
+                expect(entry.rulesReviewed, isFalse);
+                expect(entry.source.legado!.cautions.join(), contains('补充内容'));
                 await repo.setSourcesEnabled(
                   BookKind.text,
                   {source.id},
@@ -101,6 +106,7 @@ list''',
                   task.savedChapterIds,
                   containsAll(chapters.map((c) => c.id)),
                 );
+                expect(overlapped, isTrue);
                 final count = site.requests.length;
                 final paths = site.requests.skip(opened).map((u) => u.path);
                 expect(
@@ -121,7 +127,10 @@ list''',
                     token,
                   );
                   final i = index + 1;
-                  expect(offline.body, '第$i章第1页\n\n第$i章第2页\n\n第$i章第3页');
+                  expect(
+                    offline.body,
+                    '第$i章第1页\n\n第$i章第2页\n\n第$i章第3页\n\n附言$i（共3页）',
+                  );
                 }
                 expect(site.requests, hasLength(count));
               } finally {
@@ -148,8 +157,19 @@ list''',
                 }
               } else if (parts.first == 'read') {
                 final i = int.parse(parts[1]);
+                if (i == 1 && parts.last == '2') {
+                  await pageThree.future.timeout(
+                    const Duration(seconds: 2),
+                    onTimeout: () {},
+                  );
+                  overlapped = pageThree.isCompleted;
+                }
+                if (i == 1 && parts.last == '3' && !pageThree.isCompleted) {
+                  pageThree.complete();
+                }
                 req.response.write('<p>第$i章第${parts.last}页广告</p>');
                 if (parts.last == '1') {
+                  req.response.write('<div id="note">附言$i广告</div>');
                   req.response.write(
                     '<a href="2">2</a><a href="/read/$i/2">2</a><a href="3">3</a>',
                   );
@@ -158,6 +178,8 @@ list''',
                       '<a href="/read/${i + 1}/1">继续</a><a href="4">越界</a>',
                     );
                   }
+                } else {
+                  req.response.write('<div id="note">其他页面</div>');
                 }
               }
               await req.response.close();

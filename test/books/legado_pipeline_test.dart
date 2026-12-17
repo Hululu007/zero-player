@@ -41,6 +41,69 @@ BookSource _source({Map? search, Map? toc}) => parseBookSourceRecord({
 
 void main() {
   test(
+    'chapter supplements require review, retain literal URLs and cannot replace missing text',
+    () async {
+      final original = parseBookSourceRecord({
+        'bookSourceName': '作者附言',
+        'bookSourceUrl': 'https://catalogue.fixture.example',
+        'ruleContent': {
+          'content': 'article@text',
+          'subContent': '#note@text',
+          'contentBatch': '@js:result',
+          'replaceRegex': r'##尾广告\s+头广告##',
+        },
+      });
+      final s = BookSource.fromJson(original.toJson());
+      expect(s.legado!.rules['subContent'], '#note@text');
+      expect(s.needsScriptReview, isTrue);
+      expect(s.hasLegadoBatch, isFalse);
+      var approved = false;
+      await withPublicationCatalogue(
+        (site) async {
+          final http = MediaHttpClient();
+          try {
+            final client = BookClient(
+              DocumentClient(http),
+              allowLegadoPage: (source, uri) =>
+                  approved &&
+                  source.id == s.id &&
+                  uri.origin == s.endpoint.origin,
+            );
+            Future<String> read(String path) => client.text(
+              s,
+              BookChapter('第一章', s.endpoint.resolve(path)),
+              CancellationToken(),
+            );
+            await expectLater(read('/chapter'), throwsFormatException);
+            expect(site.requests, isEmpty);
+            approved = true;
+            expect(await read('/chapter'), '正文https://other.example/extra');
+            expect(await read('/plain'), '无附言');
+            await expectLater(read('/empty'), throwsFormatException);
+            expect(site.requests.map((u) => u.path), [
+              '/chapter',
+              '/plain',
+              '/empty',
+            ]);
+          } finally {
+            http.close();
+          }
+        },
+        respond: (req) async {
+          req.response.headers.contentType = ContentType.html;
+          req.response.write(switch (req.uri.path) {
+            '/chapter' =>
+              '<article>正文尾广告</article><div id="note">头广告https://other.example/extra</div>',
+            '/plain' => '<article>无附言</article>',
+            _ => '<div id="note">附言</div>',
+          });
+          await req.response.close();
+        },
+      );
+    },
+  );
+
+  test(
     'search and chapter variables survive a separate catalog, persisted task and next page',
     () async {
       final source = parseBookSourceRecord({

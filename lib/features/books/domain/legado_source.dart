@@ -257,6 +257,7 @@ final class LegadoSource {
         library,
         for (final key in const [
           'content',
+          'subContent',
           'nextContent',
           'replaceContent',
           'contentTitle',
@@ -362,7 +363,9 @@ final class LegadoSource {
     } else if ((rules['downloadUrls'] ?? '').isNotEmpty) {
       yield '选择优先整本下载 TXT 时，下载规则可读取本站页面，依次尝试最多 4 个本站文件。核对目录失败时会逐章补齐';
     }
-    if (!webFile && (rules['contentBatch'] ?? '').isNotEmpty) {
+    if (!webFile && (rules['subContent'] ?? '').isNotEmpty) {
+      yield '逐章阅读和下载时会从章节首页提取附言等补充内容，随正文一起显示和保存';
+    } else if (!webFile && (rules['contentBatch'] ?? '').isNotEmpty) {
       yield '下载时会执行批量正文脚本，可向本站请求多章内容，缺少的章节会逐章补齐';
     }
     if (chapterFields.containsKey('formatJs')) yield '使用脚本整理目录标题';
