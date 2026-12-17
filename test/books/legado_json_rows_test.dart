@@ -237,4 +237,148 @@ void main() {
       expect(rules.field(r"$.info['a,b']", rules.root), '江');
     },
   );
+
+  test(
+    'search filters check the book object itself or each array row',
+    () async {
+      final s = _source(
+        search: r'@JSon:$.*[?(@.novelName)]&&$.*[?(@.novelname)]',
+      );
+      final page = await _parse(s, LegadoOperation.books, {
+        'exact': {
+          'novelName': '春秋',
+          'title': '春秋',
+          'bookId': 1,
+          'suggested': {'novelName': '旁支', 'title': '旁支', 'bookId': 9},
+        },
+        'other': [
+          {'title': '缺少属性', 'bookId': 8},
+          {'novelname': '战国', 'title': '战国', 'bookId': 2},
+        ],
+        'status': 1,
+      });
+      expect(page.books.map((b) => b.title), ['春秋', '战国']);
+      expect(page.books.map((b) => b.uri.path), ['/api/book/1', '/api/book/2']);
+    },
+  );
+
+  test(
+    'recursive filters visit the root and descend in document order',
+    () async {
+      final s = _source(chapters: r'$..[?(@.hasContent)]');
+      final page = await _parse(s, LegadoOperation.toc, {
+        'id': 1,
+        'title': '序',
+        'hasContent': false,
+        'parts': [
+          {
+            'id': 2,
+            'title': '前篇',
+            'hasContent': 0,
+            'chapters': [
+              {'id': 3, 'title': '附录', 'hasContent': null},
+            ],
+          },
+          {'title': '分卷'},
+          {'id': 4, 'title': '后篇', 'hasContent': 1},
+        ],
+      });
+      expect(page.chapters.map((c) => c.uri.path), [
+        '/chapter/1',
+        '/chapter/2',
+        '/chapter/3',
+        '/chapter/4',
+      ]);
+    },
+  );
+
+  test(
+    'chapter flags distinguish numeric, text, boolean and missing values',
+    () {
+      final s = _source();
+      final rules = LegadoRules(
+        s,
+        s.endpoint,
+        jsonEncode({
+          'data': [
+            {'hasContent': '1', 'content': '甲'},
+            {'hasContent': 1, 'content': '乙'},
+            {'hasContent': true, 'content': '丙'},
+            {'hasContent': 0, 'content': '丁'},
+            {'content': '缺失'},
+            {'hasContent': null, 'content': '空'},
+          ],
+        }),
+      );
+      List<Object?> select(String predicate) =>
+          rules.elements('data[?($predicate)].content', rules.root);
+      expect(select('@.hasContent==1'), ['甲', '乙']);
+      expect(select('@.hasContent===1'), ['乙']);
+      expect(select("@.hasContent=='01'"), ['乙']);
+      expect(select('@.hasContent > 0'), ['乙']);
+      expect(select('@.hasContent == false'), isEmpty);
+      expect(select('@.hasContent == null'), ['空']);
+      expect(select('!@.hasContent'), ['缺失']);
+      expect(select('@.hasContent != 1'), ['丙', '丁', '缺失', '空']);
+      expect(select('@.hasContent !== 1'), ['甲', '丙', '丁', '缺失', '空']);
+    },
+  );
+
+  test(
+    'compound filters preserve the document root, quoted keys and row boundaries',
+    () {
+      final s = _source();
+      final rules = LegadoRules(
+        s,
+        s.endpoint,
+        jsonEncode({
+          'min': 2,
+          'group': {
+            'id': 2,
+            'kind': 'book',
+            'a.b': 'A||B',
+            'items': [
+              {'name': '第一章', 'id': 2, 'hidden': false},
+              {'name': '第二章', 'id': 3},
+              {'name': '其他', 'id': 1},
+            ],
+          },
+        }),
+      );
+      const path =
+          r"""$.group[?(@['a.b']=='A||B' && (@.kind=='book'|| @.kind=='album'))][?(@.id==2)].items[?(@.id >= $.min && (!@.hidden || @.hidden==false))]['name','id']""";
+      expect(rules.elements(path, rules.root), [
+        {'name': '第一章', 'id': 2},
+        {'name': '第二章', 'id': 3},
+      ]);
+      expect(
+        rules.elements(
+          r'$.group[?(@.nothing)]||$.group.items[*].id',
+          rules.root,
+        ),
+        [2, 3, 1],
+      );
+      // Filters do not change bare object paths into implicit lists.
+      expect(rules.elements('group', rules.root), isEmpty);
+    },
+  );
+
+  test('an omitted root can introduce recursive book and chapter filters', () {
+    final s = _source();
+    final r = LegadoRules(
+      s,
+      s.endpoint,
+      jsonEncode({
+        'items': [
+          {'title': '第一章', 'id': 1},
+          {'title': '第二章', 'id': 2},
+        ],
+      }),
+    );
+    expect(r.elements('.[?(@.title)].id', r.root), [1, 2]);
+    expect(r.elements(r'$.[?(@.title)].id', r.root), isEmpty);
+    expect(r.elements(r'$..[?(@.id != 0)].id', r.root), isEmpty);
+    expect(r.elements(r'$..[?(@.id && @.id != 0)].id', r.root), [1, 2]);
+    expect(r.elements(r'$..[?(@.id == 1)].title', r.root), ['第一章']);
+  });
 }

@@ -1,6 +1,10 @@
+import 'dart:convert';
+
 import 'package:json_path/json_path.dart';
 
 import 'legado_rule_tokens.dart';
+
+part 'legado_json_filters.dart';
 
 final _prefix = RegExp(r'^@json:', caseSensitive: false);
 final _method = RegExp(r'\.(length|size|first|last|keys)\(\)$');
@@ -67,6 +71,7 @@ typedef _Query = ({
   String? method,
   bool plural,
   _Projection? projection,
+  _FilterStep? filter,
 });
 
 // Jayway combines a final selection of named properties into a map.
@@ -131,9 +136,20 @@ final class _Projection {
 
 /// A directory can apply the same name and URL expressions thousands of times.
 final class LegadoJsonPaths {
-  final _compiled = <String, _Query>{};
+  final _compiled = <(bool, String), _Query>{};
 
-  _Query _compile(String rule) {
+  _Query _compile(String rule, {bool text = true, int depth = 0}) {
+    if (depth > 16) throw const LegadoJsonSyntax();
+    if (text && rule.contains('?')) {
+      try {
+        final raw = rule.replaceFirst(_prefix, '').trim();
+        final filtered = _FilterStep.compile(raw, this, depth);
+        if (filtered != null) return filtered;
+      } on FormatException {
+        // Keep the original JSONPath implementation for standard function
+        // expressions such as length(@.title) and unsupported extensions.
+      }
+    }
     var normalized = _normalize(rule);
     final suffix = _method.firstMatch(normalized);
     if (suffix != null) normalized = normalized.substring(0, suffix.start);
@@ -142,6 +158,7 @@ final class LegadoJsonPaths {
       final projection = _Projection.parse(raw);
       return (
         projection: projection,
+        filter: null,
         path: JsonPath(normalized),
         method: suffix?[1],
         // Inspect the source path, before rewriting a dot-number as a
@@ -155,9 +172,10 @@ final class LegadoJsonPaths {
     }
   }
 
-  _Query _query(String rule) {
-    final query = _compiled[rule] ?? _compile(rule);
-    if (rule.length <= 1024 && _compiled.length < 96) _compiled[rule] = query;
+  _Query _query(String rule, {bool text = true}) {
+    final key = (text, rule);
+    final query = _compiled[key] ?? _compile(rule, text: text);
+    if (rule.length <= 1024 && _compiled.length < 96) _compiled[key] = query;
     return query;
   }
 
@@ -182,8 +200,17 @@ final class LegadoJsonPaths {
   // Jayway applies a terminal function to each JSONPath match. In
   // particular, a wildcard over volumes does not collapse the volumes
   // before computing each volume's chapter count.
-  Iterable<Object?> _matches(_Query query, Object? data, int limit) {
+  Iterable<Object?> _matches(
+    _Query query,
+    Object? data,
+    int limit, {
+    _FilterContext? context,
+  }) {
     final values = query.projection?.read(data) ?? query.path.readValues(data);
+    final filter = query.filter;
+    if (filter != null) {
+      return filter.read(values, context ?? _FilterContext(this, data, limit));
+    }
     if (query.method == null) return values;
     return values.map(
       (value) => switch (query.method) {
@@ -221,7 +248,7 @@ final class LegadoJsonPaths {
 
   // Other media types retain their existing flat URL list semantics.
   Iterable<Object?> read(String rule, Object? data, int limit) {
-    final query = _query(rule);
+    final query = _query(rule, text: false);
     final matches = query.path.readValues(data).take(limit);
     if (query.method == null) {
       return matches.expand((v) => v is List ? v : [v]).take(limit);
