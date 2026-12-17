@@ -1,6 +1,7 @@
 import 'legado_replay.dart';
 import 'legado_web_events.dart';
 import 'legado_web_mutations.dart';
+import 'legado_web_navigation.dart';
 import 'legado_web_requests.dart';
 
 // The only native channel in a page is a small, typed DOM bridge. In
@@ -74,7 +75,7 @@ const __zpPage = (()=>{
       insertBefore(child,ref){run('insert',ids.get(child),ids.get(ref));return child;},
       insertAdjacentHTML(position,html){run('adjacent',String(position).toLowerCase(),String(html));},
       remove(){run('remove');},
-      click(){emit(this,'click',true);},
+      click(){pageClick(this);},
       addEventListener:listen,removeEventListener:off,dispatchEvent:dispatch,
       style:Object.create(null)
     };
@@ -106,7 +107,9 @@ const __zpPage = (()=>{
     return el;
   };
   const doc=wrap(0);
-  const loc=Object.freeze({...__zpLocation,toString(){return this.href;}});
+'''
+    '$legadoPageNavigation'
+    r'''
   Object.assign(doc,{
     getElementById:id=>wrap(call('id',0,String(id))),
     createElement:tag=>wrap(call('element',0,String(tag))),
@@ -150,6 +153,7 @@ const __zpPage = (()=>{
     dispatchEvent:dispatch.bind(globalThis),XMLHttpRequest:XHR,
     fetch:pageFetch,Request:PageRequest
   });
+  setupNavigation();
   return Object.freeze({
     enter(id){active=id||null;},
     leave(){active=null;},
@@ -160,7 +164,7 @@ const __zpPage = (()=>{
     },
     interactive(){ready='interactive';emit(doc,'readystatechange');},
     finish(){active=null;emit(doc,'DOMContentLoaded',true);},
-    complete(){ready='complete';emit(doc,'readystatechange');emit(globalThis,'load');},
+    complete(){ready='complete';emit(doc,'readystatechange');emit(globalThis,'load');scheduleRefresh();},
     advance
   });
 })();

@@ -63,8 +63,15 @@ extension _LegadoWebCalls on LegadoBookClient {
     final source = job.source;
     final render = pending.render!;
     final allowed = allowPage;
+    final options = render.options;
+    final spec = source.legado!;
+    final declared = options.navigation
+        ? spec.callsWebNavigation
+        : options.sourceRegex.isNotEmpty
+        ? spec.callsWebSource
+        : spec.callsWebView;
     if (!source.hasLegadoWeb ||
-        !source.legado!.callsWebView ||
+        !declared ||
         allowed == null ||
         pending.address.contains(RegExp(r'[\x00-\x1f{}\\]'))) {
       throw const FormatException('当前书源未声明后台页面解析');
@@ -80,6 +87,7 @@ extension _LegadoWebCalls on LegadoBookClient {
 
     check(target, null);
     Document input;
+    Uri? redirect;
     if (render.html.isNotEmpty) {
       final bytes = utf8.encode(render.html);
       if (bytes.length > 2 * 1024 * 1024) {
@@ -100,20 +108,37 @@ extension _LegadoWebCalls on LegadoBookClient {
         book: job.book,
         requestGuard: check,
         allowRedirects: false,
+        // Observe the first response only. A navigation match returns the
+        // target without making a second request or forwarding any headers.
+        probe: options.navigation ? DocumentProbe.get : null,
       );
       check(input.uri, null);
+      if (input.statusCode != 200) {
+        if (options.navigation &&
+            const {301, 302, 303, 307, 308}.contains(input.statusCode)) {
+          redirect = legadoResponseLocation(
+            source,
+            input,
+            (uri) => allowed(source, uri),
+          );
+        }
+        if (redirect == null) throw const FormatException('网页没有可用的本站跳转地址');
+        check(redirect, null);
+        input = Document(target, const []);
+      }
       if (input.uri != target ||
           input.contentType?.startsWith('image/') == true) {
         throw const FormatException('后台页面未返回可解析的文字');
       }
-      documents[target] = input;
+      if (redirect == null) documents[target] = input;
     }
     final result = await renderLegadoDocument(
       network,
       source,
       input,
-      LegadoWebOptions(render.script, 0),
+      options,
       token,
+      redirect: redirect,
       maxBytes: 2 * 1024 * 1024,
       allowResources: true,
       allowed: allowed,

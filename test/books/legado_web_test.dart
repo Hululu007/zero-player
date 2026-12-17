@@ -22,7 +22,102 @@ BookSource _source([
   'ruleContent': {'content': 'p@text', 'webJs': 'document.body.innerHTML'},
 });
 
+void _webAddressTests() {
+  test(
+    'page capture approval is distinct from web options and rule rendering',
+    () {
+      final source = _source(
+        '/search',
+        r'''@js:java.webViewGetSource(result,baseUrl,null,'.*/book');java.webViewGetOverrideUrl(result,baseUrl,null,'.*/go')''',
+      );
+      final copy = BookSource.fromJson(source.toJson());
+      expect(copy.needsScriptReview, isTrue);
+      expect(copy.legado!.callsWebSource, isTrue);
+      expect(copy.legado!.callsWebNavigation, isTrue);
+      expect(copy.legado!.callsWebView, isFalse);
+      expect(copy.legado!.requestsWebView, isFalse);
+      expect(bookScriptApprovalKey(copy), startsWith('page-events-v1:'));
+      expect(copy.legado!.cautions.join(), contains('跳转地址'));
+      expect(
+        LegadoWebOptions.parse({
+          'webView': true,
+          'sourceRegex': 'x',
+          'overrideUrlRegex': 'y',
+        })!.addressPattern,
+        isEmpty,
+      );
+      expect(const LegadoWebOptions('', 0, overrideUrlRegex: '.*').toJson(), {
+        'webView': true,
+      });
+      expect({
+        LegadoNeedsDocument.render('/a', '', '', true).key,
+        LegadoNeedsDocument.render('/a', '', '', true, sourceRegex: 'x').key,
+        LegadoNeedsDocument.render('/a', '', '', true, sourceRegex: 'y').key,
+        LegadoNeedsDocument.render(
+          '/a',
+          '',
+          '',
+          true,
+          overrideUrlRegex: 'x',
+        ).key,
+        LegadoNeedsDocument.render(
+          '/a',
+          '',
+          '',
+          true,
+          overrideUrlRegex: 'x',
+          delayMs: 150,
+        ).key,
+      }, hasLength(5));
+    },
+  );
+  test(
+    'navigation and resource events are separate and restricted to public site URLs',
+    () {
+      final base = Uri.https('novels.example', '/read/1');
+      final page = LegadoPageDom(
+        base,
+        html.parse(''),
+        {},
+        pattern: RegExp(r'https://novels\.example/read/.+$'),
+        navigationOnly: true,
+      );
+      page.observe(html.parseFragment('<img src="/read/2">').children.single);
+      for (final path in [
+        'https://other.example/read/2',
+        'http://novels.example/read/2',
+        '/read/2?token=a',
+        '/read/2#part',
+        '//user@novels.example/read/2',
+        'javascript:void(0)',
+        '/read/1',
+        '/read/a,%7B%7D',
+      ]) {
+        page.navigate(path);
+      }
+      expect(
+        () => page.navigate('2?page=3'),
+        throwsA(
+          isA<LegadoResourceMatch>().having(
+            (e) => e.url,
+            'matched',
+            'https://novels.example/read/2?page=3',
+          ),
+        ),
+      );
+      final resources = LegadoPageDom(
+        base,
+        html.parse(''),
+        {},
+        pattern: RegExp('.*'),
+      );
+      resources.navigate('2');
+    },
+  );
+}
+
 void main() {
+  _webAddressTests();
   test(
     'web fields request separate approval even alongside another capability',
     () {

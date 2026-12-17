@@ -1,6 +1,251 @@
 part of 'novel_legado_native_test.dart';
 
+void _webAddressCalls() {
+  testWidgets(
+    'page callbacks discover the book, catalog and both offline chapter payloads',
+    (_) async {
+      const host = 'page-events.fixture.example';
+      final source = parseBookSourceRecord({
+        'bookSourceName': '网页事件',
+        'bookSourceUrl': 'https://$host/',
+        'searchUrl': '/search?q={{key}}',
+        'ruleSearch': {
+          'bookList': 'li',
+          'name': 'a@text',
+          'bookUrl':
+              r'''@js:java.webViewGetOverrideUrl(null,'/to-book',null,'.*/book')''',
+        },
+        'ruleBookInfo': {
+          'intro': 'p@text',
+          'tocUrl':
+              r'''@js:java.webViewGetOverrideUrl(result,baseUrl,"document.querySelector('a').click()",'.*/catalog',true,200)''',
+        },
+        'ruleToc': {
+          'chapterList': 'li',
+          'chapterName': 'a@text',
+          'chapterUrl': 'a@href',
+        },
+        'ruleContent': {
+          'content': r'''@js:
+        const target=java.webViewGetSource(result,baseUrl,
+          "document.querySelector('button').click()",'.*/payload/(first|second)',true,25);
+        java.ajax(target)''',
+        },
+      });
+      final visited = <String>[];
+      await _verifySelectorDownload(host, source, (req) async {
+        final res = req.response;
+        final path = req.uri.path;
+        visited.add(path);
+        res.headers.contentType = ContentType.html;
+        switch (path) {
+          case '/search':
+            res.write('<li><a>春秋</a></li>');
+          case '/to-book':
+            res.statusCode = 302;
+            res.headers.set(HttpHeaders.locationHeader, '/book');
+          case '/book':
+            res.write(
+              '''<p>故事简介</p><a href="/premature">目录</a>
+            <script>setTimeout(()=>{document.querySelector('a').href='/catalog'},250)</script>''',
+            );
+          case '/catalog':
+            res.write(
+              '<li><a href="/first">第一章</a></li><li><a href="/second">第二章</a></li>',
+            );
+          case '/first':
+          case '/second':
+            res.write('''<a href="/payload/wrong">不会读取</a>
+            <button onclick="fetch('/payload$path')">正文</button>''');
+          case '/payload/first':
+            res.write('<p>第一章正文</p><p>末段</p>');
+          case '/payload/second':
+            res.write('<p>第二章正文</p><p>末段</p>');
+          default:
+            res.statusCode = 404;
+        }
+        await res.close();
+      });
+      expect(
+        visited.where((p) => p.startsWith('/payload/')),
+        unorderedEquals(['/payload/first', '/payload/second']),
+      );
+      expect(visited, isNot(contains('/premature')));
+      expect(visited, contains('/to-book'));
+    },
+  );
+
+  testWidgets(
+    'navigation captures actual actions and respects canceled clicks and event order',
+    (_) async {
+      final source = _webSource();
+      Future<String> match(String html, [String trigger = '']) async {
+        final page = await runLegadoJob(
+          LegadoJob(
+            source,
+            source.endpoint,
+            LegadoOperation.renderPage,
+            input: html,
+            web: LegadoWebOptions(
+              trigger,
+              0,
+              overrideUrlRegex: r'(?i)https://[^/]+/READ/\d+',
+            ),
+          ),
+          CancellationToken(),
+        );
+        return page.links.single;
+      }
+
+      final base = source.endpoint.origin;
+      expect(
+        await match('''<img src="/read/9"><a href="/read/1"><b>前往</b></a>
+      <script>document.querySelector('a').onclick=e=>{
+        e.preventDefault();setTimeout(()=>location.assign('/read/2'),10);
+      }</script>''', "document.querySelector('b').click()"),
+        '$base/read/2',
+      );
+      expect(
+        await match('''<script>document.location="/read/3"</script>'''),
+        '$base/read/3',
+      );
+      expect(
+        await match('''<script>location.href="/read/4"</script>'''),
+        '$base/read/4',
+      );
+      expect(
+        await match(
+          '''<meta http-equiv="refresh" content="1;url='/read/5'">''',
+        ),
+        '$base/read/5',
+      );
+      expect(
+        await match('''<script>window.location.replace('/read/6')</script>'''),
+        '$base/read/6',
+      );
+      expect(
+        await match(
+          '''<a href="/read/7" onclick="return false">取消</a>
+      <meta http-equiv="REFRESH" content="1; URL=/read/8">''',
+          "document.querySelector('a').click()",
+        ),
+        '$base/read/8',
+      );
+      await expectLater(
+        match(
+          '''<script>window.location='/read/9/trailing'</script>''',
+          "'/read/4'",
+        ),
+        throwsFormatException,
+      );
+    },
+  );
+
+  testWidgets(
+    'page events need matching authorization and cannot follow rejected navigation',
+    (_) async {
+      const host = 'webguard.fixture.example';
+      var approved = false;
+      final chapter = BookChapter('第一章', Uri.https(host, '/read'));
+      final token = CancellationToken();
+      await HttpOverrides.runWithHttpOverrides(
+        () => withPublicationCatalogue(
+          (site) async {
+            final http = MediaHttpClient();
+            try {
+              final client = LegadoBookClient(
+                DocumentClient(http),
+                allowPage: (src, uri) => approved && uri.host == host,
+              );
+              Future<String> read(String code) => client.text(
+                parseBookSourceRecord({
+                  'bookSourceName': '页面地址',
+                  'bookSourceUrl': 'https://$host/',
+                  'searchUrl': '/s',
+                  'ruleContent': {'content': '@js:$code'},
+                }),
+                chapter,
+                token,
+              );
+              const rule =
+                  r'''const a=java.webViewGetSource(null,'/page',null,'.*/chapter/1');
+          const b=java.webViewGetOverrideUrl(null,'/page',null,'.*/chapter/.*',true);
+          const c=java.webViewGetSource(null,'/page',null,'.*/chapter/2',true);
+          [a,b,c].map(x=>x.split('/').pop()).join('·')''';
+              await expectLater(read(rule), throwsFormatException);
+              expect(site.requests.map((v) => v.path), ['/read']);
+              approved = true;
+              expect(await read(rule), '1·3·2');
+              expect(
+                site.requests.where((v) => v.path == '/page'),
+                hasLength(1),
+              );
+              for (final bad in [
+                "java.webViewGetOverrideUrl(null,'/outside',null,'.*')",
+                "java.webViewGetOverrideUrl(null,'/redirect',null,'.*/never')",
+                "java.webViewGetOverrideUrl(null,'/sensitive',null,'.*')",
+                "java.webViewGetSource(null,'/bad',null,'')",
+                "java.webViewGetSource(null,'/bad',null,'.*',false,10001)",
+                "java['webViewGetOverrideUrl'](null,'/bad',null,'.*')",
+                "java.webViewGetSource(null,'https://other.example/bad',null,'.*')",
+              ]) {
+                await expectLater(read(bad), throwsFormatException);
+              }
+              await expectLater(
+                read("java.webViewGetSource(null,'/revoke',null,'.*')"),
+                throwsA(anyOf(isA<FormatException>(), isA<RequestCancelled>())),
+              );
+              expect(approved, isFalse);
+              expect(
+                site.requests.where(
+                  (v) => v.path.startsWith('/chapter/') || v.path == '/bad',
+                ),
+                isEmpty,
+              );
+            } finally {
+              http.close();
+            }
+          },
+          host: host,
+          respond: (req) async {
+            final res = req.response;
+            res.headers.contentType = ContentType.html;
+            switch (req.uri.path) {
+              case '/read':
+                res.write('<p>第一章</p>');
+              case '/page':
+                res.write(
+                  '''<img src="/chapter/1"><script>location.href="/chapter/3"</script><img src="/chapter/2">''',
+                );
+              case '/outside':
+              case '/redirect':
+              case '/sensitive':
+                res.statusCode = 302;
+                res.headers.set(
+                  HttpHeaders.locationHeader,
+                  switch (req.uri.path) {
+                    '/outside' => 'https://elsewhere.example/chapter/4',
+                    '/sensitive' => '/chapter/4?token=denied',
+                    _ => '/chapter/4',
+                  },
+                );
+              case '/revoke':
+                approved = false;
+                res.write('<img src="/chapter/5">');
+              default:
+                res.statusCode = 404;
+            }
+            await res.close();
+          },
+        ),
+        _LocalNetwork(),
+      );
+    },
+  );
+}
+
 void _legadoPageCalls() {
+  _webAddressCalls();
   testWidgets(
     'web field rules keep JSON rows, templates and page resources through offline download',
     (_) async {

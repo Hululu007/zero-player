@@ -18,10 +18,11 @@ String renderLegadoPage(
   LegadoWebOptions options,
   Map<String, String> resources, {
   required LegadoReplay replay,
+  String redirect = '',
   ({String result, List<Object?> fields})? rule,
 }) {
   final doc = html.parse(raw);
-  final pattern = options.sourceRegex.trim();
+  final pattern = options.addressPattern;
   if (pattern.length > 4096) throw const FormatException('章节资源匹配规则过长');
   final bridge = LegadoPageDom(
     uri,
@@ -29,13 +30,19 @@ String renderLegadoPage(
     resources,
     replay: replay,
     pattern: pattern.isEmpty ? null : legadoRegex(pattern, whole: true),
+    navigationOnly: options.navigation,
   );
+  if (redirect.isNotEmpty) {
+    bridge.navigate(redirect);
+    throw const FormatException('本站跳转地址与规则不匹配');
+  }
   final tags = doc.querySelectorAll(
-    pattern.isEmpty ? 'script' : LegadoPageDom.resourceSelector,
+    options.sourceRegex.isEmpty ? 'script' : LegadoPageDom.resourceSelector,
   );
   final load = doc.body?.attributes['onload'];
   final extraction = options.script;
-  if (load == null &&
+  if (!options.navigation &&
+      load == null &&
       extraction.isEmpty &&
       !tags.any((e) => e.localName == 'script')) {
     if (pattern.isEmpty) return raw;
@@ -62,7 +69,8 @@ String renderLegadoPage(
   String? result;
   try {
     result = engine.evaluateLegadoPage(
-      'const __zpEpoch=${replay.now()}, __zpLocation=$location;',
+      'const __zpEpoch=${replay.now()}, __zpLocation=$location,'
+      '__zpNavigation=${options.navigation},__zpWatch=${pattern.isNotEmpty};',
       scripts.steps,
       extraction,
       delay + 100,
@@ -79,6 +87,7 @@ String renderLegadoPage(
     rethrow;
   }
   if (bridge.failure case final Object error) throw error;
+  if (options.navigation) throw const FormatException('没有找到匹配的本站跳转地址');
   if (pattern.isNotEmpty) throw const FormatException('没有找到匹配的章节资源');
   if (result != null) return result;
   if (!bridge.changed) return raw;

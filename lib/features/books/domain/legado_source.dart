@@ -395,6 +395,14 @@ final class LegadoSource {
   late final bool callsWebView = _code.any(
     RegExp(r'\bjava\s*\.\s*webView\s*\(').hasMatch,
   );
+  late final bool callsWebSource = _code.any(
+    RegExp(r'\bjava\s*\.\s*webViewGetSource\s*\(').hasMatch,
+  );
+  late final bool callsWebNavigation = _code.any(
+    RegExp(r'\bjava\s*\.\s*webViewGetOverrideUrl\s*\(').hasMatch,
+  );
+  bool get watchesWebAddresses => callsWebSource || callsWebNavigation;
+
   static bool declaresWebView(String value) =>
       _web.hasMatch(value.replaceAll(r'\"', '"').replaceAll(r"\'", "'"));
 
@@ -429,7 +437,8 @@ final class LegadoSource {
     RegExp(r'@webjs:', caseSensitive: false).hasMatch,
   );
 
-  bool get requestsRendering => usesWebJsRules || requestsWebView;
+  bool get requestsRendering =>
+      usesWebJsRules || requestsWebView || watchesWebAddresses;
 
   late final bool requestsWebView =
       callsWebView ||
@@ -505,6 +514,9 @@ final class LegadoSource {
     }
     if (asksBrowser) {
       yield '书源可能请求打开本站网页。每次都由你确认，浏览器的登录状态不会传给书源';
+    }
+    if (watchesWebAddresses) {
+      yield '网页脚本可识别本站的公开资源或跳转地址，并交给书源规则继续读取。不会自动打开浏览器';
     }
     if (usesWebJsRules) {
       yield '网页规则会把选中的字段交给当前页面脚本处理，页面可在本站发起读取请求';

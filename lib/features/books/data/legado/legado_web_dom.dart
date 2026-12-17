@@ -21,6 +21,7 @@ final class LegadoPageDom {
     this.document,
     this.resources, {
     this.pattern,
+    this.navigationOnly = false,
     LegadoReplay? replay,
   }) : _replay = replay ?? LegadoReplay() {
     budget.checkNode(document);
@@ -33,6 +34,7 @@ final class LegadoPageDom {
   final dom.Document document;
   final Map<String, String> resources;
   final RegExp? pattern;
+  final bool navigationOnly;
   final injected = Queue<dom.Element>();
   final started = Set<dom.Element>.identity();
   int _candidateCount = 0;
@@ -46,7 +48,8 @@ final class LegadoPageDom {
     return false;
   }
 
-  void _match(Uri uri) {
+  void _match(Uri uri, {bool navigation = false}) {
+    if (navigation != navigationOnly) return;
     final expression = pattern;
     if (expression == null || uri.toString().length > 2048) return;
     if (++_candidateCount > 4096) throw const FormatException('动态页面资源过多');
@@ -57,9 +60,36 @@ final class LegadoPageDom {
     }
   }
 
+  // A navigation is only a candidate. Never visit it, even if its
+  // pattern fails, and never return a resource as a navigation or vice versa.
+  void navigate(String address) {
+    if (!navigationOnly ||
+        address.isEmpty ||
+        address.length > 2048 ||
+        address.startsWith('#') ||
+        address.contains(RegExp(r'[\x00-\x1f\\]'))) {
+      return;
+    }
+    final Uri target;
+    try {
+      target = base.resolve(address.trim());
+    } on FormatException {
+      return;
+    }
+    if (!target.isScheme('https') ||
+        !target.hasAuthority ||
+        target.userInfo.isNotEmpty ||
+        target.origin != base.origin ||
+        target.hasFragment ||
+        target == base) {
+      return;
+    }
+    _match(target, navigation: true);
+  }
+
   // Passive elements are observed, never downloaded by this bridge.
   void observe(dom.Element element) {
-    if (pattern == null) return;
+    if (pattern == null || navigationOnly) return;
     final key = switch (element.localName) {
       'img' ||
       'video' ||
@@ -207,6 +237,9 @@ final class LegadoPageDom {
         return _replay.random();
       case 'load':
         return resource(key);
+      case 'navigate':
+        navigate(key);
+        return null;
       case 'resolve':
         try {
           return base.resolve(key).toString();

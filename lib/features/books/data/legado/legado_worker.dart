@@ -354,6 +354,7 @@ final class _LegadoEvaluation {
           job.input,
           job.web!,
           job.documents,
+          redirect: job.address,
           replay: evaluator.replay,
         ),
       );

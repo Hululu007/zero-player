@@ -85,7 +85,14 @@ const legadoPageEvents = r'''
         }catch(_){}
       }
       if(!c&&!immediate){
-        try{if(target['on'+name]?.(event)===false)event.preventDefault();}catch(_){}
+        try{
+          let handler=target['on'+name];
+          if(__zpWatch&&name==='click'&&ids.has(target)&&!('onclick' in target)){
+            const inline=target.getAttribute('onclick');
+            if(inline && inline.length<=16384)handler=Function('event',inline);
+          }
+          if(typeof handler==='function'&&handler.call(target,event)===false)event.preventDefault();
+        }catch(_){}
       }
     };
     for(let i=path.length-1;i>0&&!event.cancelBubble;i--)visit(path[i],true);

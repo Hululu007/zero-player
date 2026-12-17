@@ -26,6 +26,7 @@ Future<Document> renderLegadoDocument(
   required BookRequestGuard? requestGuard,
   String? contentScript,
   bool chapterPage = false,
+  Uri? redirect,
 }) async {
   final base = input.uri;
   void check() {
@@ -38,10 +39,16 @@ Future<Document> renderLegadoDocument(
       !source.hasLegadoWeb ||
       input.bytes.length > 2 * 1024 * 1024 ||
       input.contentType?.startsWith('image/') == true) {
+    if (options.addressPattern.isNotEmpty) {
+      throw const FormatException('无法从当前网页提取地址');
+    }
     return input;
   }
   var script = options.script.isEmpty ? contentScript ?? '' : options.script;
-  final pattern = chapterPage ? source.legado!.chapterResourcePattern : '';
+  final pattern = chapterPage
+      ? source.legado!.chapterResourcePattern
+      : options.addressPattern;
+  final navigation = !chapterPage && options.navigation;
   final raw = input.legadoText;
   if (pattern.isEmpty &&
       script.isEmpty &&
@@ -58,7 +65,13 @@ Future<Document> renderLegadoDocument(
     base,
     LegadoOperation.renderPage,
     input: raw,
-    web: LegadoWebOptions(script, options.delayMs, sourceRegex: pattern),
+    address: redirect?.toString() ?? '',
+    web: LegadoWebOptions(
+      script,
+      options.delayMs,
+      sourceRegex: navigation ? '' : pattern,
+      overrideUrlRegex: navigation ? pattern : '',
+    ),
   );
   final resources = LegadoPageResources(
     network,
@@ -99,6 +112,7 @@ Future<Document> renderLegadoDocument(
           contentType: 'text/plain; charset=utf-8',
         );
       }
+      if (pattern.isNotEmpty) throw const FormatException('网页未返回匹配的地址');
       if (result.content == raw) return input;
       final data = utf8.encode(result.content);
       if (data.length > maxBytes) throw const FormatException('动态页面超过大小限制');

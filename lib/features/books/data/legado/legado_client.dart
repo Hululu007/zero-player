@@ -11,7 +11,6 @@ import '../../domain/book.dart';
 import '../../domain/book_search.dart';
 import '../../domain/legado_source.dart';
 import '../../domain/legado_reading_queries.dart';
-import '../../domain/legado_web_options.dart';
 import '../book_chapter_pages.dart';
 import '../book_mixed_content.dart';
 import 'legado_encoding.dart';

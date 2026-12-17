@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import '../../domain/legado_web_options.dart';
 import '../book_html.dart';
 import 'legado_codec_bridge.dart';
 import 'legado_java_values.dart';
@@ -26,20 +27,40 @@ final class LegadoNeedsDocument implements Exception {
     this.address,
     String html,
     String script,
-    bool cacheFirst,
-  ) : mode = 'webView',
-      batch = const [],
-      render = (
-        html: html,
-        script: script,
-        cacheFirst: cacheFirst,
-        id: sha256
-            .convert(
-              utf8.encode(jsonEncode([address, html, script, cacheFirst])),
-            )
-            .toString(),
-      );
-  final ({String html, String script, bool cacheFirst, String id})? render;
+    bool cacheFirst, {
+    String sourceRegex = '',
+    String overrideUrlRegex = '',
+    int delayMs = 0,
+  }) : mode = 'webView',
+       batch = const [],
+       render = (
+         html: html,
+         options: LegadoWebOptions(
+           script,
+           delayMs,
+           sourceRegex: sourceRegex,
+           overrideUrlRegex: overrideUrlRegex,
+         ),
+
+         cacheFirst: cacheFirst,
+         id: sha256
+             .convert(
+               utf8.encode(
+                 jsonEncode([
+                   address,
+                   html,
+                   script,
+                   cacheFirst,
+                   sourceRegex,
+                   overrideUrlRegex,
+                   delayMs,
+                 ]),
+               ),
+             )
+             .toString(),
+       );
+  final ({String html, LegadoWebOptions options, bool cacheFirst, String id})?
+  render;
   final List<String> batch;
   final String address, mode;
   bool get browser => mode == 'browser' || mode == 'awaitBrowser';
@@ -359,6 +380,12 @@ const java = (() => {
     },
     webView: (html,url,js,cacheFirst=false) =>
       request('webView',String(url??''),[String(html??''),String(js??''),!!cacheFirst]),
+    webViewGetSource: (html,url,js,pattern,cacheFirst=false,delay=0) =>
+      request('webViewGetSource',String(url??''),[String(html??''),String(js??''),!!cacheFirst,
+        String(pattern??''),Number(delay)]),
+    webViewGetOverrideUrl: (html,url,js,pattern,cacheFirst=false,delay=0) =>
+      request('webViewGetOverrideUrl',String(url??''),[String(html??''),String(js??''),!!cacheFirst,
+        String(pattern??''),Number(delay)]),
     ajax: url => request('ajax', String(Array.isArray(url) ? url[0] : url)),
     getZipStringContent: (url,path,charset='') =>
       request('zip',String(url),[String(path),String(charset),false]),
@@ -571,8 +598,31 @@ Object? _result(
     if (saved == null) throw pending;
     return method == 'browser' ? null : jsonDecode(saved);
   }
-  if (method == 'webView' && request.length == 3) {
-    if (request[2] case [String html, String script, bool cache]) {
+  if (method == 'webView' ||
+      method == 'webViewGetSource' ||
+      method == 'webViewGetOverrideUrl') {
+    if (request case [
+      _,
+      _,
+      [String html, String script, bool cache, ...final match],
+    ]) {
+      String pattern = '';
+      int delay = 0;
+      if (method != 'webView') {
+        if (match case [String expression, int ms]
+            when expression.length <= 4096 &&
+                expression.trim().isNotEmpty &&
+                !expression.contains('\x00') &&
+                ms >= 0 &&
+                ms <= 10000) {
+          pattern = expression;
+          delay = ms;
+        } else {
+          throw const FormatException('网页地址匹配规则或等待时间无效');
+        }
+      } else if (match.isNotEmpty) {
+        throw const FormatException('页面解析参数格式无效');
+      }
       if (value.length > 2048 ||
           value.contains('\x00') ||
           html.length > 2 * 1024 * 1024 ||
@@ -587,6 +637,9 @@ Object? _result(
         html,
         script.trim(),
         cache,
+        sourceRegex: method == 'webViewGetSource' ? pattern : '',
+        overrideUrlRegex: method == 'webViewGetOverrideUrl' ? pattern : '',
+        delayMs: delay,
       );
       return documents[pending.key] ?? (throw pending);
     }

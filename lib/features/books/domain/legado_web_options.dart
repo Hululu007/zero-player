@@ -3,10 +3,18 @@ import 'dart:convert';
 /// Rendering options travel with saved requests but do not change the
 /// identity of an HTTP resource already present on a shelf or in a queue.
 final class LegadoWebOptions {
-  const LegadoWebOptions(this.script, this.delayMs, {this.sourceRegex = ''});
+  const LegadoWebOptions(
+    this.script,
+    this.delayMs, {
+    this.sourceRegex = '',
+    this.overrideUrlRegex = '',
+  }) : assert(sourceRegex == '' || overrideUrlRegex == '');
 
-  // Set only by the reviewed chapter renderer, never by URL options.
-  final String sourceRegex;
+  // Address matchers come only from a reviewed page call or chapter
+  // renderer. Never persist them or accept them as request options.
+  final String sourceRegex, overrideUrlRegex;
+  bool get navigation => overrideUrlRegex.isNotEmpty;
+  String get addressPattern => navigation ? overrideUrlRegex : sourceRegex;
   final String script;
   final int delayMs;
 
