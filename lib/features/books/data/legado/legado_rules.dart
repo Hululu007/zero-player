@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:html/dom.dart' as dom;
 import 'package:json_path/json_path.dart';
-import 'package:xpath_selector_html_parser/xpath_selector_html_parser.dart';
 
 import '../../domain/book.dart';
 import '../../domain/legado_source.dart';
@@ -17,6 +16,7 @@ import 'legado_script_budget.dart';
 import 'legado_script_codec.dart';
 import 'legado_script_dom.dart';
 import 'legado_script_text.dart';
+import 'legado_xpath.dart';
 
 final class LegadoRules {
   LegadoRules(
@@ -657,7 +657,10 @@ final class LegadoRules {
           rule.startsWith('.//') ||
           rule.startsWith('/html/') ||
           rule.startsWith('./')) {
-        return _xpath(xpath, value);
+        return selectLegadoXPath(
+          value is dom.Node ? value : parseBookHtml(_asText(value)),
+          xpath,
+        );
       }
       return [rule];
     }
@@ -855,17 +858,6 @@ Iterable<Object?> _json(String rule, Object? value, int limit) {
   return JsonPath(
     path,
   ).read(target).take(limit).expand((match) => _values(match.value));
-}
-
-Iterable<Object?> _xpath(String rule, Object? value) {
-  final node = value is dom.Node ? value : parseBookHtml(_asText(value));
-  final root = node is dom.Document ? node.documentElement : node;
-  if (root == null) return const [];
-  final result = HtmlXPath.node(
-    root,
-  ).query(rule.startsWith('.//') ? rule.substring(1) : rule);
-  if (result.attrs.any((attribute) => attribute != null)) return result.attrs;
-  return result.nodes.map((node) => node.node);
 }
 
 Iterable<Object?> _values(Object? value) => value is List ? value : [value];

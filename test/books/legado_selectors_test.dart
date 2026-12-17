@@ -25,6 +25,108 @@ Future<LegadoPage> parse(BookSource s, LegadoOperation op, String input) =>
 
 void main() {
   test(
+    'XPath search fields run against each row, even for relative paths',
+    () async {
+      final s = source(
+        search: {
+          'bookList': '@XPath://div[@class="row" and position()>1]',
+          'name': '@XPath:div[2]/div/h3/a/@title',
+          'bookUrl': '@XPath:div[2]/div/h3/a/@href',
+          'author': '@XPath:div[2]/div/span[2]/text()',
+        },
+      );
+      final page = await parse(
+        s,
+        LegadoOperation.books,
+        '''
+      <div class="row">表头</div>
+      <div class="row"><div></div><div><div><h3><a title="甲" href="/a">更多</a></h3><span>作者</span><span>一</span></div></div></div>
+      <div class="row"><div></div><div><div><h3><a title="乙" href="/b">更多</a></h3><span>作者</span><span>二</span></div></div></div>''',
+      );
+      expect(page.books.map((b) => (b.uri.path, b.title, b.author)), [
+        ('/a', '甲', '一'),
+        ('/b', '乙', '二'),
+      ]);
+    },
+  );
+  test(
+    'XPath axis and child predicates skip latest chapters without truncating the catalog',
+    () async {
+      const html =
+          '''<div id="list"><dl><dt>最新</dt><dd><a href="/3">第三章</a></dd>
+      <dt>目录</dt><dd><a href="/1">第一章</a></dd><dd><a href="/2">第二章</a></dd><dd><a href="/3">第三章</a></dd></dl></div>
+      <ul><li><span>1</span><a href="/1">第一章</a></li><li><a href="/2">第二章</a></li></ul>''';
+      for (final selector in [
+        '//*[@id="list"]//dt[2]/following-sibling::dd/a',
+        '//*[@class="missing"]/li/a||//dt[-1]/following-sibling::dd/a',
+        '//dt[last()]/following-sibling::dd/a',
+      ]) {
+        final s = source(
+          toc: {
+            'chapterList': selector,
+            'chapterUrl': '//@href',
+            'chapterName': 'text',
+          },
+        );
+        final page = await parse(s, LegadoOperation.toc, html);
+        expect(page.chapters.map((c) => c.uri.path), ['/1', '/2', '/3']);
+        final r = LegadoRules(s, s.endpoint, html);
+        expect(r.field('//li[span]/a/@href', r.root), '/1');
+        expect(
+          r.field(
+            '/html/body/ul/li[position()>1 and position() < 3]/a/text()',
+            r.root,
+          ),
+          '第二章',
+        );
+        expect(r.field('//dt[last()-1]/text()', r.root), '最新');
+      }
+    },
+  );
+  test(
+    'XPath text nodes retain document order without ancestor duplicates',
+    () async {
+      final s = source(
+        content: {
+          'content': '//article//text()',
+          'nextContentUrl':
+              '//a[text()="下一页"]/../following-sibling::li/a/@href',
+        },
+      );
+      const html = '''<article>上<p>甲<b>乙</b>丙</p>下</article>
+      <ul><li><a>下一页</a></li><li><a href="/p/2">第二页</a></li></ul>''';
+      final r = LegadoRules(s, s.endpoint, html);
+      expect(r.field('//p/text()', r.root), '甲\n丙');
+      expect(r.field('//p/text()[2]', r.root), '丙');
+      expect(r.field('//article//text()', r.root), '上\n甲\n乙\n丙\n下');
+      expect(r.field('//article//text()[2]', r.root), '丙\n下');
+      expect(r.field('//p/../p/b/text()', r.root), '乙');
+      final body = await parse(s, LegadoOperation.content, html);
+      expect(body.content, '上\n\n甲\n\n乙\n\n丙\n\n下');
+      expect(body.links, ['/p/2']);
+    },
+  );
+  test('XPath previous sibling positions count from the reader navigation', () {
+    final s = source();
+    final r = LegadoRules(
+      s,
+      s.endpoint,
+      '''
+      <div><p>正文</p></div><div>工具栏</div><div>广告</div>
+      <section><ul><li><a>下一页</a></li></ul></section>
+      <select><option selected value="/1">一</option><option value="/2">二</option></select>''',
+    );
+    expect(
+      r.field(
+        '//a[text()="下一页"]/../../../preceding-sibling::div[3]@html',
+        r.root,
+      ),
+      '<div><p>正文</p></div>',
+    );
+    expect(r.field('//select/option[not(@selected)]/@value', r.root), '/2');
+  });
+
+  test(
     'bare Open Graph metadata works for a direct search detail page',
     () async {
       final s = source(
