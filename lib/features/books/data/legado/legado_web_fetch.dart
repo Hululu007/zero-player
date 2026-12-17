@@ -10,6 +10,7 @@ import 'legado_script.dart';
 import 'legado_rate.dart';
 import 'legado_replay.dart';
 import 'legado_web_dom.dart';
+import 'legado_web_ready.dart';
 import 'legado_worker.dart';
 
 /// Render only an already authorized response. Subresources go back through
@@ -27,6 +28,7 @@ Future<Document> renderLegadoDocument(
   String? contentScript,
   bool chapterPage = false,
   Uri? redirect,
+  LegadoWebTarget? target,
 }) async {
   final base = input.uri;
   void check() {
@@ -66,6 +68,7 @@ Future<Document> renderLegadoDocument(
     LegadoOperation.renderPage,
     input: raw,
     address: redirect?.toString() ?? '',
+    webTarget: chapterPage ? LegadoWebTarget.chapter : target,
     web: LegadoWebOptions(
       script,
       options.delayMs,

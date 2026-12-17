@@ -35,6 +35,7 @@ import 'legado_script.dart';
 import 'legado_search_session.dart';
 import 'legado_subscription.dart';
 import 'legado_web_fetch.dart';
+import 'legado_web_ready.dart';
 import 'legado_worker.dart';
 import 'legado_zip.dart';
 import 'legado_ttf.dart';
@@ -384,6 +385,7 @@ final class LegadoBookClient {
       request,
       token,
       search: session,
+      webTarget: discovery ? LegadoWebTarget.explore : LegadoWebTarget.search,
       formRedirect:
           identical(source, site) &&
               session != null &&
@@ -534,6 +536,11 @@ final class LegadoBookClient {
               next,
               token,
               page: index + offset + (separateToc ? 0 : 1),
+              webTarget: !textCatalog
+                  ? null
+                  : index + offset == 0
+                  ? LegadoWebTarget.details
+                  : LegadoWebTarget.catalog,
               book: book,
               maxBytes: articles
                   ? 2 * 1024 * 1024
@@ -1290,41 +1297,6 @@ final class LegadoBookClient {
     }
   }
 
-  // An extra chapter site has no general request capability. A stored
-  // reference, a redirect or a script cannot turn it into another endpoint.
-  Future<Document> _fetchChapter(
-    BookSource source,
-    Uri target,
-    CancellationToken token,
-    BookRequestGuard? guard,
-  ) async {
-    void check(Uri address) {
-      token.check();
-      if (address != target ||
-          source.legado?.chapterSite?.accepts(address) != true ||
-          allowChapter?.call(source, address) != true) {
-        throw const FormatException('请在书源管理中确认正文站点');
-      }
-      guard?.call(address, null);
-    }
-
-    check(target);
-    if (source.legado!.concurrentRate != null) {
-      await waitForLegadoRate(network, source, token);
-      check(target);
-    }
-    final document = await network.get(
-      target,
-      cancellation: token,
-      maxBytes: 2 * 1024 * 1024,
-      networkTimeout: const Duration(seconds: 12),
-      validateTarget: check,
-      mapRedirect: (_) => throw const FormatException('独立正文站不能跳转'),
-    );
-    check(document.uri);
-    return document;
-  }
-
   Future<Document> _fetch(
     BookSource source,
     LegadoRequest request,
@@ -1333,6 +1305,7 @@ final class LegadoBookClient {
     bool allowRedirects = true,
     bool media = false,
     bool chapterPage = false,
+    LegadoWebTarget? webTarget,
     String query = '',
     int page = 1,
     Book? book,
@@ -1487,6 +1460,7 @@ final class LegadoBookClient {
       maxBytes: maxBytes,
       allowResources: allowRedirects,
       chapterPage: chapterPage,
+      target: webTarget,
       contentScript: chapterPage ? source.legado!.rules['contentWebJs'] : null,
       allowed: allowed,
       requestGuard: requestGuard,

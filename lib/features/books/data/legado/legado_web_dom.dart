@@ -158,7 +158,8 @@ final class LegadoPageDom {
   final _handles = Map<dom.Node, int>.identity();
   Object? failure;
   int _calls = 0;
-  bool changed = false;
+  int revision = 0;
+  bool get changed => revision != 0;
 
   int handle(dom.Node node) => _handles.putIfAbsent(node, () {
     if (_nodes.length >= 16384) throw const FormatException('动态页面节点过多');
@@ -352,6 +353,8 @@ final class LegadoPageDom {
         if (before != null && before.parentNode != el) return false;
         _insert(el, child, before);
         _added(child, scripts: true);
+      case 'writeLimit':
+        throw const FormatException('动态页面写入次数或内容超过限制');
       case 'write':
         final target = el?.parentNode;
         final parent = target is dom.Element && target.localName != 'head'
@@ -390,7 +393,7 @@ final class LegadoPageDom {
       default:
         throw const FormatException('不支持该动态页面操作');
     }
-    changed = true;
+    revision++;
     return true;
   }
 

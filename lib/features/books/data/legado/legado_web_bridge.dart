@@ -11,7 +11,24 @@ const legadoPageBridge =
 const __zpPage = (()=>{
   const send = globalThis.sendMessage, stringify=JSON.stringify, parse=JSON.parse;
   delete globalThis.sendMessage;
+  // Adjacent document.write calls form a single HTML stream. Flush before
+  // a DOM read/mutation or a microtask checkpoint so new nodes are visible.
+  let writes=[],writeCount=0,writeSize=0;
+  const flushWrites=()=>{
+    if(!writes.length)return;
+    const html=writes.join('');
+    writes=[];
+    change(wrap(active??0),'write',html);
+  };
+  const write=html=>{
+    if(++writeCount>4096 || (writeSize+=html.length)>2097152){
+      call('writeLimit');
+    }
+    if(!writes.length)microtask(flushWrites);
+    writes.push(html);
+  };
   const call = (name,id=0,a=null,b=null) => {
+    flushWrites();
     const data=stringify([name,id,a,b]);
     if(data.length>2097152) throw Error('Page operation too large');
     const reply=send('legado',data);
@@ -114,8 +131,8 @@ const __zpPage = (()=>{
     getElementById:id=>wrap(call('id',0,String(id))),
     createElement:tag=>wrap(call('element',0,String(tag))),
     createTextNode:v=>wrap(call('textNode',0,String(v))),
-    write:(...args)=>change(wrap(active??0),'write',args.join('')),
-    writeln:(...args)=>change(wrap(active??0),'write',args.join('')+'\n'),
+    write:(...args)=>write(args.join('')),
+    writeln:(...args)=>write(args.join('')+'\n'),
     location:loc,URL:loc.href,baseURI:loc.href,referrer:'',defaultView:globalThis
   });
   Object.defineProperties(doc,{
@@ -156,7 +173,7 @@ const __zpPage = (()=>{
   setupNavigation();
   return Object.freeze({
     enter(id){active=id||null;},
-    leave(){active=null;},
+    leave(){flushWrites();active=null;},
     loaded(id,success){
       active=null;
       const el=wrap(id);

@@ -16,4 +16,5 @@ String? evaluateLegadoPage(
   String Function(Object?) handle,
   bool Function() failed, {
   String? ruleSetup,
+  bool Function()? ready,
 }) => throw const FormatException('动态页面需要应用中的 QuickJS 引擎');

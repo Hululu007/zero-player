@@ -1,6 +1,41 @@
 part of 'legado_client.dart';
 
 extension _LegadoChapterPages on LegadoBookClient {
+  // An extra chapter site has no general request capability. A stored
+  // reference, a redirect or a script cannot turn it into another endpoint.
+  Future<Document> _fetchChapter(
+    BookSource source,
+    Uri target,
+    CancellationToken token,
+    BookRequestGuard? guard,
+  ) async {
+    void check(Uri address) {
+      token.check();
+      if (address != target ||
+          source.legado?.chapterSite?.accepts(address) != true ||
+          allowChapter?.call(source, address) != true) {
+        throw const FormatException('请在书源管理中确认正文站点');
+      }
+      guard?.call(address, null);
+    }
+
+    check(target);
+    if (source.legado!.concurrentRate != null) {
+      await waitForLegadoRate(network, source, token);
+      check(target);
+    }
+    final document = await network.get(
+      target,
+      cancellation: token,
+      maxBytes: 2 * 1024 * 1024,
+      networkTimeout: const Duration(seconds: 12),
+      validateTarget: check,
+      mapRedirect: (_) => throw const FormatException('独立正文站不能跳转'),
+    );
+    check(document.uri);
+    return document;
+  }
+
   Future<String> _readPages(
     BookSource source,
     BookChapter chapter,
@@ -156,6 +191,9 @@ extension _LegadoChapterPages on LegadoBookClient {
         document.legadoText,
         page: page,
       );
+      if (next.web != null && legadoLoadingMessage(result.content)) {
+        throw const FormatException('网页仍在加载正文，请稍后重试');
+      }
       if (result.content.isEmpty) {
         throw const FormatException('Legado 规则未提取到正文');
       }

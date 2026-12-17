@@ -99,6 +99,7 @@ String? evaluateLegadoPage(
   String Function(Object?) handle,
   bool Function() failed, {
   String? ruleSetup,
+  bool Function()? ready,
 }) {
   final runtime = _newRuntime(page: true);
   final logging = FlutterQjsLogger.enabled;
@@ -171,14 +172,21 @@ String? evaluateLegadoPage(
     }
     // A repeating interval shares one task budget across extraction retries.
     var tasks = 0;
-    void advance(int limit) {
-      while (runtime.evaluateJson('__zpPage.advance($limit,${tasks < 128})') ==
+    bool tick(int limit) {
+      check();
+      if (runtime.evaluateJson('__zpPage.advance($limit,${tasks < 128})') !=
           true) {
-        if (tasks >= 128) throw const FormatException('动态页面定时任务超过限制');
-        tasks++;
-        drain();
-        execute();
+        return false;
       }
+      if (tasks >= 128) throw const FormatException('动态页面定时任务超过限制');
+      tasks++;
+      drain();
+      execute();
+      return true;
+    }
+
+    void advance(int limit) {
+      while (tick(limit)) {}
       check();
     }
 
@@ -195,7 +203,16 @@ String? evaluateLegadoPage(
       advance(delay + 10000);
       return null;
     }
-    if (extract.isEmpty) return null;
+    if (extract.isEmpty) {
+      // For an ordinary webView the browser load event can precede the
+      // site's actual book list or text. Pump only existing virtual tasks,
+      // stopping at the first usable selection. No real-time polling.
+      if (ready != null) {
+        while (tasks < 128 && !ready() && tick(10000)) {}
+        check();
+      }
+      return null;
+    }
     // Legado polls an expression that initially returns null while the page
     // loads. Advance virtual time only. All retries share the same budgets.
     var at = delay;

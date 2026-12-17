@@ -10,6 +10,7 @@ import '../../domain/book.dart';
 import '../../domain/legado_source.dart';
 import '../../domain/legado_web_options.dart';
 import 'legado_web_page.dart';
+import 'legado_web_ready.dart';
 import 'legado_web_dom.dart';
 import '../book_chapter_pages.dart';
 import '../book_html.dart';
@@ -62,6 +63,7 @@ final class LegadoJob {
     this.input = '',
     this.cleanupText,
     this.web,
+    this.webTarget,
     this.address = '',
     this.query = '',
     this.page = 1,
@@ -81,6 +83,7 @@ final class LegadoJob {
   final Uri uri;
   final LegadoOperation operation;
   final LegadoWebOptions? web;
+  final LegadoWebTarget? webTarget;
   final String input, address, query, volume;
   final String? cleanupText;
   final int page;
@@ -98,6 +101,7 @@ final class LegadoJob {
     input: input,
     cleanupText: cleanupText,
     web: web,
+    webTarget: webTarget,
     address: address,
     query: query,
     page: page,
@@ -355,6 +359,8 @@ final class _LegadoEvaluation {
           job.web!,
           job.documents,
           redirect: job.address,
+          target: job.webTarget,
+          rules: rules,
           replay: evaluator.replay,
         ),
       );

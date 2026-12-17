@@ -192,6 +192,7 @@ extension _LegadoLookup on LegadoBookClient {
           page: 1,
           book: book,
           maxBytes: bookChapterCatalogPageBytes,
+          webTarget: LegadoWebTarget.details,
           requestGuard: guard,
           lookup: lookup,
         );
@@ -261,6 +262,7 @@ extension _LegadoLookup on LegadoBookClient {
             token,
             book: book,
             requestGuard: requestGuard,
+            webTarget: LegadoWebTarget.details,
             lookup: lookup,
           );
     } on RemoteFailure catch (failure) {

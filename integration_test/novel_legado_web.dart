@@ -21,6 +21,7 @@ BookSource _webSource() {
 }
 
 void _webRequestOptions() {
+  _webPageReadiness();
   testWidgets(
     'reviewed request and response scripts persist when downloading chapters',
     (_) async {
@@ -662,6 +663,228 @@ void _webPages() {
       } finally {
         await temp.delete();
       }
+    },
+  );
+}
+
+// Selector shapes from aoaostar's b778fe6b collection. Responses are local
+// and contain neither a third-party script nor a real site address.
+void _webPageReadiness() {
+  testWidgets('a loading message cannot be downloaded as a complete chapter', (
+    _,
+  ) async {
+    const host = 'loading.fixture.example';
+    final source = parseBookSourceRecord({
+      'bookSourceName': '待加载',
+      'bookSourceUrl': 'https://$host/',
+      'searchUrl': '/s',
+      'ruleToc': {
+        'chapterList': 'li',
+        'chapterName': 'a@text',
+        'chapterUrl': r"a@href##$##,{'webView': true}",
+      },
+      'ruleContent': {
+        'content': '.con@html',
+        'nextContentUrl': r"text.下一页@href##$##,{'webView': true}",
+      },
+    });
+    await HttpOverrides.runWithHttpOverrides(
+      () => withPublicationCatalogue(
+        (site) async {
+          final http = MediaHttpClient();
+          try {
+            final client = LegadoBookClient(
+              DocumentClient(http),
+              allowPage: (s, url) => url.host == host,
+            );
+            Future<String> read(String path) {
+              final url = Uri.https(host, path);
+              return client.text(
+                source,
+                BookChapter('第一章', url, request: '$url,{"webView":true}'),
+                CancellationToken(),
+              );
+            }
+
+            for (final path in ['/unfinished', '/first']) {
+              await expectLater(
+                read(path),
+                throwsA(
+                  isA<FormatException>().having(
+                    (e) => e.message,
+                    'loading',
+                    contains('仍在加载'),
+                  ),
+                ),
+              );
+            }
+            expect(await read('/story'), '正在加载，请稍候。屏幕上的字消失了。');
+            expect(site.requests.map((r) => r.path), [
+              '/unfinished',
+              '/first',
+              '/second',
+              '/story',
+            ]);
+          } finally {
+            http.close();
+          }
+        },
+        host: host,
+        respond: (req) async {
+          final r = req.response;
+          r.headers.contentType = ContentType.html;
+          r.write(switch (req.uri.path) {
+            '/first' => '<div class="con">第一页</div><a href="/second">下一页</a>',
+            '/story' =>
+              '''<div class="con">正在加载，请稍候。屏幕上的字消失了。</div>
+           <script>setTimeout(()=>fetch("/should-not-run"),1300)</script>''',
+            _ =>
+              '''<div class="con">正在加载，请稍候…</div>
+           <script>setTimeout(()=>fetch("/beyond-limit"),11000)</script>''',
+          });
+          await r.close();
+        },
+      ),
+      _LocalNetwork(),
+    );
+  });
+
+  testWidgets(
+    'consecutive document writes produce one searchable item and preserve paging',
+    (_) async {
+      const host = 'written.fixture.example';
+      final source = parseBookSourceRecord({
+        'bookSourceName': '分段写入',
+        'bookSourceUrl': 'https://$host',
+        'searchUrl': r'/s?q={{key}},{"webView": true}',
+        'ruleSearch': {
+          'bookList': '.item',
+          'name': 'a.1@text',
+          'bookUrl': 'a.1@href',
+          'author': 'span@text',
+          'intro': 'dd@text',
+        },
+        'ruleBookInfo': {
+          'intro': r'[property$=description]@content',
+          'tocUrl': r'{{$.}}list.html',
+        },
+        'ruleToc': {
+          'chapterList': 'dl@dd!0',
+          'chapterName': 'a@text',
+          'chapterUrl': 'a@href',
+        },
+        'ruleContent': {
+          'content': '#chaptercontent@html',
+          'nextContentUrl': 'text.下一@href',
+          'replaceRegex': r'##（.*阅读模式.*）|请收藏.*com',
+        },
+      });
+      final paths = <String>[];
+      await _verifySelectorDownload(host, source, (req) async {
+        final response = req.response;
+        paths.add(req.uri.path);
+        response.headers.contentType = ContentType.html;
+        final body = switch (req.uri.path) {
+          '/s' =>
+            '''<body><script>
+          document.write('<dl class="it');
+          document.writeln('em"><dt>');
+          document.write('<a href="/cover">封面</a>');
+          document.write('<a href="/book/28/">春秋</a>');
+          document.write('</dt><dd>节选</dd></dl>');
+          document.querySelector('dd').textContent='已加载';
+        </script></body>''',
+          '/book/28/' => '<meta property="og:description" content="故事简介">',
+          '/book/28/list.html' =>
+            '<dl><dd>目录</dd><dd><a href="/first">第一章</a></dd><dd><a href="/second">第二章</a></dd></dl>',
+          '/first' =>
+            '<div id="chaptercontent">第一章正文</div><a href="/more">下一页</a><a href="/second">下一章</a>',
+          '/more' =>
+            '<div id="chaptercontent">末段</div><a href="/never">下一章</a>',
+          '/second' => '<div id="chaptercontent"><p>第二章正文</p><p>末段</p></div>',
+          _ => null,
+        };
+        if (body == null) {
+          response.statusCode = 404;
+        } else {
+          response.write(body);
+        }
+        await response.close();
+      });
+      expect(paths, isNot(contains('/never')));
+      expect(paths, isNot(contains('/cover')));
+      expect(paths.where((p) => p == '/more'), hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'ordinary webView waits for selected fields before saving a delayed chapter',
+    (_) async {
+      const host = 'late.fixture.example';
+      final source = parseBookSourceRecord({
+        'bookSourceName': '动态网页',
+        'bookSourceUrl': 'https://$host',
+        'searchUrl': r'/search?keys={{key}},{"webView": true}',
+        'ruleSearch': {
+          'bookList': '.booklist',
+          'name': '.title@text',
+          'bookUrl': r"a@href##$##,{'webView': true}",
+          'author': '.author@text',
+        },
+        'ruleBookInfo': {
+          'intro': r'[property$=description]@content',
+          'name': r'[property$=book_name]@content',
+          'tocUrl': r"text.完整章节列表@href##$##,{'webView': true}",
+        },
+        'ruleToc': {
+          'chapterList': '#chapterlist@p!0:-1',
+          'chapterName': 'a@text',
+          'chapterUrl': r"a@href##$##,{'webView': true}",
+        },
+        'ruleContent': {'content': '#chaptercontent@html'},
+      });
+      final paths = <String>[];
+      await _verifySelectorDownload(host, source, (req) async {
+        final res = req.response;
+        paths.add(req.uri.path);
+        res.headers.contentType = ContentType.html;
+        const tail = '<script>setTimeout(()=>fetch("/late"),7000)</script>';
+        final body = switch (req.uri.path) {
+          '/search' =>
+            '''<div class="booklist"><a><b class="title"></b></a></div>
+          <script>setTimeout(()=>document.querySelector('.title').textContent="春秋",1350);
+          setTimeout(()=>document.querySelector('a').href='/book',1800);</script>$tail''',
+          '/book' =>
+            '''<meta property="og:novel:book_name" content="春秋">
+          <meta property="og:description" content="故事简介">
+          <a>完整章节列表</a>
+          <script>setTimeout(()=>document.querySelector('a').href='/index',2120);</script>$tail''',
+          '/index' =>
+            '''<div id="chapterlist"><p>最新章节</p><p>目录</p></div>
+          <script>setTimeout(()=>document.querySelector('#chapterlist').innerHTML=
+          '<p>目录</p><p><a href="/first">第一章</a></p><p><a href="/second">第二章</a></p><p>末页</p>',3050);</script>$tail''',
+          '/first' || '/second' =>
+            '''<div id="chaptercontent"><p>正在加载，请稍候…</p></div>
+          <script>setTimeout(async ()=>{
+            const reply=await fetch('/text${req.uri.path}');
+            document.getElementById('chaptercontent').innerHTML=await reply.text();
+          }, 2600);</script>$tail''',
+          '/text/first' => '<p>第一章正文</p><p>末段</p>',
+          '/text/second' => '<p>第二章正文</p><p>末段</p>',
+          _ => null,
+        };
+        if (body == null) {
+          res.statusCode = 404;
+        } else {
+          res.write(body);
+        }
+        await res.close();
+      });
+      expect(paths, isNot(contains('/late')));
+      expect(
+        paths.where((p) => p.startsWith('/text/')),
+        unorderedEquals(['/text/first', '/text/second']),
+      );
     },
   );
 }

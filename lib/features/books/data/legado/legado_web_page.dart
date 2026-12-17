@@ -9,6 +9,7 @@ import 'legado_script_stub.dart'
 import 'legado_rules.dart' show legadoRegex;
 import 'legado_replay.dart';
 import 'legado_web_dom.dart';
+import 'legado_web_ready.dart';
 
 /// This runs in the existing killable worker. It has no connection to a
 /// browser profile. Document requests are replayed by the guarded client.
@@ -19,6 +20,8 @@ String renderLegadoPage(
   Map<String, String> resources, {
   required LegadoReplay replay,
   String redirect = '',
+  LegadoWebTarget? target,
+  Map<String, String> rules = const {},
   ({String result, List<Object?> fields})? rule,
 }) {
   final doc = html.parse(raw);
@@ -66,6 +69,17 @@ String renderLegadoPage(
   final delay = options.delayMs == 0 && options.script.isEmpty
       ? 900
       : options.delayMs;
+  final ready = options.delayMs == 0 && extraction.isEmpty && pattern.isEmpty
+      ? legadoWebReady(target, rules, doc)
+      : null;
+  var checkedRevision = -1;
+  bool loaded() {
+    // An interval doing no DOM work cannot make a missing field appear.
+    if (checkedRevision == bridge.revision) return false;
+    checkedRevision = bridge.revision;
+    return ready!();
+  }
+
   String? result;
   try {
     result = engine.evaluateLegadoPage(
@@ -77,6 +91,7 @@ String renderLegadoPage(
       pattern.isNotEmpty,
       bridge.call,
       () => bridge.failure != null,
+      ready: ready == null ? null : loaded,
       ruleSetup: rule == null
           ? null
           : 'globalThis.result=${jsonEncode(rule.result)};'
