@@ -1,11 +1,12 @@
 import 'package:html/dom.dart' as dom;
 
 import 'legado_rule_tokens.dart';
+import 'legado_jsoup_text.dart';
 
 typedef _Test = bool Function(dom.Element);
 
 final _extended = RegExp(
-  r':(?:has|not|contains(?:Own)?|matches(?:Own)?|eq|lt|gt|nth-(?:last-)?(?:of-type|child))\(|:(?:first|last|only)-of-type\b|:(?:first|last)(?![\w-])|\[\s*@?[\w-]+\s*[~!^$*]?=',
+  r':(?:has|not|(?:contains|matches)(?:Whole(?:Own)?Text|Own)?|eq|lt|gt|nth-(?:last-)?(?:of-type|child))\(|:(?:first|last|only)-of-type\b|:(?:first|last)(?![\w-])|\[\s*@?[\w-]+\s*[~!^$*]?=',
   caseSensitive: false,
 );
 
@@ -208,14 +209,16 @@ final class _Query {
       return parents.contains;
     }
     if (name.startsWith('matches') || name.startsWith('contains')) {
-      final own = name.endsWith('own');
+      final own = name.contains('own');
+      final whole = name.contains('whole');
       final regex = name.startsWith('matches') ? _pattern(arg) : null;
-      final term = _unquote(arg).toLowerCase();
+      final term = _unquote(arg);
       return (e) {
-        final value = own
-            ? e.nodes.whereType<dom.Text>().map((n) => n.data).join(' ')
-            : e.text;
-        return regex?.hasMatch(value) ?? value.toLowerCase().contains(term);
+        final value = legadoElementText(e, own: own, whole: whole);
+        return regex?.hasMatch(value) ??
+            (whole
+                ? value.contains(term)
+                : value.toLowerCase().contains(term.toLowerCase()));
       };
     }
     return _ordinal(name, arg);

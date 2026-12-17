@@ -2,6 +2,35 @@ part of 'novel_legado_native_test.dart';
 
 void _legadoJsoup() {
   testWidgets(
+    'Jsoup and java.getString agree on normalized text and retain raw TextNodes',
+    (_) async {
+      final source = parseBookSourceRecord({
+        'bookSourceName': '分段文字',
+        'bookSourceUrl': 'https://catalogue.fixture.example',
+        'ruleContent': {
+          'content': r'''@js:
+        const e=org.jsoup.Jsoup.parse(src).selectFirst("article");
+        const parts=e.textNodes();
+        if (parts.size()!==3 || parts.get(0).getWholeText()!=="甲  乙") throw Error("textNodes");
+        if (e.wholeOwnText()!=="甲  乙\n丙戊" || e.wholeText()!=="甲  乙\n丙丁戊") throw Error("wholeText");
+        [e.text(),e.ownText(),java.getString("article@text"),java.getString("article@textNodes").split("\n").join("/")].join("|")
+      ''',
+        },
+      });
+      final page = await runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.content,
+          input: '<article>甲  乙<br>丙<b>丁</b>戊</article>',
+        ),
+        CancellationToken(),
+      );
+      expect(page.content, '甲 乙 丙丁戊|甲 乙 丙戊|甲 乙 丙丁戊|甲 乙/丙/戊');
+    },
+  );
+
+  testWidgets(
     'JS replacement templates keep metacharacters in the chapter title as data',
     (_) async {
       final source = parseBookSourceRecord({

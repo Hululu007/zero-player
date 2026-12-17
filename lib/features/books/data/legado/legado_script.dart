@@ -202,6 +202,8 @@ const java = (() => {
       toJSON:()=>v, toString:outerHtml, valueOf:outerHtml, outerHtml,
       get length(){return outerHtml().length},
       text:(...args)=>content('text',args), ownText:()=>read('ownText'), html:(...args)=>content('html',args),
+      wholeText:()=>read('wholeText'), wholeOwnText:()=>read('wholeOwnText'),
+      getWholeText:()=>read('wholeText'), textNodes:()=>revive(read('textNodes')),
       attr:name=>read('attr:'+name), id:()=>read('attr:id'),
       className:()=>read('attr:class'), tagName:()=>read('tag'),
       hasClass:name=>obj.className().split(/\s+/).includes(String(name)),

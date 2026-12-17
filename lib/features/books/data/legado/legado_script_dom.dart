@@ -2,6 +2,7 @@ import 'package:html/dom.dart' as dom;
 
 import '../book_html.dart';
 import 'legado_jsoup.dart';
+import 'legado_jsoup_text.dart';
 import 'legado_script_budget.dart';
 
 /// Per-evaluation references preserve parent/sibling relationships and avoid
@@ -117,10 +118,19 @@ final class LegadoScriptDom {
       if (rule == 'body') return encode(target.body);
       if (rule == 'head') return encode(target.head);
       if (rule == 'title') {
-        return target.querySelector('title')?.text.trim() ?? '';
+        final title = target.querySelector('title');
+        return title == null ? '' : legadoElementText(title);
       }
     }
     if (rule == 'children') return encode(target.children);
+    if (rule == 'textNodes') {
+      return encode(
+        target.nodes
+            .whereType<dom.Text>()
+            .take(LegadoScriptBudget.maxNodes + 1)
+            .toList(),
+      );
+    }
     if (target is dom.Element) {
       if (rule == 'next') return encode(target.nextElementSibling);
       if (rule == 'prev') return encode(target.previousElementSibling);
@@ -145,8 +155,11 @@ final class LegadoScriptDom {
     }
     budget.checkNode(target);
     return switch (rule) {
-      'text' => (target.text ?? '').trim(),
-      'ownText' => plainBookText(target, own: true),
+      'text' => legadoElementText(target),
+      'ownText' => legadoElementText(target, own: true),
+      'wholeText' => legadoElementText(target, whole: true),
+      'wholeOwnText' => legadoElementText(target, whole: true, own: true),
+      'outerHtml' when target is dom.Text => target.data,
       'html' when target is dom.Element => target.innerHtml,
       'outerHtml' when target is dom.Element => target.outerHtml,
       'html' || 'outerHtml' when target is dom.Document => target.outerHtml,

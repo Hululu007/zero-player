@@ -13,6 +13,7 @@ import 'package:zero_player/features/books/data/legado/legado_worker.dart';
 
 void main() {
   _scriptDomTests();
+  _textTests();
   final doc = parseBookHtml(
     '<ul>${List.generate(6, (i) => '<li>$i</li>').join()}</ul>',
   );
@@ -178,6 +179,68 @@ void _scriptDomTests() {
       );
       expect(actual, contains('ignored.replace(/{{b}}/)'));
       expect(actual, isNot(contains('字/号')));
+    },
+  );
+}
+
+void _textTests() {
+  test(
+    'Jsoup label boundaries, own text and direct text nodes follow the same extraction rules',
+    () {
+      // Compared with org.jsoup 1.23.2 (the Legado dependency).
+      for (final (input, text, own, nodes) in [
+        ('上<span>内</span>下<span>末</span>尾', '上内下末尾', '上下尾', '上\n下\n尾'),
+        ('甲  乙 <b>丙</b>  丁  ', '甲 乙 丙 丁', '甲 乙 丁', '甲 乙\n丁'),
+        ('<p>第一</p><p>第二</p><br>第三', '第一 第二 第三', '第三', '第三'),
+        ('首<br>次<br/><em>结尾</em>末', '首 次 结尾末', '首 次 末', '首\n次\n末'),
+        ('首<div>第<i>一</i></div>末<span>内文</span>', '首 第一 末内文', '首末', '首\n末'),
+        (
+          '甲<!--comment-->乙<br>丙<span>丁</span> 戊',
+          '甲乙 丙丁 戊',
+          '甲乙 丙 戊',
+          '甲\n乙\n丙\n戊',
+        ),
+        (
+          '头&nbsp; \n &nbsp;顶\u3000\u3000字\u200b\u00ad符尾',
+          '头 顶　　字符尾',
+          '头 顶　　字符尾',
+          '头 顶　　字符尾',
+        ),
+        ('甲\n\n乙 \t 丙  \r\n丁\u00a0戊', '甲 乙 丙 丁 戊', '甲 乙 丙 丁 戊', '甲 乙 丙 丁 戊'),
+      ]) {
+        final page = parseBookHtml('<section>$input</section>');
+        String field(String suffix) =>
+            selectLegadoCss(page, 'section@$suffix', list: false).single
+                as String;
+        expect(field('text'), text, reason: input);
+        expect(field('ownText'), own, reason: input);
+        expect(field('textNodes'), nodes, reason: input);
+      }
+    },
+  );
+
+  test(
+    'contains and matches share normalized text and whole text retains raw line breaks',
+    () {
+      final page = parseBookHtml(
+        '<article>甲  乙<br>丙<span>丁</span>戊</article><pre>一  二\n  三</pre>',
+      );
+      expect(legadoCssQuery(page, 'article:contains(甲 乙 丙丁戊)'), hasLength(1));
+      expect(legadoCssQuery(page, 'article:containsOwn(甲 乙 丙戊)'), hasLength(1));
+      expect(legadoCssQuery(page, r'article:matches(^甲 乙 丙丁戊$)'), hasLength(1));
+      expect(
+        legadoCssQuery(page, r'article:matchesWholeOwnText(^甲  乙\n丙戊$)'),
+        hasLength(1),
+      );
+      expect(
+        legadoCssQuery(page, 'article:containsWholeText(甲  乙)'),
+        hasLength(1),
+      );
+      expect(legadoCssQuery(page, 'article:containsWholeText(甲 乙)'), isEmpty);
+      expect(
+        selectLegadoCss(page, 'pre@text', list: false).single,
+        '一  二\n  三',
+      );
     },
   );
 }

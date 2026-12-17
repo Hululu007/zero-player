@@ -1,6 +1,7 @@
 import 'package:html/dom.dart' as dom;
 
 import 'legado_jsoup.dart';
+import 'legado_jsoup_text.dart';
 import 'legado_rule_tokens.dart';
 
 /// Download discovery only accepts a static link selector. Never retain
@@ -70,19 +71,9 @@ const _directFields = {
 
 String _extract(dom.Node node, String field) {
   return switch (field.toLowerCase()) {
-    'text' => (node.text ?? '').trim(),
-    'owntext' =>
-      node.nodes
-          .whereType<dom.Text>()
-          .map((part) => part.data.trim())
-          .where((text) => text.isNotEmpty)
-          .join(' '),
-    'textnodes' =>
-      node.nodes
-          .whereType<dom.Text>()
-          .map((part) => part.data.trim())
-          .where((text) => text.isNotEmpty)
-          .join('\n'),
+    'text' => legadoElementText(node),
+    'owntext' => legadoElementText(node, own: true),
+    'textnodes' => legadoTextNodes(node),
     'html' || 'all' => switch (node) {
       dom.Document doc => doc.outerHtml,
       dom.Element item => item.outerHtml,
