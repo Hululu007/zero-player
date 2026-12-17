@@ -52,6 +52,7 @@ BookSource importLegadoBook(Map raw) {
     'chapterPaid': _text(toc['isPay']),
     'chapterUpdated': _text(toc['updateTime']),
     'preUpdateJs': _text(toc['preUpdateJs']),
+    'formatJs': _text(toc['formatJs']),
   }..removeWhere((_, rule) => rule.isEmpty);
   final modern = _modernBookRules(raw)..removeWhere((_, rule) => rule.isEmpty);
   final rules = _oldBookRules(raw)

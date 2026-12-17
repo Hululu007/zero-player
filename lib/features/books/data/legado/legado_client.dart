@@ -519,12 +519,39 @@ final class LegadoBookClient {
     // The leading minus applies to the complete catalog, even when the
     // first document is a separate detail page. Preserve volume annotations.
     final items = chapters.values.toList();
-    final ordered =
+    var ordered =
         !articles && (source.legado!.rules['chapters'] ?? '').startsWith('-')
         ? items.reversed.toList()
         : items;
+    final spec = source.legado!;
+    if (!articles &&
+        book.kind == BookKind.text &&
+        (spec.chapterFields['formatJs'] ?? '').isNotEmpty &&
+        ordered.isNotEmpty) {
+      // Title formatting is optional. A bad expression must not discard a
+      // valid catalogue, or change which URLs the downloader will visit.
+      try {
+        ordered = (await runLegadoJob(
+          LegadoJob(
+            source,
+            book.uri,
+            LegadoOperation.formatToc,
+            chapters: ordered,
+          ),
+          token,
+        )).chapters;
+      } on FormatException {
+        token.check();
+      }
+    }
     if (book.kind == BookKind.text &&
-        source.legado!.rules.values.any((r) => r.contains('chapter.index'))) {
+        (spec.rules.values.any(
+              (r) =>
+                  r.contains('chapter.index') ||
+                  r.contains('durChapterIndex') ||
+                  r.contains('getIndex('),
+            ) ||
+            spec.library.contains('chapter.index'))) {
       for (var i = 0; i < ordered.length; i++) {
         ordered[i] = ordered[i].forDownload(position: i, keepBody: true);
       }

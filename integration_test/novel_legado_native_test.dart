@@ -127,6 +127,7 @@ void main() {
     },
   );
   _scriptCases();
+  _titleFormatting();
   _reviewedSearch();
   testWidgets(
     'online voice converts a non-PCM16 WAV through the bundled audio decoder',
@@ -538,6 +539,67 @@ void _reviewedSearch() {
       } finally {
         await temp.delete();
       }
+    },
+  );
+}
+
+void _titleFormatting() {
+  testWidgets(
+    'formatJs keeps numbering across chunks, isolates a broken title and cannot redirect a chapter',
+    (_) async {
+      final source = parseBookSourceRecord({
+        'bookSourceName': '目录测试',
+        'bookSourceUrl': 'https://novels.example',
+        'searchUrl': '/s',
+        'ruleToc': {
+          'formatJs': r'''if (index==4) throw Error('bad title');
+           chapter.url='/different';
+           (++gInt)+' '+index+'/'+chapter.getIndex()+' '+title;''',
+        },
+        'ruleContent': {
+          'content':
+              '@js:[book.durChapterTitle,title,chapter.getIndex(),book.getDurChapterIndex()].join("|")',
+        },
+      });
+      final chapters = [
+        for (var i = 0; i < 270; i++)
+          BookChapter(
+            '标题',
+            source.endpoint.resolve('/$i'),
+            volume: '卷',
+            isVip: true,
+            variables: const {'cid': '34'},
+          ),
+      ];
+      final token = CancellationToken();
+      final list = (await runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.formatToc,
+          chapters: chapters,
+        ),
+        token,
+      )).chapters;
+      expect(list.first.title, '1 1/0 标题');
+      expect(list[3].title, '标题');
+      expect(list.last.title, '269 270/269 标题');
+      expect(list.last.id, chapters.last.id);
+      expect(list.last.volume, '卷');
+      expect(list.last.isVip, isTrue);
+      expect(list.last.variables, {'cid': '34'});
+      final item = BookChapter.fromJson(list.last.toJson());
+      final result = await runLegadoJob(
+        LegadoJob(
+          source,
+          item.uri,
+          LegadoOperation.content,
+          chapter: item,
+          input: '<p>body</p>',
+        ),
+        token,
+      );
+      expect(result.content, '${item.title}|${item.title}|269|269');
     },
   );
 }

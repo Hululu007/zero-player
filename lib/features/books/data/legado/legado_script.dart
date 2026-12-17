@@ -186,6 +186,11 @@ for(const target of [source,book,chapter]){
 book.getBookUrl = () => book.bookUrl;
 chapter.getTitle = () => chapter.title;
 chapter.getUrl = () => chapter.url;
+chapter.getIndex = () => chapter.index;
+book.getName = () => book.name;
+book.getAuthor = () => book.author;
+book.getDurChapterTitle = () => book.durChapterTitle;
+book.getDurChapterIndex = () => book.durChapterIndex;
 ''';
 
 Object? runLegadoScript(

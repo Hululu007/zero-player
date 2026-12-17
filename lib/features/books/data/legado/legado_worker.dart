@@ -11,6 +11,7 @@ import '../../domain/legado_source.dart';
 import '../book_chapter_pages.dart';
 import '../book_html.dart';
 import '../book_resource_limits.dart';
+import 'legado_chapter_scripts.dart';
 import 'legado_discovery.dart';
 import 'legado_request.dart';
 import 'legado_rule_tokens.dart';
@@ -26,6 +27,7 @@ enum LegadoOperation {
   details,
   books,
   toc,
+  formatToc,
   content,
   cleanContent,
   articles,
@@ -46,6 +48,7 @@ final class LegadoJob {
     this.discovery = false,
     this.book,
     this.chapter,
+    this.chapters = const [],
     this.documents = const {},
     this.variables = const {},
   });
@@ -57,6 +60,7 @@ final class LegadoJob {
   final bool discovery;
   final Book? book;
   final BookChapter? chapter;
+  final List<BookChapter> chapters;
   final Map<String, String> documents, variables;
 
   LegadoJob withDocuments(Map<String, String> values) => LegadoJob(
@@ -71,6 +75,7 @@ final class LegadoJob {
     discovery: discovery,
     book: book,
     chapter: chapter,
+    chapters: chapters,
     documents: values,
     variables: variables,
   );
@@ -198,6 +203,9 @@ final class _LegadoEvaluation {
     LegadoOperation.details => _detailBook(),
     LegadoOperation.books => _books(),
     LegadoOperation.toc => _toc(),
+    LegadoOperation.formatToc => LegadoPage(
+      chapters: formatLegadoTitles(job.chapters, rules['formatJs'] ?? ''),
+    ),
     LegadoOperation.content => _content(),
     LegadoOperation.cleanContent => LegadoPage(
       content: _cleanContent(job.input),
@@ -436,6 +444,7 @@ final class _LegadoEvaluation {
     if (rows.length > bookTransferCatalogLimit) {
       throw const FormatException('单页目录超过 $bookTransferCatalogLimit 项，未完整加载');
     }
+    final next = _links('nextToc', root);
     final result = <String, BookChapter>{};
     var volume = job.volume;
 
@@ -490,7 +499,7 @@ final class _LegadoEvaluation {
     }
     return LegadoPage(
       chapters: result.values.toList(),
-      links: _links('nextToc', root),
+      links: next,
       lastVolume: volume,
       variables: evaluator.snapshot(),
     );
@@ -584,7 +593,7 @@ final class _LegadoEvaluation {
     if (legadoScriptMarker.hasMatch(rule)) {
       return evaluator.field(rule, body, long: true);
     }
-    return cleanLegadoContent(body, rule);
+    return evaluator.cleanContent(body, rule);
   }
 
   LegadoPage _audio() {

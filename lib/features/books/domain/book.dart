@@ -604,9 +604,10 @@ final class BookChapter {
   BookChapter forDownload({
     int? position,
     String? next,
+    String? formattedTitle,
     bool keepBody = false,
   }) => BookChapter(
-    title,
+    formattedTitle ?? title,
     uri,
     body: keepBody ? body : '',
     request: request,

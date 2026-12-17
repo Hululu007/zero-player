@@ -17,7 +17,11 @@ bool bookSourceHasDynamicCode(BookSource source) {
   if (cached != null) return cached;
   final legacy = source.legado;
   if (legacy == null) return _cachedClues[source] = false;
-  if (_containsDynamicCode(legacy.library)) return _cachedClues[source] = true;
+  if (_containsDynamicCode(legacy.library) ||
+      _containsDynamicCode(legacy.chapterFields['formatJs'] ?? '') ||
+      _containsDynamicCode(legacy.chapterFields['preUpdateJs'] ?? '')) {
+    return _cachedClues[source] = true;
+  }
   final executable = [
     legacy.search,
     ...legacy.categories.map((category) => category.address),

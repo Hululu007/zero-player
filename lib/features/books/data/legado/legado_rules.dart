@@ -208,6 +208,7 @@ final class LegadoRules {
         'redirectUrl': uri.toString(),
         'key': key,
         'page': page,
+        'title': chapter?.title ?? '',
         'source': {
           'bookSourceUrl': source.endpoint.toString(),
           'sourceUrl': source.endpoint.toString(),
@@ -221,6 +222,11 @@ final class LegadoRules {
           'name': book?.title ?? '',
           'author': book?.author ?? '',
           'bookUrl': book?.uri.toString() ?? '',
+          'durChapterTitle': chapter?.title ?? '',
+          'durChapterIndex': chapter?.index ?? 0,
+          'kind': book?.category ?? '',
+          'intro': book?.description ?? '',
+          'latestChapterTitle': book?.latestChapter ?? '',
         },
         'chapter': {
           'title': chapter?.title ?? '',
@@ -344,15 +350,16 @@ final class LegadoRules {
     final expression = parts.first;
     final selected = _select(expression, value, list: list, depth: depth);
     if (parts.length == 1 || parts[1].isEmpty) return selected;
+    final pattern = _replacementPart(parts[1], value, depth, pattern: true);
+    final replacement = parts.length > 2
+        ? _replacementPart(parts[2], value, depth)
+        : '';
+    if (pattern.isEmpty) return selected;
     return selected
         .take(list ? listLimit : _fieldLimit)
         .map(
-          (item) => _replace(
-            _asText(item),
-            parts[1],
-            parts.length > 2 ? parts[2] : '',
-            parts.length > 3,
-          ),
+          (item) =>
+              _replace(_asText(item), pattern, replacement, parts.length > 3),
         );
   }
 
@@ -560,9 +567,17 @@ final class LegadoRules {
       if (field == 'book.name') return book?.title ?? '';
       if (field == 'book.author') return book?.author ?? '';
       if (field == 'book.bookUrl') return book?.uri.toString() ?? '';
-      if (field == 'chapter.title') return chapter?.title ?? '';
+      if (const {
+        'chapter.title',
+        'book.durChapterTitle',
+        'title',
+      }.contains(field)) {
+        return chapter?.title ?? '';
+      }
       if (field == 'chapter.url') return chapter?.uri.toString() ?? '';
-      if (field == 'chapter.index') return '${chapter?.index ?? 0}';
+      if (field == 'chapter.index' || field == 'book.durChapterIndex') {
+        return '${chapter?.index ?? 0}';
+      }
       if (field == 'source.bookSourceUrl' || field == 'book.origin') {
         return source.endpoint.origin;
       }
@@ -575,6 +590,48 @@ final class LegadoRules {
       return results.map((item) => _asText(item)).firstOrNull ?? '';
     },
   );
+  // Resolve tokens after splitting ##. Do not let punctuation in a book
+  // title create a new regex, group reference or replacement delimiter.
+  String _replacementPart(
+    String part,
+    Object? value,
+    int depth, {
+    bool pattern = false,
+  }) {
+    if (!part.contains('{{') && !part.contains('@get:')) return part;
+    final token = RegExp(
+      r'\{\{.*?\}\}|@get:\{([^{}]+)\}',
+      dotAll: true,
+      caseSensitive: false,
+    );
+    var count = 0, length = 0;
+    return part.replaceAllMapped(token, (m) {
+      if (++count > 32) throw const FormatException('替换参数过多');
+      final text = m[1] == null
+          ? _template(m[0]!, value, depth)
+          : _variables[m[1]] ?? '';
+      length += text.length;
+      if (length > 65536) throw const FormatException('替换参数过长');
+      return pattern ? RegExp.escape(text) : text.replaceAll(r'$', r'$$');
+    });
+  }
+
+  String cleanContent(String input, String rule) {
+    if (rule.isEmpty) return input;
+    final parts = splitLegadoRule(rule, '##');
+    final offset = parts.first.isEmpty ? 1 : 0;
+    if (parts.length <= offset || parts[offset].isEmpty) return input;
+    final pattern = _replacementPart(parts[offset], input, 0, pattern: true);
+    if (pattern.isEmpty) return input;
+    final replacement = parts.length > offset + 1
+        ? _replacementPart(parts[offset + 1], input, 0)
+        : '';
+    return plainBookText(
+      dom.Text(
+        _replace(input, pattern, replacement, parts.length > offset + 2),
+      ),
+    );
+  }
 }
 
 Object? _parse(String input, {bool keepNavigation = false}) {
@@ -641,25 +698,6 @@ String _asText(Object? value, {bool long = false}) {
       : plainBookText(dom.Text(text));
 }
 
-String cleanLegadoContent(String input, String rule) {
-  if (rule.isEmpty) return input;
-  final segments = splitLegadoRule(
-    rule,
-    '##',
-  ).where((part) => part.isNotEmpty).toList();
-  if (segments.isEmpty) return input;
-  return plainBookText(
-    dom.Text(
-      _replace(
-        input,
-        segments[0],
-        segments.length > 1 ? segments[1] : '',
-        false,
-      ),
-    ),
-  );
-}
-
 RegExp _regex(String expression) {
   final flags = RegExp(r'^\(\?([ims]+)\)').firstMatch(expression);
   final enabled = flags?[1] ?? '';
@@ -679,7 +717,8 @@ String _replace(
 ) {
   final pattern = _regex(expression);
   String replacement(Match match) =>
-      substitution.replaceAllMapped(RegExp(r'\$(\d{1,2})'), (group) {
+      substitution.replaceAllMapped(RegExp(r'\$\$|\$(\d{1,2})'), (group) {
+        if (group[1] == null) return r'$';
         final index = int.parse(group[1]!);
         return index <= match.groupCount ? match[index] ?? '' : '';
       });

@@ -26,7 +26,7 @@ final class LegadoSource {
       categories = readCategories(data['explore']),
       enabledExplore = data['enabledExplore'] != false,
       bookUrlPattern = _string(data['bookUrlPattern'], 4096),
-      chapterFields = _strings(data['chapterFields'], 4, 64 * 1024),
+      chapterFields = _strings(data['chapterFields'], 5, 64 * 1024),
       rules = _strings(data['rules'], 48, 64 * 1024),
       headers = _strings(data['headers'], 8, 1024);
 
@@ -66,6 +66,7 @@ final class LegadoSource {
     if (requiresLogin) yield '含登录配置，仅尝试公开内容，不会自动登录';
     final code = [search, ...explore, ...evaluationRules.values, library];
     if (usesBrowser || code.any(_web.hasMatch)) yield '部分请求需要浏览器，静态解析可能不完整';
+    if (chapterFields.containsKey('formatJs')) yield '使用脚本整理目录标题';
     if (library.isNotEmpty ||
         chapterFields.containsKey('preUpdateJs') ||
         rules.containsKey('preUpdateJs') ||
@@ -103,6 +104,7 @@ final class LegadoSource {
             'chapterPaid',
             'chapterUpdated',
             'preUpdateJs',
+            'formatJs',
           ])
             if (chapterFields.containsKey(key)) key: chapterFields[key]!,
         };
