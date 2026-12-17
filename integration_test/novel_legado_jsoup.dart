@@ -1,0 +1,161 @@
+part of 'novel_legado_native_test.dart';
+
+void _legadoJsoup() {
+  testWidgets(
+    'JS replacement templates keep metacharacters in the chapter title as data',
+    (_) async {
+      final source = parseBookSourceRecord({
+        'bookSourceName': '去重标题',
+        'bookSourceUrl': 'https://catalogue.fixture.example',
+        'ruleContent': {
+          'content': r'''@js:
+          result.replace(/^{{title}}/, '').replace(/^{{
+            t=title.match(/[^/]+/)[0]; t.replace(/\./g,'\\.')
+          }}/, '')''',
+        },
+      });
+      const title = r'''a.b/';throw Error("title");//[x]''';
+      final page = await runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.content,
+          chapter: BookChapter(title, source.endpoint),
+          input: '${title}a.b剩余内容',
+        ),
+        CancellationToken(),
+      );
+      expect(page.content, '剩余内容');
+    },
+  );
+
+  testWidgets(
+    'Jsoup uses CSS, retains node identity and only removes the requested index',
+    (_) async {
+      final source = parseBookSourceRecord({
+        'bookSourceName': '页面选择',
+        'bookSourceUrl': 'https://catalogue.fixture.example',
+        'ruleContent': {
+          'content': r'''@js:
+        importClass(org.jsoup.Jsoup);
+        const d=Jsoup.parse(src);
+        const hits=d.select('section:has(> div > p:matchesOwn(正文)), p:matchesOwn(正文)');
+        if(hits.size()!==3 || !hits.get(1).parents().contains(hits.first())) throw Error('parents');
+        const cut=hits.remove(1);
+        if(cut.text()!=='正文一'||hits.size()!==2||d.select('p').size()!==1) throw Error('remove');
+        const b=d.body().select('b');
+        b.html('<i>末段</i><script>unused()</scr'+'ipt>');
+        if(d.select('script').size()!==0)throw Error('html');
+        const words=d.select('a').eachText();
+        const attrs=d.select('a').eachAttr('href');
+        [d.title(),words.size(),words.get(0),String(attrs),hits.last().text(),b.text(),
+          d.select('section, div').select('p').size(),java.getElements('p').size()].join('|')''',
+        },
+      });
+      final page = await runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.content,
+          input:
+              '<title>阅读</title><a href="/one">甲</a><a href="/two"></a><a>乙</a>'
+              '<section><div><p>正文一</p><p>正文二</p></div></section><b></b>',
+        ),
+        CancellationToken(),
+      );
+      expect(page.content, '阅读|2|甲|[/one, /two]|正文二|末段|1|2');
+    },
+  );
+
+  testWidgets(
+    'Jsoup catalog subList clears a range of duplicates without losing later chapters',
+    (_) async {
+      final source = parseBookSourceRecord({
+        'bookSourceName': '去重目录',
+        'bookSourceUrl': 'https://catalogue.fixture.example',
+        'ruleToc': {
+          'chapterList': r'''@js:
+          const rows=org.jsoup.Jsoup.parse(src).select('li a');
+          rows.subList(1,3).clear();
+          if(rows.size()!==2||String(rows).split('\n').length!==2)throw Error('range');
+          rows''',
+          'chapterName': 'text',
+          'chapterUrl': 'href',
+        },
+        'ruleContent': {'content': 'p@text'},
+      });
+      final page = await runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.toc,
+          input:
+              '<ul><li><a href="/one">第一章</a></li><li><a href="/ad">重复</a></li>'
+              '<li><a href="/other">重复</a></li><li><a href="/two">第二章</a></li></ul>',
+        ),
+        CancellationToken(),
+      );
+      expect(page.chapters.map((chapter) => chapter.uri.path), [
+        '/one',
+        '/two',
+      ]);
+    },
+  );
+
+  testWidgets(
+    'the bundled Jsoup chapter rule preserves long paragraphs from search through offline reading',
+    (_) async {
+      const host = 'www.xbiquwx.la';
+      final source = parseBookSourceRecord(
+        Platform.isWindows
+            ? _originalRule(host, '.parents().contains')
+            : {
+                'bookSourceName': '正文段落',
+                'bookSourceUrl': 'https://$host',
+                'searchUrl': '/modules/article/search.php?searchkey={{key}}',
+                'ruleSearch': {
+                  'bookList': 'tbody tr!0',
+                  'name': 'a.0@text',
+                  'bookUrl': 'a.0@href',
+                },
+                'ruleBookInfo': {'intro': '#intro@html'},
+                'ruleToc': {
+                  'chapterList': '#list dd a',
+                  'chapterName': 'text',
+                  'chapterUrl': 'href',
+                },
+                'ruleContent': {
+                  'content': r'''@js:
+           const d=org.jsoup.Jsoup.parse(result);
+           d.select('header,footer').remove();
+           const hits=d.select(':matchesOwn(。):has(br)');
+           for(let i=1;i<hits.size();i++)if(hits.get(i).parents().contains(hits.first()))hits.remove(i--);
+           String(hits.first())+'📑';''',
+                },
+              },
+      );
+      final part = '一阵清风吹过，树叶在阳光下轻轻晃动。' * 15;
+      await _verifySelectorDownload(
+        host,
+        source,
+        (req) async {
+          final path = req.uri.path;
+          req.response.headers.contentType = ContentType.html;
+          req.response.write(switch (path) {
+            '/modules/article/search.php' =>
+              '<table><tr><td>表头</td></tr><tr><td><a href="/book">春秋</a></td><td><a href="/latest">第二章</a></td><td>甲</td><td>十万字</td><td>历史</td><td>完结</td></tr></table>',
+            '/book' =>
+              '<meta property="og:novel:book_name" content="春秋"><div id="intro">故事简介</div>'
+                  '<dl id="list"><dd><a href="/first">第一章</a></dd><dd><a href="/second">第二章</a></dd></dl>',
+            '/first' || '/second' =>
+              '<header>页头</header><div id="content">${path == '/first' ? '甲' : '乙'}$part<br>末段。</div><footer>页脚</footer>',
+            _ => 'unexpected',
+          });
+          await req.response.close();
+        },
+        expectedBody: (title) =>
+            "${title == '第一章' ? '甲' : '乙'}$part\n\n末段。\n\n📑",
+      );
+    },
+  );
+}

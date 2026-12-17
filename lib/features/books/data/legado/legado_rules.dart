@@ -17,6 +17,7 @@ import 'legado_script.dart';
 import 'legado_script_budget.dart';
 import 'legado_script_codec.dart';
 import 'legado_script_dom.dart';
+import 'legado_script_pattern.dart';
 import 'legado_script_text.dart';
 import 'legado_xpath.dart';
 import 'legado_zip.dart';
@@ -331,6 +332,38 @@ final class LegadoRules {
   ) {
     if (!code.contains('{{')) return script(code, selected, row: row);
     final params = <Object?>[];
+    if (source.kind == BookKind.text) {
+      code = bindLegadoPatterns(
+        code,
+        (inner) {
+          if (inner == 'title' ||
+              inner == 'chapter.title' ||
+              inner == 'book.durChapterTitle') {
+            return RegExp.escape(_title);
+          }
+          if (inner.isEmpty || legadoScriptMarker.hasMatch(inner)) {
+            throw const FormatException('脚本正则模板无效');
+          }
+          if (inner.startsWith('@') ||
+              inner.startsWith(r'$.') ||
+              inner.startsWith(r'$[') ||
+              inner.startsWith('//')) {
+            return RegExp.escape(_parameter(inner, selected, row, depth));
+          }
+          final result = script(inner, selected, row: row);
+          if (result == null) return '';
+          if (result is! String && result is! num && result is! bool) {
+            throw const FormatException('脚本正则模板须返回文字');
+          }
+          return result.toString();
+        },
+        (pattern) {
+          if (params.length >= 32) throw const FormatException('脚本内嵌参数过多');
+          params.add(pattern);
+          return '__zpFields[${params.length - 1}]';
+        },
+      );
+    }
     final expression = code.replaceAllMapped(_embedded, (match) {
       final selector = match[2]!;
       if (params.length >= 32 || legadoScriptMarker.hasMatch(selector)) {
@@ -500,6 +533,7 @@ final class LegadoRules {
         }
         if (method == 'src' || method == 'row') return encode(original);
         if (method == 'parse') return nodes.parse(rule);
+        if (method == 'editNode') return nodes.update(rule, data);
         final target = data is Map && data['__zpCurrentRow'] == true
             ? original
             : nodes.decode(data);
@@ -516,6 +550,7 @@ final class LegadoRules {
     LegadoScriptDom nodes,
   ) {
     final budget = nodes.budget;
+    if (method == 'select') return nodes.select(rule, value, listLimit);
     if (rule.length > 1024 ||
         legadoPut.hasMatch(rule) ||
         legadoScriptMarker.hasMatch(rule) ||

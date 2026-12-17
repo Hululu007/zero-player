@@ -62,9 +62,64 @@ final class LegadoScriptDom {
     return encode(copy);
   }
 
+  // Jsoup.select accepts CSS directly. In particular, :matches and [n]
+  // are not Legado regex modes or position suffixes here.
+  Object? select(String css, Object? target, int limit) {
+    if (target is! dom.Node || css.trim().isEmpty) return const [];
+    if (css.length > 4096 || css.contains('\x00')) {
+      throw const FormatException('Jsoup 选择器过长或无效');
+    }
+    final matches = legadoCssQuery(target, css.trim()).take(limit + 1).toList();
+    if (matches.length > limit) throw const FormatException('Jsoup 选择结果超过限制');
+    return encode(matches);
+  }
+
+  void _editable(dom.Node node) {
+    dom.Node root = node;
+    while (root.parentNode != null) {
+      root = root.parentNode!;
+    }
+    if (!_copies.contains(root)) {
+      throw const FormatException('请在 Jsoup.parse 的页面副本上清理节点');
+    }
+  }
+
+  Object? update(String method, Object? args) {
+    if (args case [final Map ref, final String text]) {
+      final node = _node(ref);
+      if (node is! dom.Element) throw const FormatException('Jsoup 节点无效');
+      _editable(node);
+      if (method == 'text') {
+        node.text = text;
+      } else if (method == 'html') {
+        // As with Jsoup.parse, the edited copy never runs scripts or loads
+        // resources. Only retain nodes allowed by the book HTML parser.
+        final fragment = parseBookHtml(text, keepNavigation: true);
+        budget.checkNode(fragment);
+        node.nodes.clear();
+        node.nodes.addAll(fragment.body?.nodes.toList() ?? const <dom.Node>[]);
+      } else {
+        throw const FormatException('Jsoup 操作无效');
+      }
+      budget.checkNode(node);
+      return null;
+    }
+    throw const FormatException('Jsoup 参数无效');
+  }
+
   Object? read(String rule, Object? target) {
     if (target is! dom.Node) return '';
     if (rule == 'parent') return encode(target.parent);
+    if (rule == 'parents') {
+      return encode([for (var p = target.parent; p != null; p = p.parent) p]);
+    }
+    if (target is dom.Document) {
+      if (rule == 'body') return encode(target.body);
+      if (rule == 'head') return encode(target.head);
+      if (rule == 'title') {
+        return target.querySelector('title')?.text.trim() ?? '';
+      }
+    }
     if (rule == 'children') return encode(target.children);
     if (target is dom.Element) {
       if (rule == 'next') return encode(target.nextElementSibling);
@@ -82,13 +137,8 @@ final class LegadoScriptDom {
             legadoCssQuery(parent, rule.substring(3)).contains(target);
       }
       if (rule == 'remove') {
-        dom.Node root = target;
-        while (root.parentNode != null) {
-          root = root.parentNode!;
-        }
-        if (!_copies.contains(root)) {
-          throw const FormatException('请在 Jsoup.parse 的页面副本上清理节点');
-        }
+        if (target.parentNode == null) return null;
+        _editable(target);
         target.remove();
         return null;
       }

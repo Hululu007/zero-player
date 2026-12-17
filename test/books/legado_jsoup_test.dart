@@ -1,12 +1,18 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:html/dom.dart';
+import 'package:html/parser.dart' as html;
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/features/books/data/book_html.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
 import 'package:zero_player/features/books/data/legado/legado_css.dart';
+import 'package:zero_player/features/books/data/legado/legado_jsoup.dart';
+import 'package:zero_player/features/books/data/legado/legado_script_budget.dart';
+import 'package:zero_player/features/books/data/legado/legado_script_dom.dart';
+import 'package:zero_player/features/books/data/legado/legado_script_pattern.dart';
 import 'package:zero_player/features/books/data/legado/legado_worker.dart';
 
 void main() {
+  _scriptDomTests();
   final doc = parseBookHtml(
     '<ul>${List.generate(6, (i) => '<li>$i</li>').join()}</ul>',
   );
@@ -92,6 +98,86 @@ void main() {
       expect(values('a@html'), ['<a href="/book2">书名</a>']);
       expect(page.outerHtml, initial);
       expect(() => values('li:eq(x)@text').toList(), throwsFormatException);
+    },
+  );
+}
+
+void _scriptDomTests() {
+  test(
+    'relative :has walks back to its subject for lists, siblings and nested groups',
+    () {
+      final doc = html.parse('''
+      <div id="outer"><section id="one"><ol><li>甲<a href="/a">正文</a></li></ol></section></div>
+      <section id="two"><div><ol><li><a>正文</a></li></ol></div></section>
+      <section id="three"><h2>下一卷</h2><p>正文</p></section>
+      <section id="four"><p>尾声</p></section>''');
+      Iterable<String> ids(String query) =>
+          legadoCssQuery(doc, query).map((e) => e.id);
+      expect(ids('section:has(> ol > li a)'), ['one']);
+      expect(ids('section:has(ol > li a)'), ['one', 'two']);
+      expect(ids('section:has(> ol > li a, > h2 + p)'), ['one', 'three']);
+      expect(ids('section:has(+ section#four)'), ['three']);
+      expect(ids('section:has(~ section#four)'), ['two', 'three']);
+      expect(ids('section:not(:has(li:matchesOwn(甲), h2))'), ['two', 'four']);
+      expect(legadoCssQuery(doc.querySelector('#outer')!, '> ol'), isEmpty);
+      expect(legadoCssQuery(doc.querySelector('#one')!, '> ol'), hasLength(1));
+      expect(
+        () => ids('section:has(${List.filled(33, 'li').join(',')})').toList(),
+        throwsFormatException,
+      );
+    },
+  );
+
+  test(
+    'only copies are editable and cleanup does not change the source tree',
+    () {
+      final nodes = LegadoScriptDom(LegadoScriptBudget());
+      final doc = html.parse('<div>原文</div>');
+      final original = doc.querySelector('div')!;
+      expect(
+        () => nodes.update('text', [nodes.encode(original), '替换']),
+        throwsFormatException,
+      );
+      expect(() => nodes.read('remove', original), throwsFormatException);
+      final copy = nodes.decode(nodes.parse(doc.outerHtml));
+      final picked = nodes.select('div', copy, 1) as List;
+      nodes.update('html', [
+        picked.single,
+        '<i>保留</i><script>跳过</script><b hidden>隐藏</b>',
+      ]);
+      final node = nodes.decode(picked.single);
+      expect(nodes.read('text', node), '保留');
+      expect(nodes.read('html', node), '<i>保留</i>');
+      expect(original.text, '原文');
+      expect(() => nodes.select('*', copy, 1), throwsFormatException);
+      expect(() => nodes.select('x' * 4097, copy, 10), throwsFormatException);
+    },
+  );
+
+  test(
+    'regex templates handle multiline expressions, escapes, flags and JS strings',
+    () {
+      const input = r'''// ignored.match(/{{a}}/)
+      const s="ignored.replace(/{{b}}/)";
+      result.replace(/^{{title}}[\s/]+{{
+        title.replace(/a\/b/g,'')
+      }}$/gi,'').match(/demo/);''';
+      final values = <String>[];
+      final actual = bindLegadoPatterns(
+        input,
+        (value) => value == 'title' ? '字/号' : value,
+        (value) {
+          values.add(value);
+          return 'bound';
+        },
+      );
+      expect(values, [r"^字/号[\s/]+title.replace(/a\/b/g,'')$"]);
+      expect(
+        actual,
+        contains("replace(new RegExp(bound,'gi'),'').match(/demo/)"),
+      );
+      expect(actual, contains('ignored.replace(/{{b}}/)'));
+      expect(actual, isNot(contains('字/号')));
     },
   );
 }

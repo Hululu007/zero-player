@@ -618,7 +618,11 @@ final class _LegadoEvaluation {
     final wordCount = label('WordCount');
     bind('wordCount', text ? legadoWordCount(wordCount) : wordCount);
     final latest = bind('latestChapterTitle', label('Latest'));
-    final description = bind('intro', label('Description', info ? 4000 : 600));
+    final rawIntro = _optional('${prefix}Description', row);
+    final description = bind(
+      'intro',
+      bookLabel(text ? _intro(rawIntro) : rawIntro, info ? 4000 : 600),
+    );
     final cover = bind(
       'coverUrl',
       bookCoverAddress(job.uri, _optional('${prefix}Cover', row, single: true)),
@@ -634,6 +638,20 @@ final class _LegadoEvaluation {
       updated: label('Updated'),
       rank: info ? '' : label('Rank'),
     );
+  }
+
+  // Book labels are single-line in this reader. Strip markup before
+  // truncation, retaining a single boundary between paragraphs.
+  String _intro(String value) {
+    if (value.isEmpty) return '';
+    var text = value.replaceAll(RegExp(r'\\r\\n|\\[rn]'), '\n');
+    if (RegExp(r'<[/!]?[a-zA-Z]|&(?:#\d+|\w+);').hasMatch(text)) {
+      text = plainBookText(parseBookHtml(text), limit: 8192);
+    }
+    return text
+        .replaceAll(RegExp('[\u2009\u200c\u200d]'), '')
+        .replaceAll(RegExp(r'[\s\u00a0\u2002\u2003]+'), ' ')
+        .trim();
   }
 
   List<String> _kinds(String rule, Object? row) {

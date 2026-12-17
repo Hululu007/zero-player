@@ -13,7 +13,9 @@ final _extended = RegExp(
 /// each compound in document order and join it to the preceding matches.
 /// This keeps :not/:has and sibling filters from altering the source DOM.
 Iterable<dom.Element> legadoCssQuery(dom.Node node, String rule) {
-  if (!_extended.hasMatch(rule)) return _ordinary(node, rule);
+  if (!_extended.hasMatch(rule) && !rule.trimLeft().startsWith('>')) {
+    return _ordinary(node, rule);
+  }
   return _Query(node).run(rule, 0);
 }
 
@@ -88,14 +90,23 @@ final class _Query {
     return _ordinary(scope, '*').where(selected.contains);
   }
 
-  Iterable<dom.Element> _group(String group, int depth) {
+  Iterable<dom.Element> _group(
+    String group,
+    int depth, {
+    bool relative = false,
+  }) {
     Set<dom.Element>? previous;
+    final path = <(String, Set<dom.Element>)>[];
     for (final (join, part) in _steps(group)) {
       if (--_remaining < 0) throw const FormatException('Legado 选择器层数超过限制');
       final parent = previous;
       final tests = <_Test>[];
       String? edge;
-      if (parent != null) tests.add((e) => _related(e, join, parent));
+      if (parent != null) {
+        tests.add((e) => _related(e, join, parent));
+      } else if (!relative && join == '>') {
+        tests.add((e) => identical(e.parentNode, scope));
+      }
       final base = StringBuffer();
       var start = 0;
       var at = 0;
@@ -147,8 +158,38 @@ final class _Query {
       if (edge != null) {
         previous = {edge == 'first' ? previous.first : previous.last};
       }
+      if (relative) path.add((join, previous));
     }
-    return previous ?? const [];
+    if (!relative || previous == null || previous.isEmpty) {
+      return previous ?? const [];
+    }
+    // For :has(> ol > li a), the subject is the parent of ol, not of a.
+    // Work back through matching steps once, sharing ancestors across rows.
+    var current = previous;
+    for (var i = path.length - 1; i >= 0; i--) {
+      final (join, _) = path[i];
+      final parents = <dom.Element>{};
+      for (final node in current) {
+        if (identical(node, scope)) continue;
+        if (join == '+' || join == '~') {
+          for (
+            var p = node.previousElementSibling;
+            p != null;
+            p = p.previousElementSibling
+          ) {
+            if (!parents.add(p) || join == '+') break;
+          }
+        } else {
+          for (var p = node.parent; p != null; p = p.parent) {
+            if (!parents.add(p) || join == '>' || identical(p, scope)) break;
+          }
+        }
+      }
+      if (i > 0) parents.retainAll(path[i - 1].$2);
+      current = parents;
+      if (current.isEmpty) break;
+    }
+    return current;
   }
 
   _Test _test(String name, String arg, int depth) {
@@ -157,16 +198,13 @@ final class _Query {
       return (element) => !rejected.contains(element);
     }
     if (name == 'has') {
-      final direct = arg.startsWith('>');
-      final parents = <dom.Element>{};
-      for (final item in run(
-        direct ? arg.substring(1).trim() : arg,
-        depth + 1,
-      )) {
-        for (var p = item.parent; p != null; p = p.parent) {
-          if (!parents.add(p) || direct || identical(p, scope)) break;
-        }
+      final groups = splitLegadoRule(arg, ',');
+      if (depth >= 8 || groups.length > 32 || --_remaining < 0) {
+        throw const FormatException('Legado 选择器层数或分组超过限制');
       }
+      final parents = <dom.Element>{
+        for (final group in groups) ..._group(group, depth + 1, relative: true),
+      };
       return parents.contains;
     }
     if (name.startsWith('matches') || name.startsWith('contains')) {

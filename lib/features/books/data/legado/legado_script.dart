@@ -93,22 +93,64 @@ const java = (() => {
     return String(pattern).replace(/'[^']*'|yyyy|yy|MM?|dd?|HH?|mm?|ss?|SSS/g,
       k => k[0]==="'" ? k.slice(1,-1) : fields[k]);
   };
-  const list = items => {
+  const elements=new WeakSet();
+  const list = (items, parent=null, offset=0) => {
+    const unique = xs => list([...new Set(xs)]);
+    const range = (start,end) => {
+      if(!Number.isInteger(start)||!Number.isInteger(end)||start<0||end>items.length||start>end){
+        throw new RangeError('List index out of bounds');
+      }
+    };
+    const erase = (i,count) => {
+      range(i,i+count);
+      if(parent)parent(offset+i,count);
+      items.splice(i,count);
+    };
+    const setter = (name,args) => {
+      if(args.length){for(const v of items)v[name](args[0]);return items;}
+      return items.map(v=>v[name]()).join(name==='text'?' ':'\n');
+    };
+    const values = xs => Object.defineProperty(list(xs),'toString',{
+      value:()=>'['+xs.join(', ')+']'
+    });
     Object.defineProperties(items, {
       get:{value:i => items[i]}, size:{value:() => items.length},
       first:{value:() => items[0]}, last:{value:() => items[items.length-1]},
       toArray:{value:() => items.slice()}, isEmpty:{value:() => !items.length},
-      text:{value:()=>items.map(v=>v.text()).join(' ')},
+      contains:{value:v=>items.includes(v)},
+      subList:{value:(a,b)=>{range(a,b);return list(items.slice(a,b),erase,a);}},
+      clear:{value:()=>{
+        if(!parent)for(const item of items)if(elements.has(item))item.remove();
+        erase(0,items.length);
+      }},
+      text:{value:(...args)=>setter('text',args)},
+      eachText:{value:()=>values(items.map(v=>v.text()).filter(t=>t.trim()))},
+      eachAttr:{value:key=>values(items.filter(v=>v.hasAttr(key)).map(v=>v.attr(key)))},
       attr:{value:key=>items.find(v=>v.hasAttr(key))?.attr(key) ?? ''},
       hasClass:{value:key=>items.some(v=>v.hasClass(key))},
       hasAttr:{value:key=>items.some(v=>v.hasAttr(key))},
       eq:{value:i=>list(i>=0 && i<items.length ? [items[i]] : [])},
-      html:{value:()=>items.map(v=>v.html()).join('\n')},
+      html:{value:(...args)=>setter('html',args)},
       outerHtml:{value:()=>items.map(v=>v.outerHtml()).join('\n')},
-      select:{value:rule=>list(items.flatMap(v=>v.select(rule)))},
+      parents:{value:()=>unique(items.flatMap(v=>v.parents()))},
+      select:{value:rule=>unique(items.flatMap(v=>v.select(rule)))},
+      selectFirst:{value:rule=>items.select(rule).first()??null},
       not:{value:rule=>list(items.filter(v=>!v.is(rule)))},
-      remove:{value:()=>{items.forEach(v=>v.remove());return items;}}
+      remove:{value:(...args)=>{
+        if(!args.length){items.forEach(v=>v.remove());return items;}
+        const index=Number.isInteger(args[0]);
+        const i=index ? args[0] : items.indexOf(args[0]);
+        if(!index && i<0)return false;
+        range(i,i+1);
+        const el=items[i];
+        if(elements.has(el))el.remove();
+        erase(i,1);
+        return index?el:true;
+      }}
     });
+    if(items.length && items.every(v=>elements.has(v))){
+      Object.defineProperty(items,'toString',{value:items.outerHtml});
+    }
     return items;
   };
   book.getKindList = () => list([book.wordCount,...String(book.kind ?? '').split(/[,\n]/)]
@@ -145,12 +187,18 @@ const java = (() => {
     const id = v.__zpElementId;
     if (handles.has(id)) return handles.get(id);
     const read = key => node(v,key);
+    const content = (name,args) => {
+      if (!args.length)return read(name);
+      request('editNode',name,[v,String(args[0]??'')]);
+      return obj;
+    };
+    const select = rule => revive(request('select',String(rule),v));
     const outerHtml = () => read('outerHtml');
     const obj = Object.freeze({
       __proto__: String.prototype,
       toJSON:()=>v, toString:outerHtml, valueOf:outerHtml, outerHtml,
       get length(){return outerHtml().length},
-      text:()=>read('text'), ownText:()=>read('ownText'), html:()=>read('html'),
+      text:(...args)=>content('text',args), ownText:()=>read('ownText'), html:(...args)=>content('html',args),
       attr:name=>read('attr:'+name), id:()=>read('attr:id'),
       className:()=>read('attr:class'), tagName:()=>read('tag'),
       hasClass:name=>obj.className().split(/\s+/).includes(String(name)),
@@ -158,13 +206,16 @@ const java = (() => {
       getElementsByClass:name=>getElements('class.'+name,v),
       getElementsByTag:name=>getElements('tag.'+name,v),
       getElementById:name=>getElements('id.'+name,v).first() ?? null,
+      parents:()=>revive(read('parents')),body:()=>revive(read('body')),
+      head:()=>revive(read('head')), title:()=>read('title'),
       parent:()=>revive(read('parent')), parentNode:()=>revive(read('parent')),
       nextElementSibling:()=>revive(read('next')),
       previousElementSibling:()=>revive(read('prev')),
       children:()=>revive(read('children')), child:i=>obj.children()[i],
-      select:rule=>getElements(rule,v), selectFirst:rule=>getElements(rule,v).first(),
+      select, selectFirst:rule=>select(rule).first()??null,
       is:rule=>read('is:'+rule), remove:()=>{read('remove');return obj;}
     });
+    elements.add(obj);
     handles.set(id,obj);
     return obj;
   }
@@ -203,6 +254,10 @@ const java = (() => {
     };
   }
   org = {jsoup:{Jsoup:{parse:html=>revive(request('parse',String(html),null))}}};
+  globalThis.importClass = type => {
+    if(type!==org.jsoup.Jsoup)throw new TypeError('Unsupported class');
+    globalThis.Jsoup=type;
+  };
   const connection = (url, mode, headers) => {
     if (typeof headers === 'string') headers = headers.trim() ? parse(headers) : {};
     const address = headers && Object.keys(headers).length
@@ -558,6 +613,8 @@ Object? _result(
     'src' ||
     'row' ||
     'parse' ||
+    'editNode' ||
+    'select' ||
     'node' ||
     'string' ||
     'stringRaw' ||
