@@ -469,7 +469,7 @@ final class LegadoRules {
       );
     }
     final parts = splitLegadoRule(text, '##');
-    final expression = parts.first;
+    final expression = parts.first.trim();
     final selected = _select(
       expression,
       value,

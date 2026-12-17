@@ -4,6 +4,8 @@ import 'legado_request.dart';
 
 /// Split rule operators outside selectors, quoted strings and templates.
 List<String> splitLegadoRule(String input, String operator) {
+  // In ## rules a space is a valid pattern or replacement in its own right.
+  String part(String text) => operator == '##' ? text : text.trim();
   final parts = <String>[];
   final expected = <String>[];
   String? quote;
@@ -21,7 +23,7 @@ List<String> splitLegadoRule(String input, String operator) {
     if (char == "'" || char == '"') {
       quote = char;
     } else if (expected.isEmpty && input.startsWith(operator, index)) {
-      parts.add(input.substring(start, index).trim());
+      parts.add(part(input.substring(start, index)));
       index += operator.length - 1;
       start = index + 1;
     } else if (const {'[', '(', '{'}.contains(char)) {
@@ -30,7 +32,7 @@ List<String> splitLegadoRule(String input, String operator) {
       expected.removeLast();
     }
   }
-  return [...parts, input.substring(start).trim()];
+  return [...parts, part(input.substring(start))];
 }
 
 final legadoScriptMarker = RegExp(r'<js>|@js:', caseSensitive: false);

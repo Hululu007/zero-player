@@ -5,7 +5,7 @@ import 'legado_rule_tokens.dart';
 typedef _Test = bool Function(dom.Element);
 
 final _extended = RegExp(
-  r':(?:has|not|contains(?:Own)?|matches(?:Own)?|eq|lt|gt|nth-(?:last-)?(?:of-type|child))\(|:(?:first|last|only)-of-type\b|\[[\w-]+(?:~=|!=)',
+  r':(?:has|not|contains(?:Own)?|matches(?:Own)?|eq|lt|gt|nth-(?:last-)?(?:of-type|child))\(|:(?:first|last|only)-of-type\b|:(?:first|last)(?![\w-])|\[\s*@?[\w-]+\s*[~!^$*]?=',
   caseSensitive: false,
 );
 
@@ -17,15 +17,52 @@ Iterable<dom.Element> legadoCssQuery(dom.Node node, String rule) {
   return _Query(node).run(rule, 0);
 }
 
+final _simple = RegExp(r'^([a-zA-Z][\w-]*|\*)?((?:[.#][\w\u0080-\uffff-]+)*)$');
+final _parts = RegExp(r'([.#])([\w\u0080-\uffff-]+)');
+
+bool _includesSelf(dom.Element e, String css) {
+  final match = _simple.firstMatch(css);
+  if (match == null || css.isEmpty) return false;
+  final tag = match[1]?.toLowerCase();
+  if (tag != null && tag != '*' && tag != e.localName) return false;
+  return _parts
+      .allMatches(match[2]!)
+      .every((m) => m[1] == '#' ? e.id == m[2] : e.classes.contains(m[2]));
+}
+
+// Jsoup accepts bare attribute values containing colons, slashes and spaces.
+// Compare on the parsed element itself so values are never reinterpreted as CSS.
+final _attribute = RegExp(
+  r'^\s*@?([\w-]+)\s*([~!^$*]?=)\s*(.+?)\s*$',
+  dotAll: true,
+);
+_Test _attributeTest(RegExpMatch match) {
+  final name = match[1]!.toLowerCase();
+  final op = match[2]!;
+  final raw = _unquote(match[3]!);
+  if (op == '~=') {
+    final pattern = _pattern(raw);
+    return (e) =>
+        e.attributes.containsKey(name) && pattern.hasMatch(e.attributes[name]!);
+  }
+  final value = raw.toLowerCase();
+  return (e) {
+    final attr = e.attributes[name]?.toLowerCase();
+    if (op == '!=') return attr != value;
+    if (attr == null) return false;
+    return switch (op) {
+      '^=' => attr.startsWith(value),
+      r'$=' => attr.endsWith(value),
+      '*=' => attr.contains(value),
+      _ => attr.trim() == value,
+    };
+  };
+}
+
 Iterable<dom.Element> _ordinary(dom.Node node, String css) sync* {
   // Jsoup includes the scope element for tag/class/id lookups. In particular
   // a bookList of anchors can use "a@href" to read the current row.
-  if (node is dom.Element &&
-      (css == node.localName ||
-          css.startsWith('.') && node.classes.contains(css.substring(1)) ||
-          css.startsWith('#') && node.id == css.substring(1))) {
-    yield node;
-  }
+  if (node is dom.Element && _includesSelf(node, css)) yield node;
   yield* switch (node) {
     dom.Document doc => doc.querySelectorAll(css),
     dom.Element element => element.querySelectorAll(css),
@@ -57,6 +94,7 @@ final class _Query {
       if (--_remaining < 0) throw const FormatException('Legado 选择器层数超过限制');
       final parent = previous;
       final tests = <_Test>[];
+      String? edge;
       if (parent != null) tests.add((e) => _related(e, join, parent));
       final base = StringBuffer();
       var start = 0;
@@ -69,20 +107,9 @@ final class _Query {
         if (part[at] == '[') {
           final end = _end(part, at);
           final arg = part.substring(at + 1, end);
-          final attribute = RegExp(r'^([\w-]+)(~=|!=)(.+)$').firstMatch(arg);
+          final attribute = _attribute.firstMatch(arg);
           if (attribute != null) {
-            final name = attribute[1]!;
-            final value = _unquote(attribute[3]!);
-            if (attribute[2] == '~=') {
-              final pattern = _pattern(value);
-              tests.add(
-                (e) =>
-                    e.attributes.containsKey(name) &&
-                    pattern.hasMatch(e.attributes[name]!),
-              );
-            } else {
-              tests.add((e) => e.attributes[name] != value);
-            }
+            tests.add(_attributeTest(attribute));
             base.write(part.substring(start, at));
             start = end + 1;
           }
@@ -103,7 +130,11 @@ final class _Query {
             .toLowerCase();
         final end = callable ? _end(part, token.end - 1) : token.end - 1;
         final arg = callable ? part.substring(token.end, end).trim() : '';
-        tests.add(_test(name, arg, depth));
+        if (name == 'first' || name == 'last') {
+          edge = name;
+        } else {
+          tests.add(_test(name, arg, depth));
+        }
         at = start = end + 1;
       }
       base.write(part.substring(start));
@@ -113,6 +144,9 @@ final class _Query {
         css,
       ).where((e) => tests.every((test) => test(e))).toSet();
       if (previous.isEmpty) break;
+      if (edge != null) {
+        previous = {edge == 'first' ? previous.first : previous.last};
+      }
     }
     return previous ?? const [];
   }

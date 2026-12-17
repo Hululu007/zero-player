@@ -28,6 +28,9 @@ Iterable<Object?> selectLegadoCss(
   required bool list,
   int limit = 5000,
 }) {
+  if (!list && rule.endsWith('::text')) {
+    rule = '${rule.substring(0, rule.length - 6)}@text';
+  }
   final steps = splitLegadoRule(rule, '@');
   if (steps.length > 12) throw const FormatException('Legado 选择器层数超过限制');
   final suffix = steps.last;
@@ -94,11 +97,25 @@ Iterable<dom.Element> _step(dom.Node node, String rule, int limit) {
     r'^(.*?)(?:\[([!\d,:.\- ]+)\]|([.!])(-?\d+(?:[:.]-?\d+)*))$',
   ).firstMatch(rule);
   final selector = (indexed?[1] ?? rule).replaceFirst(RegExp(r'\.$'), '');
+  final classes =
+      selector.startsWith('class.') &&
+          RegExp(
+            r'^[\w\u0080-\uffff:-]+(?:\s+[\w\u0080-\uffff:-]+)*$',
+          ).hasMatch(selector.substring(6))
+      ? selector.substring(6).split(RegExp(r'\s+'))
+      : null;
   final base = _css(selector);
   final nodes = selector.startsWith('text.')
       ? legadoCssQuery(node, '*').where(
           (item) => _extract(item, 'ownText').contains(selector.substring(5)),
         )
+      : classes != null &&
+            (selector.contains(':') ||
+                classes.any((v) => RegExp(r'^\d').hasMatch(v)))
+      ? legadoCssQuery(
+          node,
+          '*',
+        ).where((e) => classes.every(e.classes.contains))
       : base == 'children' || base.isEmpty
       ? node.children
       : legadoCssQuery(node, base);
