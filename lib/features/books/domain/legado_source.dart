@@ -1,3 +1,5 @@
+import 'legado_chapter_site.dart';
+
 final class LegadoCategory {
   const LegadoCategory(this.title, this.address, {this.group = ''});
 
@@ -55,11 +57,23 @@ final class LegadoSource {
     return _readingAddress.firstMatch(text)?[1]?.toLowerCase();
   }
 
+  late final _chapterTemplate = LegadoChapterSite.parse(
+    rules['chapterUrl'] ?? '',
+  );
+  late final LegadoChapterSite? chapterSite =
+      separateReading && _chapterTemplate?.origin != fixedReadingSite
+      ? _chapterTemplate
+      : null;
+
   Uri? get fixedReadingSite {
     final host = _readingHost(rules['searchLink']);
     if (host == null || host != _readingHost(rules['toc'])) return null;
     final chapter = _readingHost(rules['chapterUrl']);
-    if (chapter != null && chapter != host) return null;
+    if (chapter != null &&
+        chapter != host &&
+        (_chapterTemplate == null || _chapterTemplate.origin.host != chapter)) {
+      return null;
+    }
     return Uri.tryParse('https://$host/');
   }
 
@@ -104,8 +118,8 @@ final class LegadoSource {
     r'^https?://[a-z0-9.-]+(?::443)?/(?:[\w./~=-]|\{\{(?:key|page)\}\})*(?=\?|,\s*\{|$)',
     caseSensitive: false,
   );
-  Uri? declaredSearch(Uri site, {bool readingCandidate = false}) {
-    if ((originalHost.isNotEmpty && !separateReading && !readingCandidate) ||
+  Uri? declaredSearch(Uri site) {
+    if ((originalHost.isNotEmpty && !separateReading) ||
         !(rules['searchList']?.isNotEmpty ?? false) ||
         !(rules['searchTitle']?.isNotEmpty ?? false) ||
         !(rules['searchLink']?.isNotEmpty ?? false) ||

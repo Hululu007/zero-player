@@ -309,6 +309,7 @@ final class BookDownloadGuard {
     final hosts = {
       source.endpoint.host.toLowerCase(),
       book.uri.host.toLowerCase(),
+      ...source.additionalLegadoHosts,
       ...source.mediaHosts.map((host) => host.toLowerCase()),
     };
     for (final risk in assessments) {

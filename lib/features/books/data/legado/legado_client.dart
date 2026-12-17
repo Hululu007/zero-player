@@ -25,9 +25,14 @@ import 'legado_worker.dart';
 import 'yuque_book_list.dart';
 
 final class LegadoBookClient {
-  const LegadoBookClient(this.network, {this.allowPage, this.scriptMemory});
+  const LegadoBookClient(
+    this.network, {
+    this.allowPage,
+    this.allowChapter,
+    this.scriptMemory,
+  });
   final LegadoSourceMemory? Function(BookSource, Book?)? scriptMemory;
-  final bool Function(BookSource, Uri)? allowPage;
+  final bool Function(BookSource, Uri)? allowPage, allowChapter;
   final DocumentClient network;
 
   Future<List<LegadoCategory>> categories(
@@ -710,7 +715,13 @@ final class LegadoBookClient {
         ? address
         : null;
 
-    var next = _stored(source, chapter.uri, chapter.request);
+    final separate = source.legado!.chapterSite != null;
+    if (separate && chapter.request.isNotEmpty) {
+      throw const FormatException('独立正文站不支持附加请求参数');
+    }
+    var next = separate
+        ? LegadoRequest.chapter(source, chapter.uri.toString())
+        : _stored(source, chapter.uri, chapter.request);
     final pages = BookChapterPages<LegadoRequest>();
     final keepImages = onSegments != null && source.kind == BookKind.text;
     final illustrations = <Uri>[];
@@ -719,13 +730,15 @@ final class LegadoBookClient {
     var variables = chapter.variables;
     while (true) {
       final page = pages.begin(next.resourceKey);
-      Future<Document> load() => _fetch(
-        source,
-        next,
-        token,
-        requestGuard: requestGuard,
-        chapterPage: true,
-      );
+      Future<Document> load() => separate
+          ? _fetchChapter(source, next.uri, token, requestGuard)
+          : _fetch(
+              source,
+              next,
+              token,
+              requestGuard: requestGuard,
+              chapterPage: true,
+            );
       final document = page > 1 && next.form == null && next.json == null
           ? await retryBookPage(token, load)
           : await load();
@@ -771,12 +784,17 @@ final class LegadoBookClient {
       final more = pages.next(
         result.links
             .map(
-              (link) => LegadoRequest.parse(
-                source,
-                document.uri,
-                link,
-                page: page + 1,
-              ),
+              (link) => separate
+                  ? LegadoRequest.chapter(
+                      source,
+                      document.uri.resolve(link).toString(),
+                    )
+                  : LegadoRequest.parse(
+                      source,
+                      document.uri,
+                      link,
+                      page: page + 1,
+                    ),
             )
             .takeWhile(
               (request) =>
@@ -1183,6 +1201,41 @@ final class LegadoBookClient {
         }
       }
     }
+  }
+
+  // An extra chapter site has no general request capability. A stored
+  // reference, a redirect or a script cannot turn it into another endpoint.
+  Future<Document> _fetchChapter(
+    BookSource source,
+    Uri target,
+    CancellationToken token,
+    BookRequestGuard? guard,
+  ) async {
+    void check(Uri address) {
+      token.check();
+      if (address != target ||
+          source.legado?.chapterSite?.accepts(address) != true ||
+          allowChapter?.call(source, address) != true) {
+        throw const FormatException('请在书源管理中确认正文站点');
+      }
+      guard?.call(address, null);
+    }
+
+    check(target);
+    if (source.legado!.concurrentRate != null) {
+      await waitForLegadoRate(network, source, token);
+      check(target);
+    }
+    final document = await network.get(
+      target,
+      cancellation: token,
+      maxBytes: 2 * 1024 * 1024,
+      networkTimeout: const Duration(seconds: 12),
+      validateTarget: check,
+      mapRedirect: (_) => throw const FormatException('独立正文站不能跳转'),
+    );
+    check(document.uri);
+    return document;
   }
 
   Future<Document> _fetch(

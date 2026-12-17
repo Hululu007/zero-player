@@ -23,4 +23,7 @@ const _historicalAmsiHosts = {
 };
 
 bool bookSourceHasHistoricalAmsiClue(BookSource source) =>
-    _historicalAmsiHosts.contains(source.endpoint.host.toLowerCase());
+    _historicalAmsiHosts.contains(source.endpoint.host.toLowerCase()) ||
+    source.additionalLegadoHosts.any(
+      (host) => _historicalAmsiHosts.contains(host.toLowerCase()),
+    );

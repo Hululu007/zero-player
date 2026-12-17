@@ -7,7 +7,10 @@ List<String> legadoReviewReasons(BookSourceEntry entry) {
     if (bookSourceHasHistoricalAmsiClue(source)) '首页曾触发系统防护提示',
     if (bookSourceHasDynamicCode(source)) '规则会动态执行代码',
     ...source.legado!.cautions,
-    if (source.alternateLegadoSearch case final url?)
+    if (source.legado!.chapterSite case final site?)
+      '在 ${source.declaredLegadoSearch!.host} 的指定路径搜索书名，从 ${source.endpoint.host} 获取详情和目录。'
+          '正文只从 ${site.origin.host} 的指定路径读取，不会转发书源请求头或跟随跳转。'
+    else if (source.alternateLegadoSearch case final url?)
       '在 ${url.host} 的指定路径搜索书名。书籍详情、目录和正文从 ${source.endpoint.host} 获取。',
     if (entry.health.isNotEmpty && !entry.health.startsWith('可用')) '上次检测未通过',
   ];

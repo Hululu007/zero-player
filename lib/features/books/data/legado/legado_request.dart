@@ -222,6 +222,22 @@ final class LegadoRequest {
     this.json,
   );
 
+  factory LegadoRequest.chapter(BookSource source, String value) {
+    final site = source.legado?.chapterSite;
+    if (site == null ||
+        value.length > 2048 ||
+        value.contains('..') ||
+        value.contains(r'\') ||
+        value.contains('%') ||
+        value.contains('#') ||
+        !RegExp(r'^https?://[a-zA-Z0-9.-]+/[\w./?&=-]+$').hasMatch(value)) {
+      throw const FormatException('正文地址不符合已确认的路径');
+    }
+    final uri = legacyBookUri(Uri.parse(value));
+    if (!site.accepts(uri)) throw const FormatException('正文地址不符合已确认的路径');
+    return LegadoRequest._(uri, const {}, const {}, utf8, null, null, null);
+  }
+
   factory LegadoRequest.parse(
     BookSource source,
     Uri base,

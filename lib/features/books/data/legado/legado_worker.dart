@@ -629,6 +629,7 @@ final class _LegadoEvaluation {
         media:
             source.kind == BookKind.audio && (rules['content'] ?? '').isEmpty,
         comicChapter: source.kind == BookKind.comic,
+        separateChapter: source.legado!.chapterSite != null,
       );
       fields['url'] = request?.uri.toString() ?? '';
       final updated = bookLabel(_optional('chapterUpdated', row));
@@ -641,7 +642,14 @@ final class _LegadoEvaluation {
         volume = title;
         continue;
       }
-      if (request == null) continue;
+      if (request == null) {
+        // Volume headings may omit their ID. A missing real chapter must
+        // not silently truncate a catalogue used for a full download.
+        if (source.legado!.chapterSite != null) {
+          throw const FormatException('目录包含不符合正文站路径的章节，未完整加载');
+        }
+        continue;
+      }
       final vip = _flag('chapterVip', row);
       fields['isVip'] = vip;
       final paid = _flag('chapterPaid', row);
@@ -983,10 +991,12 @@ final class _LegadoEvaluation {
     String value, {
     bool media = false,
     bool comicChapter = false,
+    bool separateChapter = false,
     Uri? base,
   }) {
     if (value.isEmpty) return null;
     try {
+      if (separateChapter) return LegadoRequest.chapter(source, value);
       return LegadoRequest.parse(
         source,
         base ?? job.uri,

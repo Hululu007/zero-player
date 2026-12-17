@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../../domain/book.dart';
 import '../../domain/book_source_risk.dart';
+import '../../domain/legado_source.dart';
 import 'legado_css.dart';
 import 'legado_discovery.dart';
 import 'legado_request.dart';
@@ -145,8 +146,20 @@ BookSource _stageReadingSite(BookSource source, Uri declared) {
   final site = spec.fixedReadingSite;
   if (site == null ||
       site.host == source.endpoint.host ||
-      site.host == declared.host ||
-      spec.declaredSearch(site, readingCandidate: true) == null) {
+      site.host == declared.host) {
+    return source;
+  }
+  final readingRules = {
+    ...spec.toJson(),
+    // Pin root-relative searches to their original site before changing
+    // the reading origin. Uri.resolve would encode the template braces.
+    if (spec.search.startsWith('/') && !spec.search.startsWith('//'))
+      'search': '${source.endpoint.origin}${spec.search}',
+    'originalHost': declared.host,
+    'separateReading': true,
+    'headers': legadoHeaders(spec.headers, site),
+  };
+  if (LegadoSource.fromJson(readingRules).declaredSearch(site) == null) {
     return source;
   }
   publicBookUri(site);
@@ -156,14 +169,7 @@ BookSource _stageReadingSite(BookSource source, Uri declared) {
   final reading = BookSource.fromJson({
     ...source.toJson(),
     'url': site.toString(),
-    'legado': {
-      ...spec.toJson(),
-      'originalHost': declared.host,
-      'separateReading': true,
-      // Never reinterpret a referer belonging to the source key as a
-      // header for the reading site.
-      'headers': legadoHeaders(spec.headers, site),
-    },
+    'legado': readingRules,
   });
   if (reading.id != source.id) throw const FormatException('阅读站不能更改书源标识');
   return reading;

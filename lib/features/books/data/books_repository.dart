@@ -301,6 +301,11 @@ final class BooksRepository {
     DocumentClient(_http, sourceCertificates: true),
     parallelismProvider: () => parallelism,
     allowLegadoPage: _allowLegadoPage,
+    allowLegadoChapter: (source, uri) =>
+        source.legado?.chapterSite?.accepts(uri) == true &&
+        _allowLegadoPage(source, source.endpoint) &&
+        novelServiceAllowed(uri.host) &&
+        !_restrictedBookTarget(source, uri, null),
     scriptMemory: (source, book) {
       if (!_allowLegadoPage(source, source.endpoint) ||
           book != null && store.vault.isPrivate(book.id)) {

@@ -108,7 +108,11 @@ final class BookSource {
       directAudio = data['directAudio'] == true {
     if (legado?.separateReading == true) {
       final spec = legado!;
+      final chapter = spec.chapterSite;
       if (endpoint != spec.fixedReadingSite ||
+          (chapter != null &&
+              publicBookUri(chapter.origin).host ==
+                  declaredLegadoSearch?.host) ||
           declaredLegadoSearch == null ||
           spec.originalHost == endpoint.host ||
           spec.originalHost.isEmpty ||
@@ -259,6 +263,18 @@ final class BookSource {
     return target == null ? null : publicBookUri(target);
   }
 
+  // The source key and each approved role remain part of risk checks even
+  // when the main reading endpoint differs from the imported identifier.
+  Iterable<String> get additionalLegadoHosts sync* {
+    final spec = legado;
+    if (spec == null) return;
+    if (spec.originalHost.isNotEmpty) yield spec.originalHost;
+    if (spec.separateReading) {
+      yield declaredLegadoSearch!.host;
+      if (spec.chapterSite case final site?) yield site.origin.host;
+    }
+  }
+
   bool get needsSearchReview =>
       kind == BookKind.text &&
       format == BookFormat.html &&
@@ -267,6 +283,7 @@ final class BookSource {
   bool get hasLegadoBatch =>
       kind == BookKind.text &&
       format == BookFormat.html &&
+      legado?.chapterSite == null &&
       (legado?.rules['contentBatch'] ?? '').isNotEmpty;
 
   bool get hasLegadoWeb =>

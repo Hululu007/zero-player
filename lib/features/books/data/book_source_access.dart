@@ -253,16 +253,13 @@ final class BookSourceAccess {
     if (!_riskLoaded) return false;
     final installed = entry(source.id);
     if (installed != null && _archivedComic(installed)) return false;
-    final original = source.legado?.originalHost ?? '';
-    if (original.isNotEmpty &&
-        (!policy.textAllowed(original) || retiredNewsHost(original))) {
+    final aliases = source.additionalLegadoHosts.toSet();
+    if (aliases.any(
+      (host) => !policy.textAllowed(host) || retiredNewsHost(host),
+    )) {
       return false;
     }
-    final hosts = [
-      source.endpoint.host,
-      ...source.mediaHosts,
-      if (original.isNotEmpty) original,
-    ];
+    final hosts = [source.endpoint.host, ...source.mediaHosts, ...aliases];
     return kindAllowed(source.kind) &&
         !_blockedSourceIds.contains(source.id) &&
         !quarantinedBookSource(source) &&

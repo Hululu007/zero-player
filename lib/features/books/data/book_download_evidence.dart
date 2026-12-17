@@ -19,6 +19,9 @@ String bookDownloadSourceFingerprint(BookSource source) =>
 // Adding a new script capability requires renewed confirmation.
 String bookScriptApprovalKey(BookSource source) {
   final fingerprint = bookDownloadSourceFingerprint(source);
+  if (source.legado?.chapterSite != null) {
+    return 'chapter-site-v1:$fingerprint';
+  }
   if (source.legado?.separateReading == true) {
     return 'reading-site-v1:$fingerprint';
   }

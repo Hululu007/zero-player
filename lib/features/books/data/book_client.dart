@@ -104,10 +104,11 @@ final class BookClient {
     this.onTextDownload,
     this.parallelismProvider,
     this.allowLegadoPage,
+    this.allowLegadoChapter,
     this.scriptMemory,
   });
   final LegadoSourceMemory? Function(BookSource, Book?)? scriptMemory;
-  final bool Function(BookSource, Uri)? allowLegadoPage;
+  final bool Function(BookSource, Uri)? allowLegadoPage, allowLegadoChapter;
   final BookParallelism Function()? parallelismProvider;
   BookParallelism get _limits =>
       parallelismProvider?.call() ?? const BookParallelism();
@@ -159,6 +160,7 @@ final class BookClient {
   LegadoBookClient get _legado => LegadoBookClient(
     network,
     allowPage: allowLegadoPage,
+    allowChapter: allowLegadoChapter,
     scriptMemory: scriptMemory,
   );
   ShuYinAudioClient get _shuyin => ShuYinAudioClient(network);

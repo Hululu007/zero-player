@@ -10,7 +10,11 @@ import 'package:zero_player/features/books/data/book_client.dart';
 import 'package:zero_player/features/books/data/book_download_evidence.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
 import 'package:zero_player/features/books/data/legado/legado_import.dart';
+import 'package:zero_player/features/books/data/legado/legado_request.dart';
+import 'package:zero_player/features/books/data/legado/legado_search_session.dart';
 import 'package:zero_player/features/books/domain/book.dart';
+import 'package:zero_player/features/books/domain/book_site_audit_clues.dart';
+import 'package:zero_player/features/books/data/legado/legado_worker.dart';
 
 import '../../test_support/publication_catalogue_fixture.dart';
 
@@ -79,6 +83,7 @@ void main() {
     'scripts, substitutions, unrelated and ambiguous addresses cannot select a reading site',
     () {
       for (final row in [
+        {...record(), 'searchUrl': '//other.example/query?q={{key}}'},
         record(link: '@js:"$reading/book/1"'),
         record(link: '<js>"$reading/book/1"</js>'),
         record(link: 'https://{{book.kind}}/book'),
@@ -102,6 +107,203 @@ void main() {
     },
   );
 
+  test('a chapter template does not grant general host or media access', () {
+    const host = 'https://chapters.example';
+    final source = stage(
+      record(
+        chapter: r'https://chapters.example/text/@get:{bid}/{{$.id}}.html',
+      ),
+    );
+    expect(bookScriptApprovalKey(source), startsWith('chapter-site-v1:'));
+    expect(source.legado!.chapterSite!.origin.host, 'chapters.example');
+    const good = '$host/text/391/28.html';
+    final request = LegadoRequest.chapter(source, good);
+    expect(request.reference, isEmpty);
+    expect(request.headers, isEmpty);
+    expect(() => source.requestTarget(Uri.parse(good)), throwsFormatException);
+    expect(
+      () => source.requestTarget(Uri.parse(good), media: true),
+      throwsFormatException,
+    );
+    expect(
+      () => LegadoRequest.parse(source, source.endpoint, good),
+      throwsFormatException,
+    );
+    for (final link in [
+      '$host/text/391/28.html?z=1',
+      '$host/text/391/28.html#x',
+      '$host/other/391/28.html',
+      '$host/text/391/dir/28.html',
+      '$host/text/391/%2F.html',
+      '$host/text/391/28.html,{"method":"GET"}',
+      '$index/text/391/28.html',
+    ]) {
+      expect(
+        () => LegadoRequest.chapter(source, link),
+        throwsFormatException,
+        reason: link,
+      );
+    }
+    final query = stage(
+      record(
+        chapter:
+            r'http://chapters.example/entry?id={{$.novel}}&no={{$.chapter}}',
+      ),
+    );
+    expect(
+      LegadoRequest.chapter(
+        query,
+        'http://chapters.example/entry?id=2&no=13',
+      ).uri.scheme,
+      'https',
+    );
+    expect(
+      () => LegadoRequest.chapter(query, '$host/entry?id=2&no=13&more=4'),
+      throwsFormatException,
+    );
+    for (final template in [
+      r'https://chapters.example/entry?token={{$.key}}',
+      r'https://chapters.example/entry?a={{$.id}}&a=2',
+      r'https://chapters.example/html/{{$.id}},{"method":"POST"}',
+      r'https://chapters.example/entry/{{java.get("path")}}',
+    ]) {
+      expect(stage(record(chapter: template)).legado!.chapterSite, isNull);
+    }
+  });
+
+  test(
+    'standalone chapter GET rechecks approval, stored address and redirect boundaries',
+    () async {
+      const host = 'chapters.example';
+      final source = stage(
+        record(
+          chapter: r'https://chapters.example/text/@get:{bid}/{{$.id}}.html',
+        )..['header'] = {'User-Agent': 'book-source-custom'},
+      );
+      const first = 'https://$host/text/77/1.html';
+      final chapter = BookChapter('第一章', Uri.parse(first));
+      final book = Book(
+        source.id,
+        BookKind.text,
+        '春秋',
+        '甲',
+        source.endpoint.resolve('/book/77'),
+      );
+      var approved = false;
+      var redirect = false;
+      final forwarded = <String>[];
+      await withPublicationCatalogue(
+        (fixture) async {
+          final http = MediaHttpClient();
+          try {
+            final token = CancellationToken();
+            final client = BookClient(
+              DocumentClient(http),
+              allowLegadoPage: (_, u) => true,
+              allowLegadoChapter: (s, u) =>
+                  approved && s.id == source.id && u == chapter.uri,
+            );
+            Future<String> read(BookChapter item) =>
+                client.text(source, item, token, book: book);
+            await expectLater(read(chapter), throwsFormatException);
+            approved = true;
+            await expectLater(
+              read(
+                BookChapter(
+                  '异常',
+                  chapter.uri,
+                  request: '$first,{"method":"GET"}',
+                ),
+              ),
+              throwsFormatException,
+            );
+            await expectLater(
+              read(BookChapter('异常', chapter.uri.resolve('/wrong'))),
+              throwsFormatException,
+            );
+            expect(fixture.requests, isEmpty);
+            expect(await read(chapter), '第一章正文');
+            expect(forwarded, isEmpty);
+            redirect = true;
+            await expectLater(read(chapter), throwsA(isA<Exception>()));
+            expect(fixture.requests, [chapter.uri, chapter.uri]);
+            approved = false;
+            await expectLater(read(chapter), throwsFormatException);
+            expect(fixture.requests, hasLength(2));
+          } finally {
+            http.close();
+          }
+        },
+        host: host,
+        respond: (req) async {
+          if (req.headers.value(HttpHeaders.userAgentHeader) ==
+              'book-source-custom') {
+            forwarded.add('agent');
+          }
+          req.response.headers.contentType = ContentType.html;
+          if (redirect) {
+            req.response.statusCode = 302;
+            req.response.headers.set(
+              HttpHeaders.locationHeader,
+              'https://$host/text/77/2.html',
+            );
+          } else {
+            req.response.write('<article>第一章正文</article>');
+          }
+          await req.response.close();
+        },
+      );
+    },
+  );
+
+  test(
+    'separate chapter sites keep volume headers but reject incomplete downloads',
+    () async {
+      final source = stage(
+        record()
+          ..['bookSourceUrl'] = 'https://api.jiaston.com'
+          ..['ruleToc'] = {
+            'chapterList': r'$.items',
+            'chapterName': r'$.title',
+            'isVolume': r'$.volume',
+            'chapterUrl': r'https://chapter.example/read/{{$.id}}.html',
+          },
+      );
+      expect(bookSourceHasHistoricalAmsiClue(source), isTrue);
+      expect(
+        source.additionalLegadoHosts,
+        containsAll(['api.jiaston.com', 'lookup.example', 'chapter.example']),
+      );
+      Future<LegadoPage> parse(bool valid) => runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.toc,
+          address: 'toc',
+          input: jsonEncode({
+            'items': [
+              {'title': '上卷', 'volume': true},
+              {'title': '第一章', 'id': 2},
+              {'title': '第二章', if (valid) 'id': 3},
+            ],
+          }),
+        ),
+        CancellationToken(),
+      );
+      final page = await parse(true);
+      expect(page.chapters.map((item) => item.volume), ['上卷', '上卷']);
+      expect(
+        page.chapters.last.uri.toString(),
+        'https://chapter.example/read/3.html',
+      );
+      await expectLater(parse(false), throwsFormatException);
+    },
+  );
+
+  group('bundled reading sites', () => _catalogueTests(stage));
+}
+
+void _catalogueTests(BookSource Function(Map) stage) {
   late List<Map> catalog;
   setUpAll(() async {
     final bytes = await File(
@@ -117,6 +319,57 @@ void main() {
         row['bookSourceUrl'] == source &&
         row['ruleSearch'] is Map &&
         (row['ruleSearch']['bookUrl'] as String? ?? '').startsWith(link),
+  );
+
+  test(
+    'named and URL source keys keep the same public chapter template on reload',
+    () {
+      for (final id in [
+        'https://api.leeyegy.com/',
+        'API-1#kd11',
+        'https://souxs.leeyegy.com#md-yuan11',
+      ]) {
+        final row = catalog.firstWhere(
+          (r) =>
+              r['bookSourceUrl'] == id &&
+              r['ruleToc'] is Map &&
+              (r['ruleToc']['chapterUrl'] as String? ?? '').startsWith(
+                'https://contentxs.pysmei.com/',
+              ),
+        );
+        final source = BookSource.fromJson(stage(row).toJson());
+        expect(source.id, importLegadoBook(row).id);
+        expect(source.endpoint.host, 'infosxs.pysmei.com');
+        if (id.contains('souxs.')) {
+          final request = LegadoSearchSession(
+            source,
+            (_) {},
+          ).parse(source.legado!.search, '春秋&夏', 1);
+          expect(request.uri.origin, 'https://souxs.leeyegy.com');
+          expect(request.uri.path, '/search.aspx');
+          expect(request.uri.queryParameters, {
+            'key': '春秋&夏',
+            'siteid': 'app2',
+          });
+        }
+        expect(
+          source.legado!.chapterSite!.accepts(
+            Uri.parse(
+              'https://contentxs.pysmei.com/BookFiles/Html/2/1123/7.html',
+            ),
+          ),
+          isTrue,
+        );
+        expect(
+          source.legado!.chapterSite!.accepts(
+            Uri.parse(
+              'https://contentxs.pysmei.com/BookFiles/Html/2/1123/info.html?post=1',
+            ),
+          ),
+          isFalse,
+        );
+      }
+    },
   );
 
   test(
