@@ -22,6 +22,7 @@ BookSource _webSource() {
 
 void _webRequestOptions() {
   _webPageReadiness();
+  _webWaitingChoices();
   testWidgets(
     'reviewed request and response scripts persist when downloading chapters',
     (_) async {
@@ -884,6 +885,79 @@ void _webPageReadiness() {
       expect(
         paths.where((p) => p.startsWith('/text/')),
         unorderedEquals(['/text/first', '/text/second']),
+      );
+    },
+  );
+}
+
+void _webWaitingChoices() {
+  testWidgets(
+    'delayed chapter uses fallback markup before the cleanup script',
+    (_) async {
+      const host = 'fallback-html.fixture.example';
+      final chapter = BookChapter(
+        '第一章',
+        Uri.https(host, '/text'),
+        request: 'https://$host/text,{"webView":true}',
+      );
+      await HttpOverrides.runWithHttpOverrides(
+        () => withPublicationCatalogue(
+          (site) async {
+            final http = MediaHttpClient();
+            try {
+              final client = LegadoBookClient(
+                DocumentClient(http),
+                allowPage: (s, url) => url.host == host,
+              );
+              Future<String> read(String rule) {
+                final source = parseBookSourceRecord({
+                  'bookSourceName': '备用页面',
+                  'bookSourceUrl': 'https://$host',
+                  'searchUrl': '/s',
+                  'ruleToc': {
+                    'chapterList': 'li',
+                    'chapterName': 'a@text',
+                    'chapterUrl': r"a@href##$##,{'webView': true}",
+                  },
+                  'ruleContent': {'content': rule},
+                });
+                return client.text(source, chapter, CancellationToken());
+              }
+
+              expect(
+                await read(
+                  'class.article@html||class.content@p@html||tag.article@html',
+                ),
+                '第一章正文',
+              );
+              expect(
+                await read(r'''@css:.missing,.content@html
+          <js>result.replace(/第一章/,'第二章') || '不可用'</js>'''),
+                '第二章正文',
+              );
+              expect(await read('id.text@html||class.msg@html##广告'), '第三章正文');
+              expect(site.requests.map((v) => v.path), [
+                '/text',
+                '/text',
+                '/text',
+              ]);
+            } finally {
+              http.close();
+            }
+          },
+          host: host,
+          respond: (req) async {
+            final r = req.response;
+            r.headers.contentType = ContentType.html;
+            r.write('''<main></main><script>
+      setTimeout(()=>document.querySelector("main").innerHTML=
+        '<div class="content"><p>第一章正文</p></div><div class="msg">第三章广告正文</div>',2500);
+      setTimeout(()=>fetch('/late'),5000);
+      </script>''');
+            await r.close();
+          },
+        ),
+        _LocalNetwork(),
       );
     },
   );

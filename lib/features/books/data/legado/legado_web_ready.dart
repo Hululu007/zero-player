@@ -28,9 +28,9 @@ String? _selector(String? raw) {
       rule.startsWith('@') ||
       rule.startsWith(r'$') ||
       rule.contains('{{') ||
-      rule.contains('||') ||
-      rule.contains('&&') ||
-      rule.contains('%%') ||
+      const ['||', '&&', '%%'].any(
+        (op) => rule.contains(op) && splitLegadoRule(rule, op).length > 1,
+      ) ||
       legadoFieldMarker.hasMatch(rule) ||
       legadoPut.hasMatch(rule)) {
     return null;
@@ -104,9 +104,27 @@ bool Function()? legadoWebReady(
         rules['chapterUrl'],
       );
     case LegadoWebTarget.chapter:
-      final field = _selector(rules['content']);
-      return field == null ? null : _guarded(() => _filled(doc, field));
+      return _chapter(doc, rules['content']);
   }
+}
+
+// Some chapter rules select a block, then clean its HTML in a script.
+// Stop at the first script marker. Neither the script nor its arguments
+// are part of a selector, even when they contain || or ##.
+bool Function()? _chapter(dom.Document doc, String? rule) {
+  if (rule == null || rule.isEmpty) return null;
+  final end = legadoFieldMarker.firstMatch(rule)?.start ?? rule.length;
+  if (end == 0 || end > 4096) return null;
+  final base = splitLegadoRule(rule.substring(0, end), '##').first;
+  final alternatives = splitLegadoRule(base, '||');
+  if (alternatives.length > 12) return null;
+  final fields = <String>[];
+  for (final item in alternatives) {
+    final field = _selector(item);
+    if (field == null) return null;
+    fields.add(field);
+  }
+  return _guarded(() => fields.any((field) => _filled(doc, field)));
 }
 
 bool Function()? _rows(
