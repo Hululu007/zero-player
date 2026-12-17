@@ -1,4 +1,5 @@
 import 'package:html/dom.dart' as dom;
+import 'package:html/parser.dart' as html;
 
 import '../book_html.dart';
 
@@ -20,24 +21,32 @@ final class LegadoMarkup {
         (match[1]!.toLowerCase() == 'all' || _tag.hasMatch(rule));
   }
 
+  // SourceHtmlParser enables Tag.SelfClose. An explicit Jsoup.parse in
+  // JavaScript still uses the ordinary HTML parser.
+  final _selfClosed = Expando<bool>();
+  bool canCopyForScript(dom.Document doc) => _selfClosed[doc] != true;
+
   dom.Document parse(
     String input, {
     bool keepNavigation = false,
     bool chapterLinks = false,
+    bool keepDataNodes = false,
   }) {
-    final doc = chapterLinks
-        ? chapterNavigation(input)
-        : parseBookHtml(input, keepNavigation: keepNavigation);
-    if (_data.hasMatch(input)) {
-      _pages[doc] = _MarkupPage(
-        () => chapterLinks
-            ? chapterNavigation(input, keepDataNodes: true)
-            : parseBookHtml(
-                input,
-                keepNavigation: keepNavigation,
-                keepDataNodes: true,
-              ),
+    dom.Document build(bool data) {
+      final parser = input.contains('/>') ? _SourceParser(input) : null;
+      final doc = sanitizeBookHtml(
+        parser?.parse() ?? html.parse(input),
+        keepNavigation: keepNavigation || chapterLinks,
+        keepDataNodes: data,
+        chapterLinks: chapterLinks,
       );
+      if (parser?.closed == true) _selfClosed[doc] = true;
+      return doc;
+    }
+
+    final doc = build(keepDataNodes);
+    if (!keepDataNodes && _data.hasMatch(input)) {
+      _pages[doc] = _MarkupPage(() => build(true));
     }
     return doc;
   }
@@ -100,5 +109,49 @@ final class _MarkupPage {
       matches[element] = raw.current;
     }
     return raw.moveNext() ? const {} : matches;
+  }
+}
+
+// html5lib reports a trailing solidus only after the tokenizer has parsed
+// a real non-void start tag. A slash in an unquoted URL, comment, script,
+// or attribute value must never act as an end tag.
+final class _SourceParser extends html.HtmlParser {
+  _SourceParser(String super.input);
+  bool closed = false;
+  static final _name = RegExp(r'^[a-z][a-z0-9:_-]*$');
+  final _closers = <String, void Function()>{};
+
+  @override
+  void parseError(
+    span,
+    String errorcode, [
+    Map<String, Object?>? datavars = const {},
+  ]) {
+    if (errorcode == 'non-void-element-with-trailing-solidus') {
+      final tag = datavars?['name'];
+      if (tag is String &&
+          _name.hasMatch(tag) &&
+          tree.openElements.lastOrNull?.localName == tag) {
+        final close = _closers[tag] ?? _closer(tag);
+        close();
+        closed = true;
+        return;
+      }
+    }
+    super.parseError(span, errorcode, datavars);
+  }
+
+  void Function() _closer(String tag) {
+    // Feed a normal end tag back into the same tree builder, including
+    // formatting, raw text and table modes. Token types stay in html.
+    final end = html.HtmlParser('</$tag>').tokenizer..moveNext();
+    final token = end.current;
+    void close() {
+      tokenizer.state = tokenizer.dataState;
+      tokenizer.tokenQueue.addFirst(token);
+    }
+
+    if (_closers.length < 64) _closers[tag] = close;
+    return close;
   }
 }

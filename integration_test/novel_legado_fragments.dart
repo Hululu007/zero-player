@@ -225,4 +225,65 @@ void _legadoFragments() {
       expect(page.links, ['/b']);
     },
   );
+
+  testWidgets(
+    'self-closing chapter anchors and scripted next links survive a full offline download',
+    (_) async {
+      const host = 'empty-anchor.fixture.example';
+      final source = parseBookSourceRecord({
+        'bookSourceName': '正文空锚点',
+        'bookSourceUrl': 'https://$host',
+        'searchUrl': '/search',
+        'ruleSearch': {
+          'bookList': 'li',
+          'name': 'ownText',
+          'bookUrl': 'a@href',
+        },
+        'ruleBookInfo': {'intro': 'p@text', 'tocUrl': 'a@href'},
+        'ruleToc': {
+          'chapterList': r'''@js:
+          const literal=org.jsoup.Jsoup.parse(src).selectFirst('li a');
+          if(!literal.text() || java.getString('li a@text')!=='') throw Error('anchor');
+          java.getElements('li')''',
+          'chapterName': 'ownText',
+          'chapterUrl': r'''a@href@js:
+          chapter.putVariable('next','a[href="'+result+'_2"]@href||');
+          result''',
+          'nextTocUrl': '.more@href',
+        },
+        'ruleContent': {
+          'content': '//article/p/text()',
+          'nextContentUrl': r'''@js:
+          const links=java.getStringList(java.get('next')+'a:matches(下一页)@href');
+          chapter.putVariable('next',null);
+          links.size()?links.last():'' ''',
+        },
+      });
+      final sent = <String>[];
+      await _verifySelectorDownload(host, source, (request) async {
+        final path = request.uri.path;
+        sent.add(path);
+        final response = request.response;
+        response.headers.contentType = ContentType.html;
+        response.write(switch (path) {
+          '/search' => '<li><a href="/book"/>春秋</li>',
+          '/book' => '<p>故事简介</p><a href="/toc">目录</a>',
+          '/toc' =>
+            '<li><a href="/first"/>第一章</li><a class="more" href="/toc2">下一页</a>',
+          '/toc2' => '<li><a href="/second"/>第二章</li>',
+          '/first' || '/second' =>
+            '<article><p><a id="chapter"/>${path == '/first' ? '第一章' : '第二章'}正文</p></article>'
+                '<nav><a href="${path}_2">继续</a><a href="/wrong">下一页</a></nav>',
+          '/first_2' || '/second_2' =>
+            '<article><p><span/>末段</p></article><a href="/wrong">下一章</a>',
+          _ => '错误地址',
+        });
+        await response.close();
+      });
+      for (final path in ['/first', '/first_2', '/second', '/second_2']) {
+        expect(sent.where((p) => p == path), hasLength(1), reason: '$sent');
+      }
+      expect(sent, isNot(contains('/wrong')));
+    },
+  );
 }

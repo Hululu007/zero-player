@@ -579,7 +579,8 @@ final class LegadoRules {
         !chapterContent &&
         value is dom.Document &&
         identical(value, original) &&
-        identical(value, root);
+        identical(value, root) &&
+        _markup!.canCopyForScript(value);
     Object? encode(Object? data) => _page(data) ? input : nodes.encode(data);
     final scopedBook =
         source.kind == BookKind.text &&
@@ -1083,7 +1084,10 @@ final class LegadoRules {
           rule.startsWith('/html/') ||
           rule.startsWith('./')) {
         return selectLegadoXPath(
-          target is dom.Node ? target : parseBookHtml(_asText(target)),
+          target is dom.Node
+              ? target
+              : _markup?.parse(_asText(target)) ??
+                    parseBookHtml(_asText(target)),
           xpath,
         );
       }
@@ -1093,7 +1097,8 @@ final class LegadoRules {
         ? data
               ? _markup.scope(target)
               : target
-        : parseBookHtml(_asText(target), keepDataNodes: data);
+        : _markup?.parse(_asText(target), keepDataNodes: data) ??
+              parseBookHtml(_asText(target));
     final selector = rule.replaceFirst(
       RegExp(r'^(?:@css:|@@)', caseSensitive: false),
       '',

@@ -7,8 +7,18 @@ dom.Document parseBookHtml(
   String input, {
   bool keepNavigation = false,
   bool keepDataNodes = false,
+}) => sanitizeBookHtml(
+  html.parse(input),
+  keepNavigation: keepNavigation,
+  keepDataNodes: keepDataNodes,
+);
+
+dom.Document sanitizeBookHtml(
+  dom.Document document, {
+  bool keepNavigation = false,
+  bool keepDataNodes = false,
+  bool chapterLinks = false,
 }) {
-  final document = html.parse(input);
   final dataNodes = keepDataNodes ? '' : 'script, style, ';
   for (final node in document.querySelectorAll(
     '${dataNodes}iframe, object, embed, template, noscript, svg, '
@@ -16,6 +26,7 @@ dom.Document parseBookHtml(
   )) {
     node.remove();
   }
+  if (chapterLinks) _filterChapterLinks(document, keepDataNodes);
   return document;
 }
 
@@ -28,12 +39,15 @@ final _leadingArrows = RegExp(r'^[»›→>《〈\s]+');
 
 /// Some sites reuse the "next page" button for the next chapter on the
 /// last page. Keep element positions intact for indexed source selectors.
-dom.Document chapterNavigation(String input, {bool keepDataNodes = false}) {
-  final document = parseBookHtml(
-    input,
-    keepNavigation: true,
-    keepDataNodes: keepDataNodes,
-  );
+dom.Document chapterNavigation(String input, {bool keepDataNodes = false}) =>
+    sanitizeBookHtml(
+      html.parse(input),
+      keepNavigation: true,
+      keepDataNodes: keepDataNodes,
+      chapterLinks: true,
+    );
+
+void _filterChapterLinks(dom.Document document, bool keepDataNodes) {
   for (final link in document.querySelectorAll('a[href]')) {
     var visible = link;
     if (keepDataNodes && link.querySelector('script,style') != null) {
@@ -45,7 +59,6 @@ dom.Document chapterNavigation(String input, {bool keepDataNodes = false}) {
     final label = visible.text.trim().replaceFirst(_leadingArrows, '');
     if (_chapterLabel.hasMatch(label)) link.attributes.remove('href');
   }
-  return document;
 }
 
 String plainBookText(

@@ -6,12 +6,14 @@ import 'package:zero_player/features/books/data/book_html.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
 import 'package:zero_player/features/books/data/legado/legado_css.dart';
 import 'package:zero_player/features/books/data/legado/legado_jsoup.dart';
+import 'package:zero_player/features/books/data/legado/legado_markup.dart';
 import 'package:zero_player/features/books/data/legado/legado_script_budget.dart';
 import 'package:zero_player/features/books/data/legado/legado_script_dom.dart';
 import 'package:zero_player/features/books/data/legado/legado_script_pattern.dart';
 import 'package:zero_player/features/books/data/legado/legado_worker.dart';
 
 void main() {
+  _selfClosingTags();
   _scriptDomTests();
   _textTests();
   final doc = parseBookHtml(
@@ -306,6 +308,97 @@ void _textTests() {
         selectLegadoCss(page, 'pre@text', list: false).single,
         '一  二\n  三',
       );
+    },
+  );
+}
+
+void _selfClosingTags() {
+  test(
+    'source HTML closes non-void tags only when the tokenizer sees a trailing slash',
+    () {
+      final markup = LegadoMarkup();
+      const sample =
+          '<a href="/one"/>甲<a href=/two/>乙<a href=/three />丙'
+          '<A title="a/>b" href="four" />丁<span class=x />戊';
+      final page = markup.parse(sample);
+      final anchors = page.querySelectorAll('a');
+      expect(anchors.map((e) => e.text), ['', '乙', '', '']);
+      expect(anchors.map((e) => e.attributes['href']), [
+        '/one',
+        '/two/',
+        '/three',
+        'four',
+      ]);
+      expect(anchors.last.attributes['title'], 'a/>b');
+      expect(page.querySelector('span')!.text, isEmpty);
+      expect(page.body!.text, '甲乙丙丁戊');
+      expect(parseBookHtml(sample).querySelector('a')!.text, '甲');
+    },
+  );
+  test(
+    'comments, quoted tags and raw text are inert in both views of a row',
+    () {
+      const sample =
+          '<!-- <a/> --><div title="<span/>"><script>"<a/>"</script>'
+          '<p>甲<span/>乙</p><style>.a{content:"<a/>"}</style></div>';
+      final markup = LegadoMarkup();
+      final row = markup.parse(sample).querySelector('div')!;
+      expect(row.querySelector('span')!.text, isEmpty);
+      expect(row.text, '甲乙');
+      expect(row.attributes['title'], '<span/>');
+      final raw = markup.scope(row) as Element;
+      expect(raw.querySelector('script')!.text, '"<a/>"');
+      expect(raw.querySelector('style')!.text, '.a{content:"<a/>"}');
+      expect(raw.querySelector('span')!.text, isEmpty);
+      expect(raw.querySelector('a'), isNull);
+      for (final name in ['script', 'title', 'style', 'textarea']) {
+        final page = markup.parse('<$name/>正文<p>末</p>');
+        expect(page.body!.text, '正文末', reason: name);
+      }
+    },
+  );
+  test(
+    'chapter, navigation and XPath selectors see the same empty placeholder',
+    () async {
+      final source = parseBookSourceRecord({
+        'bookSourceName': '空锚点',
+        'bookSourceUrl': 'https://rows.fixture.example',
+        'searchUrl': '/search',
+        'ruleToc': {
+          'chapterList': 'li',
+          'chapterName': 'span@text||b@text',
+          'chapterUrl': 'a@href',
+        },
+        'ruleContent': {
+          'content': '//article/p/text()',
+          'nextContentUrl': 'nav a:matches(下一页)@href',
+        },
+      });
+      final page = await runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.toc,
+          input: '<li><a href="/1"/><span/><b>春秋</b></li>',
+        ),
+        CancellationToken(),
+      );
+      expect(page.chapters.single.title, '春秋');
+      expect(page.chapters.single.uri.path, '/1');
+      final part = await runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.content,
+          chapter: page.chapters.single,
+          input:
+              '<article><p><a href="/ignore"/>段落正文</p></article>'
+              '<nav><a href="/skip"/>下一页<a href="/ok">下一页</a><a href="/chapter">下一章</a></nav>',
+        ),
+        CancellationToken(),
+      );
+      expect(part.content, '段落正文');
+      expect(part.links, ['/ok']);
     },
   );
 }
