@@ -2,6 +2,9 @@ import 'dart:convert';
 
 import 'legado_request.dart';
 
+final legadoFilterPattern = RegExp(r'/(?:\\.|[^/\\])*/[ims]*');
+final _filterPatternStart = RegExp(r'=~\s*');
+
 /// Split rule operators outside selectors, quoted strings and templates.
 List<String> splitLegadoRule(String input, String operator) {
   // In ## rules a space is a valid pattern or replacement in its own right.
@@ -37,6 +40,18 @@ List<String> splitLegadoRule(String input, String operator) {
     if (quote != null) {
       if (char == quote) quote = null;
       continue;
+    }
+    // A slash-delimited JSON predicate can contain quotes or brackets,
+    // even if its pattern is invalid and the next || branch must be used.
+    if (char == '=' && expected.isNotEmpty && input.contains('[?')) {
+      final prefix = _filterPatternStart.matchAsPrefix(input, index);
+      if (prefix != null) {
+        final re = legadoFilterPattern.matchAsPrefix(input, prefix.end);
+        if (re != null) {
+          index = re.end - 1;
+          continue;
+        }
+      }
     }
     if (char == "'" || char == '"') {
       quote = char;

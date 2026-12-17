@@ -255,7 +255,119 @@ void _jsonRowDownload() {
   );
 }
 
+void _jsonFilterDownload() {
+  testWidgets(
+    'filtered search, alternate catalog and conditional chapter pages download offline',
+    (_) async {
+      const host = 'filtered.fixture.example';
+      final source = parseBookSourceRecord({
+        'bookSourceName': '分组筛选',
+        'bookSourceUrl': 'https://$host',
+        'searchUrl': '/find?q={{key}}',
+        'ruleSearch': {
+          'bookList': r'@JSon:$.*[?(@.novelName)]&&$.*[?(@.novelname)]',
+          'name': 'novelName||novelname',
+          'author': 'author',
+          'bookUrl': 'url',
+        },
+        'ruleBookInfo': {
+          'name': 'name',
+          'intro': 'intro',
+          'tocUrl':
+              r"""$.sites[?(@.source=='local')].url||$.sites[?(@.source!='excluded')].url""",
+        },
+        'ruleToc': {
+          'chapterList': r'''$.data.list[*].list[?(@.hasContent==1)]<js>
+          const rows = java.getElements("$.data.list[*].list[?(@.kind in ['text','novel'] && @.name =~ /第.+章/)]");
+          if(rows.size() !== 1 || rows.first().url !== result.first().url) throw Error("catalog filter");
+          result
+          </js>''',
+          'chapterName': 'name',
+          'chapterUrl': 'url',
+          'nextTocUrl': r'$.links[?(@.rel=="next")].url',
+        },
+        'ruleContent': {'content': r'$.data[?(@.hasContent==1)].content'},
+      });
+      final paths = <String>[];
+      await _verifySelectorDownload(host, source, (request) async {
+        final path = request.uri.path;
+        paths.add(path);
+        final first = path == '/toc' || path == '/first';
+        final title = first ? '第一章' : '第二章';
+        final row = {
+          'name': title,
+          'url': first ? '/first' : '/second',
+          'kind': 'text',
+          'hasContent': first ? '1' : 1,
+        };
+        final body = {
+          'hasContent': first ? 1 : '1',
+          'content': '$title正文<br>末段',
+        };
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode(switch (path) {
+            '/find' => {
+              'hit': {
+                'novelName': '春秋',
+                'author': '甲',
+                'url': '/book',
+                'related': {'novelName': '春秋', 'url': '/wrong'},
+              },
+              'ads': [
+                {'title': '广告', 'url': '/wrong'},
+              ],
+            },
+            '/book' => {
+              'name': '春秋',
+              'intro': '故事简介',
+              'sites': [
+                {'source': 'excluded', 'url': '/wrong'},
+                {'source': 'page', 'url': '/toc'},
+              ],
+            },
+            '/toc' || '/more' => {
+              'data': {
+                'list': [
+                  {
+                    'list': first
+                        ? row
+                        : [
+                            {'name': '分卷', 'hasContent': 0, 'url': '/wrong'},
+                            row,
+                          ],
+                  },
+                ],
+              },
+              'links': [
+                {'rel': 'self', 'url': path},
+                if (first) {'rel': 'next', 'url': '/more'},
+              ],
+            },
+            '/first' || '/second' => {
+              'data': first
+                  ? [
+                      {'hasContent': 0, 'content': '预览'},
+                      body,
+                    ]
+                  : body,
+            },
+            _ => {'error': 'unexpected'},
+          }),
+        );
+        await request.response.close();
+      });
+      expect(
+        paths,
+        containsAll(['/find', '/book', '/toc', '/more', '/first', '/second']),
+      );
+      expect(paths, isNot(contains('/wrong')));
+    },
+  );
+}
+
 void _legadoSelectors() {
+  _jsonFilterDownload();
   _jsonRowDownload();
   _scriptFieldCases();
   _scriptSelectors();

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:json_path/json_path.dart';
 
+import 'legado_regex.dart';
 import 'legado_rule_tokens.dart';
 
 part 'legado_json_filters.dart';

@@ -127,7 +127,10 @@ final class _PredicateParser {
   static final _literal = RegExp(
     r'true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[Ee][+-]?\d+)?',
   );
-  static final _op = RegExp(r'===|!==|==|!=|<=|>=|<|>');
+  static final _op = RegExp(
+    r'===|!==|==|!=|<=|>=|<|>|=~|(?:in|nin|contains|size|empty|subsetof|anyof|noneof|all)\b',
+    caseSensitive: false,
+  );
 
   String? _consume(RegExp pattern) {
     final m = pattern.matchAsPrefix(text, at);
@@ -178,7 +181,7 @@ final class _PredicateParser {
     }
     final left = _operand();
     _consume(_spaces);
-    final op = _consume(_op);
+    final op = _consume(_op)?.toLowerCase();
     if (op == null) return (row, ctx) => !identical(left(row, ctx), _missing);
     final right = _operand();
     return (row, ctx) => _compare(left(row, ctx), op, right(row, ctx));
@@ -188,16 +191,50 @@ final class _PredicateParser {
     _consume(_spaces);
     if (at >= text.length) throw const LegadoJsonSyntax();
     if (text[at] == '@' || text[at] == r'$') return _path();
+    final pattern = _consume(legadoFilterPattern);
+    if (pattern != null) {
+      final end = pattern.lastIndexOf('/');
+      final flags = pattern.substring(end + 1);
+      final prefix = flags.isEmpty ? '' : '(?$flags)';
+      final re = legadoRegex(prefix + pattern.substring(1, end), whole: true);
+      return (_, _) => re;
+    }
+    final literal = _constant(0);
+    return (_, _) => literal;
+  }
+
+  Object? _constant(int level) {
+    if (level > 32) throw const LegadoJsonSyntax();
+    if (_take('[')) {
+      final items = <Object?>[];
+      if (_take(']')) return items;
+      do {
+        items.add(_constant(level + 1));
+      } while (_take(','));
+      require(']');
+      return items;
+    }
+    if (_take('{')) {
+      final values = <String, Object?>{};
+      if (_take('}')) return values;
+      do {
+        final key = _constant(level + 1);
+        if (key is! String) throw const LegadoJsonSyntax();
+        require(':');
+        values[key] = _constant(level + 1);
+      } while (_take(','));
+      require('}');
+      return values;
+    }
     final token = _consume(_quoted);
     if (token != null) {
       final s = legadoStringLiteral(token);
       if (s == null) throw const LegadoJsonSyntax();
-      return (_, _) => s;
+      return s;
     }
     final value = _consume(_literal);
     if (value == null) throw const LegadoJsonSyntax();
-    final decoded = jsonDecode(value);
-    return (_, _) => decoded;
+    return jsonDecode(value);
   }
 
   _Operand _path() {
@@ -208,7 +245,10 @@ final class _PredicateParser {
       var brackets = 0;
       do {
         if (at >= text.length) throw const LegadoJsonSyntax();
-        if (_consume(_quoted) != null) continue;
+        if (_consume(_quoted) != null ||
+            _consume(legadoFilterPattern) != null) {
+          continue;
+        }
         final c = text[at++];
         if (c == '[') brackets++;
         if (c == ']') brackets--;
@@ -259,6 +299,40 @@ bool _equals(Object? a, Object? b, {bool strict = false}) {
 bool _compare(Object? a, String op, Object? b) {
   if (op == '==' || op == '===') return _equals(a, b, strict: op == '===');
   if (op == '!=' || op == '!==') return !_equals(a, b, strict: op == '!==');
+  switch (op) {
+    case '=~':
+      if (a is RegExp) return _matchesPattern(a, b);
+      return b is RegExp && _matchesPattern(b, a);
+    case 'size':
+    case 'empty':
+      final length = switch (a) {
+        String s => s.length,
+        List list => list.length,
+        _ => null,
+      };
+      if (length == null) return false;
+      if (op == 'empty') return (length == 0) == b;
+      return b is num && b.isFinite && length == b.toInt();
+    case 'contains':
+      if (a is String && b is String) return a.contains(b);
+      return a is List && a.any((v) => _equals(b, v));
+    case 'in':
+    case 'nin':
+      final found = b is List && b.any((v) => _equals(a, v));
+      return op == 'in' ? found : !found;
+    case 'subsetof':
+    case 'anyof':
+    case 'noneof':
+      if (a is! List || b is! List) return false;
+      bool included(Object? value) => b.any((v) => _equals(value, v));
+      if (op == 'subsetof') return a.every(included);
+      final common = a.any(included);
+      return op == 'anyof' ? common : !common;
+    case 'all':
+      // Jayway 3.0.0 ALL accepts only programmatic ValueListNode operands.
+      // Literal arrays and JSONPath references are JsonNodes and never match.
+      return false;
+  }
   final delta = switch ((a, b)) {
     (num x, num y) => x.compareTo(y),
     (String x, String y) => x.compareTo(y),
@@ -272,4 +346,13 @@ bool _compare(Object? a, String op, Object? b) {
     '>=' => delta >= 0,
     _ => false,
   };
+}
+
+bool _matchesPattern(RegExp pattern, Object? value) {
+  bool matches(Object? item) {
+    final input = item is String || item is num || item is bool ? '$item' : '';
+    return pattern.matchAsPrefix(input) != null;
+  }
+
+  return value is List ? value.any(matches) : matches(value);
 }

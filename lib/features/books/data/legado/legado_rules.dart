@@ -16,6 +16,7 @@ import 'legado_request.dart';
 import 'legado_replacement_pattern.dart';
 import 'legado_fonts.dart';
 import 'legado_json.dart';
+import 'legado_regex.dart';
 import 'legado_rule_tokens.dart';
 import 'legado_script.dart';
 import 'legado_replay.dart';
@@ -1291,53 +1292,6 @@ String _asText(
       : plainBookText(dom.Text(text));
 }
 
-// Dart treats an unknown \h as the literal letter h. Android patterns
-// commonly use it inside and outside bracket classes in title cleanup.
-String _javaCharacterClasses(String pattern) {
-  if (!pattern.contains(r'\h') &&
-      !pattern.contains(r'\H') &&
-      !pattern.contains(r'\R')) {
-    return pattern;
-  }
-  const horizontal = r'\t \u00a0\u1680\u180e\u2000-\u200a\u202f\u205f\u3000';
-  var inClass = false;
-  final out = StringBuffer();
-  for (var i = 0; i < pattern.length; i++) {
-    final c = pattern[i];
-    if (c == r'\' && i + 1 < pattern.length) {
-      final escaped = pattern[++i];
-      out.write(switch (escaped) {
-        'h' => inClass ? horizontal : '[$horizontal]',
-        'H' when !inClass => '[^$horizontal]',
-        'R' when !inClass => r'(?:\r\n|[\n\v\f\r\u0085\u2028\u2029])',
-        _ => '\\$escaped',
-      });
-    } else {
-      if (c == '[') inClass = true;
-      if (c == ']') inClass = false;
-      out.write(c);
-    }
-  }
-  return out.toString();
-}
-
-RegExp legadoRegex(String expression, {bool whole = false}) {
-  final flags = RegExp(r'^\(\?([ims]+)\)').firstMatch(expression);
-  final enabled = flags?[1] ?? '';
-  final body = flags == null ? expression : expression.substring(flags.end);
-  final normalized = _javaCharacterClasses(body);
-  return RegExp(
-    whole
-        ? '(?:$normalized)'
-              r'(?![\s\S])'
-        : normalized,
-    unicode: normalized.contains(r'\p{') || normalized.contains(r'\P{'),
-    caseSensitive: !enabled.contains('i'),
-    multiLine: enabled.contains('m'),
-    dotAll: enabled.contains('s'),
-  );
-}
-
 // Keep compiled expressions local to this rule evaluation. A long chapter
 // list often applies the same title cleanup thousands of times.
 final class _FieldReplacement {
@@ -1352,7 +1306,7 @@ final class _FieldReplacement {
     if (_compiled.length >= 16) _compiled.remove(_compiled.keys.first);
     try {
       return _compiled[expression] = legadoReplacementPattern(
-        _javaCharacterClasses(expression),
+        legadoCharacterClasses(expression),
       );
     } on FormatException {
       // A source written against an older reader can still be valid in the

@@ -238,6 +238,10 @@ void main() {
     },
   );
 
+  _jsonFilterCases();
+}
+
+void _jsonFilterCases() {
   test(
     'search filters check the book object itself or each array row',
     () async {
@@ -381,4 +385,97 @@ void main() {
     expect(r.elements(r'$..[?(@.id && @.id != 0)].id', r.root), [1, 2]);
     expect(r.elements(r'$..[?(@.id == 1)].title', r.root), ['第一章']);
   });
+
+  test(
+    'full match regular expressions and literal arrays filter the selected rows',
+    () {
+      final source = _source();
+      final rules = LegadoRules(
+        source,
+        source.endpoint,
+        jsonEncode({
+          'items': [
+            {
+              'id': 1,
+              'title': 'Book/one',
+              'tags': ['x', 'y'],
+              'meta': {'a': true},
+            },
+            {'id': 2, 'title': 'One', 'tags': [], 'meta': {}},
+            {
+              'id': 3,
+              'title': 'two',
+              'tags': ['z'],
+            },
+            {'id': 4, 'tags': {}},
+          ],
+          'allowed': ['y', 'z'],
+          'wanted': [1, '2'],
+        }),
+      );
+      List<Object?> ids(String filter) =>
+          rules.elements('items[?($filter)].id', rules.root);
+      expect(ids(r'@.title =~ /book\/one/i'), [1]);
+      expect(ids(r'@.title =~ /one/i'), [2]);
+      expect(
+        rules.elements(
+          r'''items[?(@.title =~ /[^']+x/)].id||wanted''',
+          rules.root,
+        ),
+        [1, '2'],
+      );
+      expect(ids(r'@.tags =~ /(x|z)/'), [1, 3]);
+      expect(ids(r"@.tags anyof $.allowed && @.id in $.wanted"), [1]);
+      expect(ids('@.id nin [1,3]'), [2, 4]);
+      expect(ids(r"@.title contains 'oo' && @.tags contains 'x'"), [1]);
+      expect(ids(r"@.tags subsetof ['x','y']"), [1, 2]);
+      expect(ids(r"@.tags noneof ['x']"), [2, 3]);
+      expect(ids(r"@.tags == ['x','y']"), [1]);
+      expect(ids(r"@.meta == {'a':true}"), [1]);
+      expect(ids('@.tags size 1'), [3]);
+      expect(ids('@.tags.length() == 2'), [1]);
+      expect(ids('@.tags empty true'), [2]);
+      expect(ids('@.tags empty false'), [1, 3]);
+      expect(ids(r"@.tags all ['x']"), isEmpty);
+      expect(
+        rules.elements('items[?(@.tags empty true)].id||wanted', rules.root),
+        [2],
+      );
+      expect(
+        rules.elements(r'items[?(@.title =~ /[/)].id||wanted', rules.root),
+        [1, '2'],
+      );
+    },
+  );
+
+  test(
+    'document parameters are evaluated once per response and never shared',
+    () {
+      final source = _source();
+      final rules = LegadoRules(source, source.endpoint, '{}', listLimit: 2);
+      const selector = r'items[?(@.id in $.filter.ids && @.tags size 1)].id';
+      const items = [
+        {
+          'id': 1,
+          'tags': [1],
+        },
+        {
+          'id': 2,
+          'tags': [2],
+        },
+        {
+          'id': 3,
+          'tags': [3],
+        },
+      ];
+      List<Object?> select(List<int> allowed) => rules.elements(selector, {
+        'filter': {'ids': allowed},
+        'items': items,
+      });
+      expect(select([1, 2, 3]), [1, 2]);
+      expect(select([2, 3]), [2, 3]);
+      expect(select([3]), [3]);
+      expect(select([]), isEmpty);
+    },
+  );
 }

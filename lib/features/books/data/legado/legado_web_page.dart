@@ -6,7 +6,7 @@ import '../../domain/legado_web_options.dart';
 import 'legado_script_stub.dart'
     if (dart.library.ui) 'legado_script_flutter.dart'
     as engine;
-import 'legado_rules.dart' show legadoRegex;
+import 'legado_regex.dart';
 import 'legado_replay.dart';
 import 'legado_web_dom.dart';
 import 'legado_web_ready.dart';
