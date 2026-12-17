@@ -1,4 +1,5 @@
 import '../../../../core/network/document_client.dart';
+import '../../../../core/network/gbk_search_path.dart';
 import '../../domain/book.dart';
 import 'legado_request.dart';
 
@@ -12,7 +13,7 @@ final class LegadoSearchSession {
   final _loaded = <String, Document>{};
   // Templated search paths are valid only for the exact request rendered
   // from this source in this search. They do not create a host-wide grant.
-  final _rendered = <LegadoRequest, BookSource>{};
+  final _rendered = <LegadoRequest, ({BookSource site, GbkSearchPath? path})>{};
   String? _submitted;
   BookSource? _alternate;
 
@@ -44,6 +45,25 @@ final class LegadoSearchSession {
     final base = source.endpoint;
     final target = base.resolve(legadoAddressPart(rule));
     final site = _site(target);
+    final fixed = source.declaredLegadoSearch;
+    final separate = !identical(site, source) && fixed != null;
+    final template = separate ? fixed.pathSegments : const <String>[];
+    final expected = [
+      for (final part in template)
+        part.replaceAllMapped(
+          RegExp(r'\{\{(key|page)\}\}'),
+          (m) => m[1] == 'key' ? query : '$page',
+        ),
+    ];
+    for (final part in expected) {
+      if (part.contains('/') ||
+          part.contains(r'\') ||
+          part == '.' ||
+          part == '..') {
+        throw const FormatException('搜索路径不符合已确认的模板');
+      }
+    }
+    GbkSearchPath? path;
     final request = LegadoRequest.parse(
       site,
       base,
@@ -51,29 +71,26 @@ final class LegadoSearchSession {
       key: query,
       page: page,
       evaluate: evaluate,
+      resolveGbkSearchPath: template.any((part) => part.contains('{{key}}'))
+          ? (uri) {
+              final checked = GbkSearchPath(uri, '/${expected.join('/')}');
+              path = checked;
+              return checked.run(() => site.requestTarget(uri));
+            }
+          : null,
     );
-    final fixed = source.declaredLegadoSearch;
-    if (!identical(site, source) && fixed != null) {
-      final template = fixed.pathSegments;
-      final segments = request.uri.pathSegments;
-      if (template.length != segments.length ||
-          request.uri.origin != fixed.origin) {
+    if (separate) {
+      if (request.uri.origin != fixed.origin) {
         throw const FormatException('搜索地址不符合已确认的模板');
       }
-      for (var i = 0; i < template.length; i++) {
-        final expected = template[i].replaceAllMapped(
-          RegExp(r'\{\{(key|page)\}\}'),
-          (m) => m[1] == 'key' ? query : '$page',
-        );
-        if (segments[i] != expected ||
-            expected.contains('/') ||
-            expected.contains(r'\') ||
-            expected == '.' ||
-            expected == '..') {
+      if (path == null) {
+        final segments = request.uri.pathSegments;
+        if (expected.length != segments.length ||
+            expected.indexed.any((entry) => segments[entry.$1] != entry.$2)) {
           throw const FormatException('搜索路径不符合已确认的模板');
         }
       }
-      _rendered[request] = site;
+      _rendered[request] = (site: site, path: path);
     } else {
       _site(request.uri);
     }
@@ -85,7 +102,17 @@ final class LegadoSearchSession {
     Future<Document> Function(BookSource site) fetch, {
     required bool helper,
   }) async {
-    final site = _rendered[request] ?? _site(request.uri);
+    final path = _rendered[request]?.path;
+    Future<Document> load() => _load(request, fetch, helper: helper);
+    return path == null ? load() : path.run(load);
+  }
+
+  Future<Document> _load(
+    LegadoRequest request,
+    Future<Document> Function(BookSource site) fetch, {
+    required bool helper,
+  }) async {
+    final site = _rendered[request]?.site ?? _site(request.uri);
     site.requestTarget(request.uri);
     final post = request.form != null || request.json != null;
     final separate = !identical(site, source);

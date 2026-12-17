@@ -91,6 +91,23 @@ void _searchSite() {
                   site.requests.where((u) => u.path == '/query2'),
                   isEmpty,
                 );
+                revision = 3;
+                expect((await refresh()).id, source.id);
+                expect((await entry()).rulesReviewed, isFalse);
+                await repo.setSourcesEnabled(
+                  BookKind.text,
+                  {source.id},
+                  true,
+                  reviewed: [await entry()],
+                );
+                final hits = await repo.find(
+                  BookKind.text,
+                  '剑来',
+                  token,
+                  sourceId: source.id,
+                );
+                expect(hits.books.single.uri, Uri.parse('$origin/detail'));
+                expect(site.requests.last.path, '/search_%BD%A3%C0%B4.html');
               } finally {
                 await services.close();
               }
@@ -108,8 +125,9 @@ void _searchSite() {
                         'bookSourceName': '异站书目',
                         'bookSourceUrl': origin,
                         'lastUpdateTime': revision,
-                        'searchUrl':
-                            'https://$index/query$revision,{"method":"POST","charset":"","body":"name={{key}}&p={{page}}"}\n@js:java.put("q",key); result',
+                        'searchUrl': revision == 3
+                            ? 'https://$index/search_{{key}}.html,{"charset":"GBK"}'
+                            : 'https://$index/query$revision,{"method":"POST","charset":"","body":"name={{key}}&p={{page}}"}\n@js:java.put("q",key); result',
                         'ruleSearch': {
                           'bookList': 'li',
                           'name': 'a@text',
@@ -125,6 +143,8 @@ void _searchSite() {
                       },
                     ]),
                   );
+                case '/search_%BD%A3%C0%B4.html':
+                  response.write('<li><a href="/detail">剑来</a></li>');
                 case '/query1':
                   sent.add(await utf8.decoder.bind(req).join());
                   if (redirect) {

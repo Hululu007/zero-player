@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/network/document_client.dart';
 import 'package:zero_player/core/network/media_http_client.dart';
+import 'package:zero_player/core/network/network_target_policy.dart';
 import 'package:zero_player/features/books/data/book_client.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
 import 'package:zero_player/features/books/data/legado/legado_search_session.dart';
@@ -108,6 +109,88 @@ void main() {
             '/two' => '<section id="txt">第二章正文<br>下一段</section>',
             _ => '',
           });
+          await req.response.close();
+        },
+      );
+    },
+  );
+
+  test(
+    'GBK search paths keep the approved template and original reading site',
+    () async {
+      const index = 'vodtwcom.allxiaoshuo.com';
+      final row = rows.firstWhere(
+        (r) =>
+            r['bookSourceUrl'] == 'https://www.vodtw.com' &&
+            '${r['searchUrl']}'.startsWith(
+              'https://$index/search_{{key}}.html,',
+            ),
+      );
+      final source = parseBookSourceRecord(row, stageSearchSites: true);
+      final search = source.legado!.search;
+      final session = LegadoSearchSession(source, (_) {});
+      final request = session.parse(search, '剑来', 1);
+      expect(request.uri.path, '/search_%BD%A3%C0%B4.html');
+      void check() => NetworkTargetPolicy.validateUri(
+        request.uri,
+        legacyQueryEncoding: true,
+      );
+      expect(check, throwsFormatException);
+      for (final invalid in ['../目录', r'章\节', '第\n章', '第%2F章']) {
+        expect(() => session.parse(search, invalid, 1), throwsFormatException);
+      }
+      await expectLater(
+        session.load(request, (_) async => fail('helper'), helper: true),
+        throwsFormatException,
+      );
+      await session.load(request, (site) async {
+        check();
+        expect(
+          () => NetworkTargetPolicy.validateUri(
+            request.uri.replace(query: 'bad=%0A'),
+            legacyQueryEncoding: true,
+          ),
+          throwsFormatException,
+        );
+        expect(
+          () => NetworkTargetPolicy.validateUri(
+            request.uri.replace(path: '/bad_%BD%A3'),
+          ),
+          throwsFormatException,
+        );
+        return Document(request.uri, const []);
+      }, helper: false);
+      expect(check, throwsFormatException);
+      await withPublicationCatalogue(
+        (fixture) async {
+          final http = MediaHttpClient(allowLegacyQueryEncoding: true);
+          try {
+            final client = BookClient(DocumentClient(http));
+            await expectLater(
+              client.books(source, '剑来', CancellationToken()),
+              throwsFormatException,
+            );
+            expect(fixture.requests, isEmpty);
+            final books = await client.books(
+              source,
+              '剑来',
+              CancellationToken(),
+              authorizeScriptSearch: (site) =>
+                  expect(site.endpoint.host, index),
+            );
+            expect(fixture.requests.single, request.uri);
+            expect(books.single.title, '剑来');
+            expect(books.single.uri, Uri.parse('https://www.vodtw.com/1'));
+          } finally {
+            http.close();
+          }
+        },
+        host: index,
+        respond: (req) async {
+          req.response.headers.contentType = ContentType.html;
+          req.response.write(
+            '<ul><li><a class="h1" href="/1">剑来</a><span class="b1">作者</span></li></ul>',
+          );
           await req.response.close();
         },
       );

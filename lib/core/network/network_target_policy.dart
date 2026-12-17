@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'gbk_search_path.dart';
 import 'lan_access_policy.dart';
 import 'source_certificate.dart';
 
@@ -16,8 +17,9 @@ final class NetworkTargetPolicy {
   final bool allowLegacyQueryEncoding;
 
   static void validateUri(Uri uri, {bool legacyQueryEncoding = false}) {
+    final checked = GbkSearchPath.forValidation(uri);
     final decoded = Uri.decodeFull(
-      (legacyQueryEncoding ? uri.replace(query: '') : uri).toString(),
+      (legacyQueryEncoding ? checked.replace(query: '') : checked).toString(),
     );
     if (!{'http', 'https'}.contains(uri.scheme) ||
         !uri.hasAuthority ||

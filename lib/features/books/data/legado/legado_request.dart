@@ -229,6 +229,7 @@ final class LegadoRequest {
     String key = '',
     int page = 1,
     bool media = false,
+    Uri Function(Uri target)? resolveGbkSearchPath,
     String Function(String)? evaluate,
   }) {
     rule = _requestSyntax(rule);
@@ -282,7 +283,14 @@ final class LegadoRequest {
     if (address.trim().isEmpty || address.startsWith('#')) {
       throw const FormatException('Legado 请求地址为空');
     }
-    final uri = source.resolve(base, address, media: media);
+    final uri =
+        resolveGbkSearchPath != null &&
+            encoding == gbk &&
+            method == 'GET' &&
+            !media &&
+            web == null
+        ? resolveGbkSearchPath(base.resolve(address.trim()))
+        : source.resolve(base, address, media: media);
     final specificHeaders = legadoHeaders(
       options['headers'] ?? options['header'],
       source.endpoint,
