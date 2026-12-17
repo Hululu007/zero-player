@@ -43,6 +43,7 @@ import 'legado_ttf.dart';
 import 'yuque_book_list.dart';
 
 part 'legado_downloads.dart';
+part 'legado_toc_queue.dart';
 part 'legado_chapter_pages.dart';
 part 'legado_web_file.dart';
 part 'legado_web_calls.dart';
@@ -491,8 +492,7 @@ final class LegadoBookClient {
         !articles && (source.legado!.rules['chapters'] ?? '').startsWith('-');
     final keepLast = !articles && source.kind == BookKind.text && !reverseRule;
     final chapters = LegadoCatalog(keepLast: keepLast);
-    final scheduled = <String>{first.targetKey};
-    final queue = <LegadoRequest>[first];
+    final queue = _TocQueue(first, pageConcurrency);
     var volume = '';
     final textCatalog = !articles && source.kind == BookKind.text;
     final catalogPages =
@@ -523,130 +523,104 @@ final class LegadoBookClient {
               token,
             )
           : null;
-      final documents = await Future.wait([
-        for (final (offset, next)
-            in queue.skip(index).take(pageConcurrency.clamp(1, 8)).indexed)
-          if (index == 0 && offset == 0 && previous != null)
-            Future<Document>.value(previous)
-          else if (offset == 0 && firstCatalog != null)
-            Future<Document>.value(firstCatalog)
-          else
-            _fetch(
-              source,
-              next,
-              token,
-              page: index + offset + (separateToc ? 0 : 1),
-              webTarget: !textCatalog
-                  ? null
-                  : index + offset == 0
-                  ? LegadoWebTarget.details
-                  : LegadoWebTarget.catalog,
-              book: book,
-              maxBytes: articles
-                  ? 2 * 1024 * 1024
-                  : bookChapterCatalogPageBytes,
-              requestGuard: requestGuard,
-            ),
-      ]);
-      for (final document in documents) {
-        token.check();
-        final page = index + (separateToc ? 0 : 1);
-        final html = document.legadoText;
-        if (index == 0 && !articles) await onDetail?.call(document);
-        if (page == 1 && !articles) tocUri = document.uri;
-        final result = await _run(
-          LegadoJob(
+      final document = await queue.read(
+        index,
+        sliding: textCatalog && !indexed,
+        fetch: (next, offset) {
+          if (index == 0 && offset == 0 && previous != null) {
+            return Future.value(previous);
+          }
+          if (offset == 0 && firstCatalog != null) {
+            return Future.value(firstCatalog);
+          }
+          return _fetch(
             source,
-            document.uri,
-            articles ? LegadoOperation.articles : LegadoOperation.toc,
-            input: html,
-            page: page,
-            getNextPage: !indexed,
-            address: separateToc || (index > 0 && textCatalog)
-                ? queue[index].targetKey
-                : '',
-            tocUri: tocUri,
-            variables: variables,
-            book: book,
-            volume: volume,
-          ),
-          token,
-          detailQueries: index == 0 ? queries : null,
-          located: opening.located,
-          resolvedToc: index == 0 ? opening.resolvedToc : null,
-          requestGuard: requestGuard,
-        );
-        variables = result.variables;
-        catalogPages?._remember(queue[index], document, result.chapters);
-        if (result.separateToc) separateToc = true;
-        if (!articles &&
-            source.kind == BookKind.text &&
-            index > 0 &&
-            result.chapters.isEmpty &&
-            result.headings.isEmpty &&
-            result.links.isEmpty &&
-            chapters.isNotEmpty &&
-            result.lastVolume == volume) {
-          throw FormatException('目录第$page页没有可解析的章节，未覆盖原目录');
-        }
-        volume = result.lastVolume ?? volume;
-        final previousCount = chapters.length;
-        chapters.addPage(result.chapters, result.headings);
-        if (feedTemplate != null && chapters.length > previousCount) {
-          final bindings = Map.of(variables);
-          final more = await _firstAddress(
-            source,
-            [feedTemplate],
+            next,
             token,
-            variables: bindings,
-            page: page + 1,
+            page: index + offset + (separateToc ? 0 : 1),
+            webTarget: !textCatalog
+                ? null
+                : index + offset == 0
+                ? LegadoWebTarget.details
+                : LegadoWebTarget.catalog,
+            book: book,
+            maxBytes: articles ? 2 * 1024 * 1024 : bookChapterCatalogPageBytes,
             requestGuard: requestGuard,
           );
-          if (more != null && scheduled.add(more.targetKey)) {
-            if (queue.length >= BookChapterPages.maxPages) {
-              throw const FormatException('订阅分页超过安全上限，未完整加载');
-            }
-            queue.add(more);
-            variables = bindings;
-          }
-        }
-        final beforeLinks = queue.length;
-        if (textCatalog && queue[index].reference.isEmpty) {
-          scheduled.add(document.uri.toString());
-        }
-        for (final address in result.links) {
-          if (address.startsWith('#') ||
-              address.isEmpty ||
-              RegExp(
-                r'^javascript:(?:;|void\(0\);?)$',
-                caseSensitive: false,
-              ).hasMatch(address)) {
-            continue;
-          }
-          final request = LegadoRequest.parse(
-            source,
-            document.uri,
-            address,
-            page: result.separateToc ? 1 : page + 1,
-          );
-          if (!scheduled.add(request.targetKey)) continue;
-          if (queue.length >= bookChapterPageLimit) {
-            throw const FormatException('目录分页超过安全上限，未完整加载');
-          }
-          queue.add(request);
-        }
-        // A script can generate the entire index from a first-page marker.
-        // Static navigation bars may instead be sliding windows.
-        if (textCatalog &&
-            page == 1 &&
-            queue.length - beforeLinks > 1 &&
-            legadoScriptMarker.hasMatch(
-              source.legado!.rules['nextToc'] ?? '',
-            )) {
-          indexed = true;
-        }
-        index++;
+        },
+      );
+      token.check();
+      final page = index + (separateToc ? 0 : 1);
+      final html = document.legadoText;
+      if (index == 0 && !articles) await onDetail?.call(document);
+      if (page == 1 && !articles) tocUri = document.uri;
+      final result = await _run(
+        LegadoJob(
+          source,
+          document.uri,
+          articles ? LegadoOperation.articles : LegadoOperation.toc,
+          input: html,
+          page: page,
+          getNextPage: !indexed,
+          address: separateToc || (index > 0 && textCatalog)
+              ? queue[index].targetKey
+              : '',
+          tocUri: tocUri,
+          variables: variables,
+          book: book,
+          volume: volume,
+        ),
+        token,
+        detailQueries: index == 0 ? queries : null,
+        located: opening.located,
+        resolvedToc: index == 0 ? opening.resolvedToc : null,
+        requestGuard: requestGuard,
+      );
+      variables = result.variables;
+      catalogPages?._remember(queue[index], document, result.chapters);
+      if (result.separateToc) separateToc = true;
+      if (!articles &&
+          source.kind == BookKind.text &&
+          index > 0 &&
+          result.chapters.isEmpty &&
+          result.headings.isEmpty &&
+          result.links.isEmpty &&
+          chapters.isNotEmpty &&
+          result.lastVolume == volume) {
+        throw FormatException('目录第$page页没有可解析的章节，未覆盖原目录');
       }
+      volume = result.lastVolume ?? volume;
+      final previousCount = chapters.length;
+      chapters.addPage(result.chapters, result.headings);
+      if (feedTemplate != null && chapters.length > previousCount) {
+        final bindings = Map.of(variables);
+        final more = await _firstAddress(
+          source,
+          [feedTemplate],
+          token,
+          variables: bindings,
+          page: page + 1,
+          requestGuard: requestGuard,
+        );
+        if (more != null && queue.addFeed(more)) variables = bindings;
+      }
+      final added = queue.schedule(
+        source,
+        index,
+        document.uri,
+        result.links,
+        page: result.separateToc ? 1 : page + 1,
+        textCatalog: textCatalog,
+      );
+      // A script can generate the entire index from a first-page marker.
+      // Static navigation bars may instead be sliding windows.
+      if (textCatalog &&
+          page == 1 &&
+          added > 1 &&
+          legadoScriptMarker.hasMatch(source.legado!.rules['nextToc'] ?? '')) {
+        indexed = true;
+      }
+      index++;
     }
     // The leading minus applies to the complete catalog, even when the
     // first document is a separate detail page. Preserve volume annotations.
