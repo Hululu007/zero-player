@@ -215,7 +215,11 @@ final class LegadoSource {
     RegExp(r'\bsource\s*\.\s*(?:set|get)Variable\s*\(').hasMatch,
   );
 
+  late final bool callsWebView = _code.any(
+    RegExp(r'\bjava\s*\.\s*webView\s*\(').hasMatch,
+  );
   late final bool requestsRendering =
+      callsWebView ||
       [search, ...explore, ...evaluationRules.values, library].any(
         (value) =>
             _web.hasMatch(value.replaceAll(r'\"', '"').replaceAll(r"\'", "'")),
@@ -250,6 +254,9 @@ final class LegadoSource {
     }
     if (sharesVariable) {
       yield '脚本可在内存中暂存一项数据，供本书源后续搜索和阅读时使用';
+    }
+    if (callsWebView) {
+      yield '书源可在后台解析本站网页或规则提供的 HTML，不会读取浏览器的登录状态';
     }
     if (requestsRendering) {
       yield '会在隔离环境运行网页脚本，并可能从本站读取脚本和数据。需要登录或交互验证的页面可能无法加载';

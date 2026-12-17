@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
@@ -8,6 +9,7 @@ import '../../../../core/network/header_policy.dart';
 import '../../domain/book.dart';
 import '../../domain/book_search.dart';
 import '../../domain/legado_source.dart';
+import '../../domain/legado_web_options.dart';
 import '../book_chapter_pages.dart';
 import '../book_mixed_content.dart';
 import 'legado_illustrations.dart';
@@ -33,6 +35,7 @@ import 'yuque_book_list.dart';
 
 part 'legado_downloads.dart';
 part 'legado_web_file.dart';
+part 'legado_web_calls.dart';
 
 final class LegadoBookClient {
   const LegadoBookClient(
@@ -1109,6 +1112,7 @@ final class LegadoBookClient {
     final documents = <String, String>{
       if (shared != null) '\x00source': shared.value,
     };
+    final rendered = <Uri, Document>{};
     final batch = LegadoAjaxBatch();
     final replayIds = <String>[];
     bool cipherApproved() =>
@@ -1136,6 +1140,16 @@ final class LegadoBookClient {
         }
         if (attempt >= 3 || documents.containsKey(pending.key)) {
           throw const FormatException('Legado 脚本请求超过限制');
+        }
+        if (pending.render != null) {
+          documents[pending.key] = await _renderCall(
+            job,
+            pending,
+            token,
+            requestGuard,
+            rendered,
+          );
+          continue;
         }
         bool approved(Uri target) =>
             job.source.hasLegadoHelpers &&

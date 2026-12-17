@@ -25,6 +25,37 @@ BookSource _source([
 void main() {
   final source = _source();
   final base = source.endpoint;
+  test(
+    'webView calls and ordinary HTTP options have distinct grants and replay keys',
+    () {
+      final call = _source("@js:java.webView(null,baseUrl,'document.title')");
+      expect(call.hasLegadoWeb, isTrue);
+      expect(call.legado!.callsWebView, isTrue);
+      expect(bookScriptApprovalKey(call), startsWith('page-call-v1:'));
+      expect(_source('/s,{"webView":true}').legado!.callsWebView, isFalse);
+      expect(_source("@js:java['webView']()").needsScriptReview, isFalse);
+      final first = LegadoNeedsDocument.render(
+        '/s',
+        'html',
+        'document.title',
+        true,
+      );
+      final second = LegadoNeedsDocument.render(
+        '/s',
+        'html',
+        'document.title',
+        true,
+      );
+      expect(first.key, second.key);
+      expect({
+        first.key,
+        LegadoNeedsDocument('/s').key,
+        LegadoNeedsDocument.render('/s', 'html', '', true).key,
+        LegadoNeedsDocument.render('/s', 'changed', 'document.title', true).key,
+        LegadoNeedsDocument.render('/s', 'html', 'document.title', false).key,
+      }, hasLength(5));
+    },
+  );
   test('only declared rendering requests require a fresh source approval', () {
     final normal = _source('/s');
     expect(normal.hasLegadoWeb, isFalse);

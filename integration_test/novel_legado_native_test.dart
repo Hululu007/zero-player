@@ -8,6 +8,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:zero_player/app/app_services.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
+import 'package:zero_player/core/network/document_client.dart';
+import 'package:zero_player/core/network/media_http_client.dart';
+import 'package:zero_player/features/books/data/legado/legado_client.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
 import 'package:zero_player/features/books/application/legado_online_speech.dart';
 import 'package:zero_player/features/books/data/book_download_coordinator.dart';
@@ -34,6 +37,7 @@ part 'novel_legado_web.dart';
 part 'novel_legado_search_site.dart';
 part 'novel_legado_reading_site.dart';
 part 'novel_legado_files.dart';
+part 'novel_legado_page_calls.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -157,6 +161,7 @@ void main() {
   _searchSite();
   _readingSite();
   _legadoFiles();
+  _legadoPageCalls();
   _scriptConnections();
   _scriptCodecs();
   testWidgets(

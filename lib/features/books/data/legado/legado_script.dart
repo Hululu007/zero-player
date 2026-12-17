@@ -18,11 +18,32 @@ final class LegadoNeedsDocument implements Exception {
     this.address, [
     this.mode = 'ajax',
     this.batch = const [],
-  ]);
+  ]) : render = null;
+  LegadoNeedsDocument.render(
+    this.address,
+    String html,
+    String script,
+    bool cacheFirst,
+  ) : mode = 'webView',
+      batch = const [],
+      render = (
+        html: html,
+        script: script,
+        cacheFirst: cacheFirst,
+        id: sha256
+            .convert(
+              utf8.encode(jsonEncode([address, html, script, cacheFirst])),
+            )
+            .toString(),
+      );
+  final ({String html, String script, bool cacheFirst, String id})? render;
   final List<String> batch;
   final String address, mode;
-  String get key =>
-      mode == 'head' || mode == 'get' ? '\x00$mode:$address' : address;
+  String get key => render != null
+      ? '\x00render:${render!.id}'
+      : mode == 'head' || mode == 'get'
+      ? '\x00$mode:$address'
+      : address;
   String get metadata => '\x00meta:$key';
 }
 
@@ -194,6 +215,8 @@ const java = (() => {
     head: (url,headers) => connection(url,'head',headers),
     post: (url,body,headers={}) => java.connect(String(url)+','+
       stringify({method:'POST',body,headers})),
+    webView: (html,url,js,cacheFirst=false) =>
+      request('webView',String(url??''),[String(html??''),String(js??''),!!cacheFirst]),
     ajax: url => request('ajax', String(Array.isArray(url) ? url[0] : url)),
     getString: (rule, input = current) => request('string', String(rule), inputOf(input)),
     getStringList: (rule, input = current) => list(request('list', String(rule), inputOf(input))),
@@ -356,6 +379,27 @@ Object? _result(
 ) {
   if ((method == 'ajax' || method == 'response') && value.contains('\x00')) {
     throw const FormatException('脚本地址不能包含控制字符');
+  }
+  if (method == 'webView' && request.length == 3) {
+    if (request[2] case [String html, String script, bool cache]) {
+      if (value.length > 2048 ||
+          value.contains('\x00') ||
+          html.length > 2 * 1024 * 1024 ||
+          html.contains('\x00') ||
+          script.length > 16384 ||
+          script.contains('\x00') ||
+          (value.trim().isEmpty && html.isEmpty)) {
+        throw const FormatException('页面解析参数无效或过长');
+      }
+      final pending = LegadoNeedsDocument.render(
+        value.trim(),
+        html,
+        script.trim(),
+        cache,
+      );
+      return documents[pending.key] ?? (throw pending);
+    }
+    throw const FormatException('页面解析参数格式无效');
   }
   if (method == 'prepareAll' && request.length == 3) {
     final links = request[2];
