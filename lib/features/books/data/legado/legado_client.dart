@@ -471,6 +471,7 @@ final class LegadoBookClient {
       requestGuard,
       token,
     );
+    final queries = previous != null ? detailPage?._queries : null;
     final feedTemplate = source.isLegadoTextFeed
         ? _feedTemplate(source, book, first)
         : null;
@@ -491,11 +492,23 @@ final class LegadoBookClient {
     while (index < queue.length) {
       // Only pages with known addresses may be fetched in parallel. Parse
       // them in order so the volume inherited from a previous page is stable.
+      final firstCatalog = index == 1 && separateToc
+          ? queries?.catalog(
+              this,
+              source,
+              book,
+              queue[index],
+              requestGuard,
+              token,
+            )
+          : null;
       final documents = await Future.wait([
         for (final (offset, next)
             in queue.skip(index).take(pageConcurrency.clamp(1, 8)).indexed)
           if (index == 0 && offset == 0 && previous != null)
             Future<Document>.value(previous)
+          else if (offset == 0 && firstCatalog != null)
+            Future<Document>.value(firstCatalog)
           else
             _fetch(
               source,
@@ -530,6 +543,7 @@ final class LegadoBookClient {
             volume: volume,
           ),
           token,
+          detailQueries: index == 0 ? queries : null,
           requestGuard: requestGuard,
         );
         variables = result.variables;
@@ -704,6 +718,14 @@ final class LegadoBookClient {
           book: book,
           requestGuard: requestGuard,
         );
+    final queries =
+        onPage != null &&
+            requestGuard != null &&
+            source.legado!.headerScript.isEmpty &&
+            readingApproval?.call(source, book) != null &&
+            siteCookies?.call(source, book) == null
+        ? _DetailQueries(2 * 1024 * 1024 - document.bytes.length)
+        : null;
     final result = await _run(
       LegadoJob(
         source,
@@ -715,6 +737,7 @@ final class LegadoBookClient {
       ),
       token,
       requestGuard: requestGuard,
+      detailQueries: queries,
     );
     final details = result.books.firstOrNull;
     if (details == null) return book;
@@ -736,7 +759,7 @@ final class LegadoBookClient {
         document.bytes.isNotEmpty &&
         document.bytes.length <= 2 * 1024 * 1024 &&
         request.reference == book.request) {
-      onPage(LegadoDetailPage._(source, updated, document));
+      onPage(LegadoDetailPage._(source, updated, document, queries));
     }
     return updated;
   }
@@ -1015,6 +1038,7 @@ final class LegadoBookClient {
   Future<LegadoPage> _run(
     LegadoJob job,
     CancellationToken token, {
+    _DetailQueries? detailQueries,
     LegadoSearchSession? session,
     bool allowDiscoveryNetworkExpansion = true,
     BookRequestGuard? requestGuard,
@@ -1071,7 +1095,7 @@ final class LegadoBookClient {
     };
     final rendered = <Uri, Document>{};
     final batch = LegadoAjaxBatch();
-    final reading = _ReadingRequests(this, job, requestGuard);
+    final reading = _ReadingRequests(this, job, requestGuard, detailQueries);
     final replayIds = <String>[];
     bool fontsApproved() =>
         job.source.kind == BookKind.text &&

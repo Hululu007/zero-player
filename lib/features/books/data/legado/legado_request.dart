@@ -522,6 +522,7 @@ final class LegadoRequest {
       ? headers
       : {...headers, ...defaults, ..._specificHeaders};
 
+  bool get hasRequestHeaders => _specificHeaders.isNotEmpty;
   late final String reference = _reference();
 
   String get resourceKey => legadoResourceIdentity(uri, reference);

@@ -5,12 +5,17 @@ typedef LegadoPageSink = void Function(Book book, LegadoDetailPage page);
 /// A single-use response handed from search to details or details to TOC.
 /// HTML never becomes part of a Book, a script variable or the disk cache.
 final class LegadoDetailPage {
-  LegadoDetailPage._(BookSource source, this._book, this._document)
-    : _fingerprint = bookDownloadSourceFingerprint(source);
+  LegadoDetailPage._(
+    BookSource source,
+    this._book,
+    this._document, [
+    this._queries,
+  ]) : _fingerprint = bookDownloadSourceFingerprint(source);
 
   final String _fingerprint;
   final Book _book;
   final Document _document;
+  final _DetailQueries? _queries;
   final _age = Stopwatch()..start();
   bool _used = false;
 

@@ -214,4 +214,100 @@ void _legadoReadingQueries() {
       );
     },
   );
+
+  testWidgets(
+    'same numeric form in the latest field and TOC is handed off once but never reused for refresh or cookies',
+    (_) async {
+      // Same URL option and selector layout as the catalogue's JSON API rule.
+      const endpoint = 'https://$_directHost/apiv1/book/chapter';
+      const query = r'''{'method':'POST','body':'bid={{$.id}}'}''';
+      final source = parseBookSourceRecord({
+        'bookSourceName': '同页目录查询',
+        'bookSourceUrl': 'https://$_directHost/',
+        'searchUrl': '/search?keyword={{key}}',
+        'ruleSearch': {
+          'bookList': r'$.data.list',
+          'name': r'$.title',
+          'bookUrl': r'''/detail,{"method":"POST","body":"bid={{$.id}}"}''',
+        },
+        'ruleBookInfo': {
+          'init': r'$.data',
+          'name': r'$.title',
+          'lastChapter':
+              '$endpoint,$query<js>java.ajax(result)</js>'
+              r'$.data[-1].title',
+          'tocUrl': '$endpoint,$query',
+        },
+        'ruleToc': {
+          'chapterList': r'$.data[*]',
+          'chapterName': r'$.title',
+          'chapterUrl': r'$.url',
+        },
+        'ruleContent': {'content': r'$.content'},
+      });
+      final actions = <String>[];
+      var calls = 0;
+      await _withDirectSource(
+        source,
+        (app, sent) async {
+          final repo = app.books;
+          Future<BookSourceEntry> entry() async =>
+              (await repo.sourceEntry(BookKind.text, source.id))!;
+          await repo.setLegadoReadingQueries(await entry(), true);
+          final hit = await _directHit(repo, source, CancellationToken());
+          final token = CancellationToken();
+          final detail = await repo.details(hit, token);
+          expect(detail.latestChapter, '第1章', reason: '$sent $actions');
+          expect(
+            (await repo.chapters(detail, token)).single.title,
+            '第1章',
+            reason: '$sent $actions',
+          );
+          expect(actions, ['/detail bid=7', '/apiv1/book/chapter bid=7']);
+          expect(
+            (await repo.chapters(detail, token, refresh: true)).single.title,
+            '第2章',
+          );
+          expect(calls, 2);
+          final reopened = await repo.details(hit, token);
+          expect(reopened.latestChapter, '第3章');
+          expect(
+            (await repo.chapters(
+              reopened,
+              CancellationToken(),
+              refresh: true,
+            )).single.title,
+            '第4章',
+          );
+          await repo.setLegadoCookies(await entry(), true);
+          final fresh = await repo.details(hit, token);
+          expect(fresh.latestChapter, '第5章');
+          expect((await repo.chapters(fresh, token)).single.title, '第6章');
+          expect(calls, 6);
+        },
+        custom: (req, index) async {
+          final res = req.response;
+          res.headers.contentType = ContentType.json;
+          if (req.method == 'POST') {
+            final body = await utf8.decoder.bind(req).join();
+            actions.add('${req.uri.path} $body');
+            if (body != 'bid=7') {
+              res.statusCode = 400;
+              return;
+            }
+          }
+          if (req.uri.path == '/search') {
+            res.write('{"data":{"list":[{"title":"春秋","id":7}]}}');
+          } else if (req.uri.path == '/detail') {
+            res.write('{"data":{"title":"春秋","id":7}}');
+          } else if (req.uri.path == '/apiv1/book/chapter') {
+            calls++;
+            res.write('{"data":[{"title":"第$calls章","url":"/read/$calls"}]}');
+          } else {
+            res.statusCode = 404;
+          }
+        },
+      );
+    },
+  );
 }

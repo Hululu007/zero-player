@@ -2,11 +2,57 @@ part of 'legado_client.dart';
 
 typedef LegadoReadingApproval = bool Function(Uri)? Function(BookSource, Book?);
 
+/// Travels only with the one-use detail page, never with a serialized book.
+/// The latest-chapter script may already have read the exact TOC form.
+final class _DetailQueries {
+  _DetailQueries(this._remaining);
+  int _remaining;
+  final _saved = <String, Document>{};
+
+  void remember(LegadoRequest request, Document page) {
+    if (request.hasRequestHeaders ||
+        page.bytes.isEmpty ||
+        page.bytes.length > _remaining ||
+        _saved.length >= 3) {
+      return;
+    }
+    _remaining -= page.bytes.length;
+    _saved[request.targetKey] = page;
+  }
+
+  Document? match(LegadoRequest request) =>
+      request.hasRequestHeaders ? null : _saved[request.targetKey];
+
+  Document? catalog(
+    LegadoBookClient client,
+    BookSource source,
+    Book book,
+    LegadoRequest request,
+    BookRequestGuard? guard,
+    CancellationToken token,
+  ) {
+    token.check();
+    final page = match(request);
+    if (page == null ||
+        guard == null ||
+        page.uri != request.uri ||
+        page.bytes.length > bookChapterCatalogPageBytes ||
+        client.readingApproval?.call(source, book)?.call(request.uri) != true ||
+        client.siteCookies?.call(source, book) != null) {
+      return null;
+    }
+    guard(request.uri, request.targetKey);
+    token.check();
+    return page;
+  }
+}
+
 /// Only script helper calls use this path. The regular search form and
 /// declarative book/chapter URL options retain their own behavior.
 final class _ReadingRequests {
-  _ReadingRequests(this.client, this.job, this.guard)
+  _ReadingRequests(this.client, this.job, this.guard, this.detailQueries)
     : allowed = client.readingApproval?.call(job.source, job.book);
+  final _DetailQueries? detailQueries;
   final LegadoBookClient client;
   final LegadoJob job;
   final BookRequestGuard? guard;
@@ -63,8 +109,13 @@ final class _ReadingRequests {
 
     check();
     final key = request.targetKey;
-    final prior = _completed[key];
-    if (prior != null) return prior;
+    final prior =
+        _completed[key] ??
+        (detailQueries != null &&
+                client.siteCookies?.call(source, job.book) == null
+            ? detailQueries?.match(request)
+            : null);
+    if (prior != null && prior.bytes.length <= limit) return prior;
     if (source.legado!.concurrentRate != null) {
       await waitForLegadoRate(client.network, source, token);
       check();
@@ -99,6 +150,9 @@ final class _ReadingRequests {
       throw const FormatException('书目和正文查询不支持跳转');
     }
     _completed[key] = response;
+    if (job.operation == LegadoOperation.details) {
+      detailQueries?.remember(request, response);
+    }
     return response;
   }
 

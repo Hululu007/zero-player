@@ -1,5 +1,10 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
+import 'package:zero_player/features/books/data/legado/legado_request.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 import 'package:zero_player/features/books/domain/legado_reading_queries.dart';
 
@@ -29,6 +34,50 @@ BookSource _source([String? rule]) => parseBookSourceRecord({
 });
 
 void main() {
+  test(
+    'archived JSON API uses the same numeric form for latest and directory',
+    () async {
+      final archive = await File(
+        'assets/catalogs/books/legado/catalog.json.bz2',
+      ).readAsBytes();
+      final records =
+          jsonDecode(
+                utf8.decode(BZip2Decoder().decodeBytes(archive)),
+              )['records']
+              as List;
+      final row = records.whereType<Map>().firstWhere(
+        (r) =>
+            r['bookSourceUrl'] == 'https://api-new.iqingguo.com/' &&
+            jsonEncode(r['ruleBookInfo']).contains('java.ajax(result)'),
+      );
+      final imported = parseBookSourceRecord(row);
+      final info = row['ruleBookInfo'] as Map;
+      LegadoRequest query(String rule, String id) => LegadoRequest.parse(
+        imported,
+        imported.endpoint,
+        rule.replaceAll(r'{{$.id}}', id),
+      );
+      final latest = query(
+        (info['lastChapter'] as String).split('<js>').first,
+        '7',
+      );
+      final toc = info['tocUrl'] as String;
+      expect(imported.readingQueries.paths, contains('/apiv1/book/chapter'));
+      expect(latest.form, {'bid': '7'});
+      expect(latest.targetKey, query(toc, '7').targetKey);
+      expect(latest.targetKey, isNot(query(toc, '8').targetKey));
+      final custom = query(
+        toc.replaceFirst(
+          '{',
+          '''{'headers':{'X-Requested-With':'XMLHttpRequest'},''',
+        ),
+        '7',
+      );
+      expect(custom.hasRequestHeaders, isTrue);
+      expect(latest.targetKey, isNot(custom.targetKey));
+      expect(latest.hasRequestHeaders, isFalse);
+    },
+  );
   final source = _source();
   final site = source.endpoint;
   final plan = source.readingQueries;
