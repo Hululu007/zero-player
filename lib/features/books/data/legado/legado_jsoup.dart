@@ -6,7 +6,7 @@ import 'legado_jsoup_text.dart';
 typedef _Test = bool Function(dom.Element);
 
 final _extended = RegExp(
-  r':(?:has|not|(?:contains|matches)(?:Whole(?:Own)?Text|Own)?|eq|lt|gt|nth-(?:last-)?(?:of-type|child))\(|:(?:first|last|only)-of-type\b|:(?:first|last)(?![\w-])|\[\s*@?[\w-]+\s*[~!^$*]?=',
+  r':(?:has|not|(?:contains|matches)(?:Whole(?:Own)?Text|Own)?|eq|lt|gt|nth-(?:last-)?(?:of-type|child))\(|:(?:first|last|only)-(?:of-type|child)\b|:(?:first|last)(?![\w-])|\[',
   caseSensitive: false,
 );
 
@@ -14,7 +14,11 @@ final _extended = RegExp(
 /// each compound in document order and join it to the preceding matches.
 /// This keeps :not/:has and sibling filters from altering the source DOM.
 Iterable<dom.Element> legadoCssQuery(dom.Node node, String rule) {
-  if (!_extended.hasMatch(rule) && !rule.trimLeft().startsWith('>')) {
+  // A field can repeat the list selector on the current row. Element
+  // queries in package:html skip that row and can see its outside ancestors.
+  if (!_extended.hasMatch(rule) &&
+      !(node is dom.Element && rule.contains(',')) &&
+      !rule.trimLeft().startsWith('>')) {
     return _ordinary(node, rule);
   }
   return _Query(node).run(rule, 0);
@@ -35,6 +39,7 @@ bool _includesSelf(dom.Element e, String css) {
 
 // Jsoup accepts bare attribute values containing colons, slashes and spaces.
 // Compare on the parsed element itself so values are never reinterpreted as CSS.
+final _presence = RegExp(r'^\s*@?(\^?)([\w:.\u0080-\uffff-]+)\s*$');
 final _attribute = RegExp(
   r'^\s*@?([\w-]+)\s*([~!^$*]?=)\s*(.+?)\s*$',
   dotAll: true,
@@ -120,8 +125,20 @@ final class _Query {
           final end = _end(part, at);
           final arg = part.substring(at + 1, end);
           final attribute = _attribute.firstMatch(arg);
-          if (attribute != null) {
-            tests.add(_attributeTest(attribute));
+          final present = _presence.firstMatch(arg);
+          if (attribute != null || present != null) {
+            if (attribute != null) {
+              tests.add(_attributeTest(attribute));
+            } else {
+              final name = present![2]!.toLowerCase();
+              tests.add(
+                present[1]!.isEmpty
+                    ? (e) => e.attributes.containsKey(name)
+                    : (e) => e.attributes.keys.any(
+                        (k) => k.toString().startsWith(name),
+                      ),
+              );
+            }
             base.write(part.substring(start, at));
             start = end + 1;
           }
@@ -280,9 +297,9 @@ _Test _ordinal(String name, String arg) {
       'eq' => pos - 1 == n,
       'lt' => pos - 1 < n!,
       'gt' => pos - 1 > n!,
-      'first-of-type' => pos == 1,
-      'last-of-type' => pos == count,
-      'only-of-type' => count == 1,
+      'first-of-type' || 'first-child' => pos == 1,
+      'last-of-type' || 'last-child' => pos == count,
+      'only-of-type' || 'only-child' => count == 1,
       _ => matches(name.startsWith('nth-last-') ? count - pos + 1 : pos),
     };
   };

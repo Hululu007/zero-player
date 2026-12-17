@@ -104,6 +104,40 @@ void main() {
 }
 
 void _scriptDomTests() {
+  test('grouped chapter selectors include the current row exactly once', () {
+    // Results checked with Element.select in Jsoup 1.23.2.
+    final doc = html.parse('''
+      <div id="chapterList"><p class="non" id="p">卷</p>
+      <a data-title="" id="a" href="/a"><span id="s" data-count="12">甲</span></a>
+      <summary id="z">更多</summary></div>''');
+    final scope = doc.querySelector('#a')!;
+    final expected = <String, List<String>>{
+      'a[data-title], p.non, summary': ['a'],
+      '[data-title]': ['a'],
+      '[DaTa-TitLe]': ['a'],
+      '[href][data-title]': ['a'],
+      'a[href],span, [data-title]': ['a', 's'],
+      'a[data-title] > span[data-count]': ['s'],
+      'div a,span': ['s'],
+      'a:first-child': [],
+      'a:nth-child(2)': ['a'],
+      'a:last-child': [],
+      'a:not([hidden])': ['a'],
+      'a:has(>span[data-count])': ['a'],
+      '[^data-]': ['a', 's'],
+      'span,[data-count]': ['s'],
+      'a, #a, [data-title]': ['a'],
+      'a:not([data-title]),span': ['s'],
+    };
+    for (final entry in expected.entries) {
+      expect(
+        legadoCssQuery(scope, entry.key).map((e) => e.id),
+        entry.value,
+        reason: entry.key,
+      );
+    }
+  });
+
   test(
     'relative :has walks back to its subject for lists, siblings and nested groups',
     () {
