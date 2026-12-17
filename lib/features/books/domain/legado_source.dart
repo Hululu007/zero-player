@@ -116,6 +116,29 @@ final class LegadoSource {
     return url.replace(scheme: 'https', port: 443);
   }
 
+  // Only declared calls can acquire these capabilities. Dynamic access via
+  // a property alias never expands the permission of an ordinary script.
+  Iterable<String> get _code => [
+    search,
+    ...explore,
+    ...evaluationRules.values,
+    library,
+  ];
+  late final bool readsResponses = _code.any(
+    RegExp(
+      r'\bjava\s*\.\s*(?:(?:head|connect|post)\s*\(|get\s*\([^;\n)]*,)',
+    ).hasMatch,
+  );
+  late final bool sharesSearch =
+      LegadoCategory('', search).paginated &&
+      [
+        search,
+        library,
+      ].any(RegExp(r'\b(?:java|cache)\s*\.\s*put\s*\(').hasMatch);
+  late final bool sharesVariable = _code.any(
+    RegExp(r'\bsource\s*\.\s*(?:set|get)Variable\s*\(').hasMatch,
+  );
+
   late final bool requestsRendering =
       [search, ...explore, ...evaluationRules.values, library].any(
         (value) =>
@@ -131,6 +154,13 @@ final class LegadoSource {
     if (directOnly) yield '只支持在搜索框粘贴本站作品链接';
     if (requiresLogin) yield '含登录配置，仅尝试公开内容，不会自动登录';
     final code = [search, ...explore, ...evaluationRules.values, library];
+    if (readsResponses) {
+      yield '脚本可向本站发送 GET 或 HEAD 请求，读取状态码、本站跳转地址和内容类型';
+    }
+    if (sharesSearch) yield '翻页时会在内存中复用同一次搜索的脚本变量';
+    if (sharesVariable) {
+      yield '脚本可在内存中暂存一项数据，供本书源后续搜索和阅读时使用';
+    }
     if (requestsRendering) {
       yield '会在隔离环境运行网页脚本，并可能从本站读取脚本和数据。需要登录或交互验证的页面可能无法加载';
     } else if (usesBrowser) {

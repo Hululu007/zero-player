@@ -26,6 +26,7 @@ import '../test_support/legado_illustration_fixture.dart';
 import '../test_support/verified_temp_directory.dart';
 
 part 'novel_legado_batch.dart';
+part 'novel_legado_connections.dart';
 part 'novel_legado_metadata.dart';
 part 'novel_legado_web.dart';
 part 'novel_legado_search_site.dart';
@@ -149,6 +150,7 @@ void main() {
   );
   _reviewedSearch();
   _searchSite();
+  _scriptConnections();
   testWidgets(
     'online voice converts a non-PCM16 WAV through the bundled audio decoder',
     (tester) async {

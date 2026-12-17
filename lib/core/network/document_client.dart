@@ -38,8 +38,21 @@ final class RemoteFailure implements Exception {
   String toString() => message;
 }
 
+/// Inspect one response without following redirects or retrying HTTP errors.
+enum DocumentProbe { get, head }
+
 final class Document {
-  const Document(this.uri, this.bytes, {this.contentType});
+  const Document(
+    this.uri,
+    this.bytes, {
+    this.contentType,
+    this.statusCode = 200,
+    this.contentLength,
+    this.location,
+  });
+  final int statusCode;
+  final int? contentLength;
+  final String? location;
   final Uri uri;
   final List<int> bytes;
   final String? contentType;
@@ -161,6 +174,7 @@ final class DocumentClient {
     Duration? bodyIdleTimeout,
     void Function(bool active)? onActivity,
     Duration networkTimeout = const Duration(seconds: 25),
+    DocumentProbe? probe,
     void Function(Uri target)? validateTarget,
     Uri Function(Uri target)? mapRedirect,
   }) async {
@@ -182,13 +196,15 @@ final class DocumentClient {
             onActivity: budget.activity,
             validateTarget: validateTarget,
             mapRedirect: mapRedirect,
+            probe: probe,
           );
         } on RemoteFailure catch (failure) {
           final transient =
               failure.kind == FailureKind.network ||
               failure.kind == FailureKind.timeout ||
               {429, 502, 503, 504}.contains(failure.status);
-          if (!transient ||
+          if (probe != null ||
+              !transient ||
               Zone.current[_documentRetriesDisabled] == true ||
               attempt >= 1 ||
               token.isCancelled ||
@@ -255,10 +271,13 @@ final class DocumentClient {
     void Function(bool active)? onActivity,
     void Function(Uri target)? validateTarget,
     Uri Function(Uri target)? mapRedirect,
+    DocumentProbe? probe,
   }) async {
     try {
       final response = await http.open(
         uri,
+        method: probe == DocumentProbe.head ? 'HEAD' : 'GET',
+        followRedirects: probe == null,
         policy: HeaderPolicy({uri: headers}),
         cancellation: cancellation,
         priority: priority,
@@ -268,7 +287,11 @@ final class DocumentClient {
         mapRedirect: mapRedirect,
         certificate: sourceCertificates ? SourceCertificate.current : null,
       );
-      if (response.response.statusCode != 200) {
+      if (probe == DocumentProbe.head) {
+        await response.body.take(0).drain<void>();
+        return _document(response, const []);
+      }
+      if (probe == null && response.response.statusCode != 200) {
         await response.body.take(0).drain<void>();
         throw RemoteFailure(
           FailureKind.http,
@@ -330,10 +353,22 @@ final class DocumentClient {
       bytes.add(chunk);
       onBytes?.call(bytes.length);
     }
+    return _document(response, bytes.takeBytes());
+  }
+
+  Document _document(HttpPayload response, List<int> bytes) {
+    final raw = response.response;
     return Document(
       response.uri,
-      bytes.takeBytes(),
-      contentType: response.response.headers.value('content-type'),
+      bytes,
+      contentType: raw.headers.value('content-type'),
+      contentLength: int.tryParse(
+        raw.headers['content-length']?.singleOrNull ?? '',
+      ),
+      statusCode: raw.statusCode,
+      location: raw.statusCode >= 300 && raw.statusCode < 400
+          ? raw.headers['location']?.singleOrNull
+          : null,
     );
   }
 }

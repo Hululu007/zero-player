@@ -7,6 +7,7 @@ import '../../domain/legado_source.dart';
 import '../book_chapter_pages.dart';
 import '../book_mixed_content.dart';
 import 'legado_illustrations.dart';
+import 'legado_memory.dart';
 import '../book_download_retry.dart';
 import '../book_request_guard.dart';
 import '../book_resource_limits.dart';
@@ -23,7 +24,8 @@ import 'legado_worker.dart';
 import 'yuque_book_list.dart';
 
 final class LegadoBookClient {
-  const LegadoBookClient(this.network, {this.allowPage});
+  const LegadoBookClient(this.network, {this.allowPage, this.scriptMemory});
+  final LegadoSourceMemory? Function(BookSource, Book?)? scriptMemory;
   final bool Function(BookSource, Uri)? allowPage;
   final DocumentClient network;
 
@@ -281,7 +283,10 @@ final class LegadoBookClient {
     final session = !discovery && source.kind == BookKind.text
         ? LegadoSearchSession(source, authorizeScriptSearch)
         : null;
-    final searchVariables = <String, String>{};
+    final cursor = session != null && spec.sharesSearch
+        ? scriptMemory?.call(source, null)?.begin(query, page)
+        : null;
+    final searchVariables = cursor?.variables ?? <String, String>{};
     final request = await _firstAddress(
       source,
       addresses,
@@ -306,6 +311,8 @@ final class LegadoBookClient {
       allowDiscoveryNetworkExpansion:
           !discovery || allowDiscoveryNetworkExpansion,
     );
+    token.check();
+    if (parsed.books.isNotEmpty) cursor?.commit();
     if (discovery && query.trim().isNotEmpty) {
       final match = BookSearchQuery(query, BookSearchField.all);
       return parsed.books.where((book) => match.rank(book) != null).toList();
@@ -412,6 +419,9 @@ final class LegadoBookClient {
     final feedTemplate = source.isLegadoTextFeed
         ? _feedTemplate(source, book, first)
         : null;
+    final reverseRule =
+        !articles && (source.legado!.rules['chapters'] ?? '').startsWith('-');
+    final keepLast = !articles && source.kind == BookKind.text && !reverseRule;
     final chapters = <String, BookChapter>{};
     final scheduled = <String>{first.targetKey};
     final queue = <LegadoRequest>[first];
@@ -467,7 +477,15 @@ final class LegadoBookClient {
         volume = result.lastVolume ?? volume;
         final previousCount = chapters.length;
         for (final item in result.chapters) {
-          if (chapters.containsKey(item.id)) continue;
+          // Legado deduplicates in reading order from the last occurrence
+          // for normal rules and from the first for minus-prefixed rules.
+          if (chapters[item.id] case final previous?) {
+            if (!keepLast) continue;
+            chapters.remove(item.id);
+            for (final pair in previous.variables.entries) {
+              variableSize -= pair.key.length + pair.value.length;
+            }
+          }
           if (chapters.length == bookTransferCatalogLimit) {
             throw const FormatException(
               '目录超过 $bookTransferCatalogLimit 章，未完整加载',
@@ -526,10 +544,11 @@ final class LegadoBookClient {
     // The leading minus applies to the complete catalog, even when the
     // first document is a separate detail page. Preserve volume annotations.
     final items = chapters.values.toList();
-    var ordered =
-        !articles && (source.legado!.rules['chapters'] ?? '').startsWith('-')
-        ? items.reversed.toList()
-        : items;
+    final reverseBook =
+        !articles &&
+        source.kind == BookKind.text &&
+        variables['book.reverseToc'] == '1';
+    var ordered = reverseRule != reverseBook ? items.reversed.toList() : items;
     final spec = source.legado!;
     if (!articles &&
         book.kind == BookKind.text &&
@@ -1021,15 +1040,30 @@ final class LegadoBookClient {
         chapter: job.chapter,
       );
     }
-    final documents = <String, String>{};
+    LegadoSourceMemory? memory() =>
+        allowDiscoveryNetworkExpansion && job.source.legado!.sharesVariable
+        ? scriptMemory?.call(job.source, job.book)
+        : null;
+    final shared = memory();
+    final documents = <String, String>{
+      if (shared != null) '\x00source': shared.value,
+    };
     for (var attempt = 0; ; attempt++) {
       try {
-        return await runLegadoJob(job.withDocuments(documents), token);
+        return await runLegadoJob(
+          job.withDocuments(documents),
+          token,
+          onSourceUpdate: (value) {
+            if (shared != null && identical(memory(), shared)) {
+              shared.value = value;
+            }
+          },
+        );
       } on LegadoNeedsDocument catch (pending) {
         if (!allowDiscoveryNetworkExpansion) {
           throw const FormatException('成人过滤期间发现规则不支持脚本辅助网络请求');
         }
-        if (attempt >= 3 || documents.containsKey(pending.address)) {
+        if (attempt >= 3 || documents.containsKey(pending.key)) {
           throw const FormatException('Legado 脚本请求超过限制');
         }
         final request =
@@ -1041,8 +1075,23 @@ final class LegadoBookClient {
               key: job.query,
               page: job.page,
             );
-        if (session == null && (request.form != null || request.json != null)) {
-          throw const FormatException('Legado 脚本辅助请求仅支持同站 GET');
+        bool approved(Uri target) =>
+            job.source.hasLegadoHelpers &&
+            job.source.legado!.readsResponses &&
+            allowPage?.call(job.source, target) == true;
+        final probe = switch (pending.mode) {
+          'head' => DocumentProbe.head,
+          'get' when approved(request.uri) => DocumentProbe.get,
+          _ => null,
+        };
+        if (probe != null && !approved(request.uri)) {
+          throw const FormatException('请在书源管理中确认脚本读取本站响应信息');
+        }
+        if ((session == null ||
+                pending.mode == 'head' ||
+                pending.mode == 'get') &&
+            (request.form != null || request.json != null)) {
+          throw const FormatException('Legado 脚本辅助请求不支持提交表单');
         }
         Future<Document> fetch(BookSource site) => _fetch(
           site,
@@ -1050,12 +1099,27 @@ final class LegadoBookClient {
           token,
           requestGuard: requestGuard,
           search: session,
+          probe: probe,
           allowRedirects: identical(site, job.source),
         );
         final response = session == null
             ? await fetch(job.source)
-            : await session.load(request, fetch, helper: true);
-        documents[pending.address] = response.text;
+            : await session.load(request, fetch, helper: true, probe: probe);
+        token.check();
+        documents[pending.key] = response.text;
+        if (approved(request.uri) && approved(response.uri)) {
+          documents[pending.metadata] = legadoResponseMetadata(
+            job.source,
+            response,
+            (target) {
+              if (!approved(target)) return false;
+              requestGuard?.call(target, null);
+              return true;
+            },
+          );
+        } else if (probe != null) {
+          throw const RequestCancelled();
+        }
       }
     }
   }
@@ -1069,6 +1133,7 @@ final class LegadoBookClient {
     bool media = false,
     bool chapterPage = false,
     LegadoSearchSession? search,
+    DocumentProbe? probe,
     BookRequestGuard? requestGuard,
   }) async {
     final owner = search?.source ?? source;
@@ -1080,6 +1145,9 @@ final class LegadoBookClient {
         search.authorize?.call(source);
       }
     }
+    if (probe != null && allowPage?.call(owner, request.uri) != true) {
+      throw const RequestCancelled();
+    }
     final document = await _requestDocument(
       source,
       request,
@@ -1088,7 +1156,9 @@ final class LegadoBookClient {
       allowRedirects: allowRedirects,
       media: media,
       requestGuard: requestGuard,
+      probe: probe,
     );
+    if (probe != null) return document;
     final web = request.web;
     final allowed = allowPage;
     if (media ||
@@ -1119,6 +1189,7 @@ final class LegadoBookClient {
     bool allowRedirects = true,
     bool media = false,
     BookRequestGuard? requestGuard,
+    DocumentProbe? probe,
   }) {
     final uri = source.requestTarget(request.uri, media: media);
     requestGuard?.call(uri, request.targetKey);
@@ -1149,6 +1220,7 @@ final class LegadoBookClient {
     }
     return network.get(
       uri,
+      probe: probe,
       headers: headers,
       maxBytes: maxBytes,
       networkTimeout: const Duration(seconds: 12),

@@ -74,6 +74,7 @@ import 'book_catalog_rebuild.dart';
 import 'book_catalog_window.dart';
 import 'local_book_library.dart';
 import 'legado/legado_content_batch.dart';
+import 'legado/legado_memory.dart';
 import 'qidian_catalog.dart';
 import 'ximalaya_audio_client.dart';
 
@@ -295,10 +296,23 @@ final class BooksRepository {
   final bool Function()? allowAggregateCertificateExceptions;
   final _directText =
       <String, ({Uri uri, String fingerprint, BookDownloadLease lease})>{};
+  final _scriptMemory = LegadoMemory();
   late final client = BookClient(
     DocumentClient(_http, sourceCertificates: true),
     parallelismProvider: () => parallelism,
     allowLegadoPage: _allowLegadoPage,
+    scriptMemory: (source, book) {
+      if (!_allowLegadoPage(source, source.endpoint) ||
+          book != null && store.vault.isPrivate(book.id)) {
+        return null;
+      }
+      final memory =
+          Zone.current[_probeMemory] as LegadoMemory? ?? _scriptMemory;
+      return memory.forSource(source, (
+        _sourceAccess.generation,
+        _bookPolicy.generation,
+      ));
+    },
     onTextDownload: (source, book, address) {
       _directText.remove(book.id);
       if (address == null || store.vault.isPrivate(book.id)) return;

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import '../../../../core/network/document_client.dart';
 import '../../../../core/network/gbk_search_path.dart';
 import '../../domain/book.dart';
@@ -10,7 +12,7 @@ final class LegadoSearchSession {
 
   final BookSource source;
   final void Function(BookSource)? authorize;
-  final _loaded = <String, Document>{};
+  final _loaded = <(DocumentProbe?, String), Document>{};
   // Templated search paths are valid only for the exact request rendered
   // from this source in this search. They do not create a host-wide grant.
   final _rendered = <LegadoRequest, ({BookSource site, GbkSearchPath? path})>{};
@@ -101,9 +103,11 @@ final class LegadoSearchSession {
     LegadoRequest request,
     Future<Document> Function(BookSource site) fetch, {
     required bool helper,
+    DocumentProbe? probe,
   }) async {
     final path = _rendered[request]?.path;
-    Future<Document> load() => _load(request, fetch, helper: helper);
+    Future<Document> load() =>
+        _load(request, fetch, helper: helper, probe: probe);
     return path == null ? load() : path.run(load);
   }
 
@@ -111,6 +115,7 @@ final class LegadoSearchSession {
     LegadoRequest request,
     Future<Document> Function(BookSource site) fetch, {
     required bool helper,
+    DocumentProbe? probe,
   }) async {
     final site = _rendered[request]?.site ?? _site(request.uri);
     site.requestTarget(request.uri);
@@ -146,7 +151,8 @@ final class LegadoSearchSession {
       }
       _submitted = request.targetKey;
     }
-    final existing = _loaded[request.targetKey];
+    final key = (probe, request.targetKey);
+    final existing = _loaded[key];
     if (existing != null) return existing;
     final document = await fetch(site);
     if (separate) {
@@ -155,7 +161,17 @@ final class LegadoSearchSession {
       }
       authorize!(site);
     }
-    _loaded[request.targetKey] = document;
+    _loaded[key] = document;
+    // A script may return the final URL from java.connect. Only reuse a
+    // plain GET in this search and never alias a probe, POST or custom request.
+    if (helper &&
+        !separate &&
+        probe == null &&
+        request.reference.isEmpty &&
+        document.uri != request.uri &&
+        document.uri.origin == request.uri.origin) {
+      _loaded.putIfAbsent((null, document.uri.toString()), () => document);
+    }
     return document;
   }
 
@@ -177,4 +193,54 @@ final class LegadoSearchSession {
       }
     }
   }
+}
+
+// Keep client headers, cookies and unreviewed redirect locations outside JS.
+String legadoResponseMetadata(
+  BookSource source,
+  Document document,
+  bool Function(Uri) approved,
+) {
+  String? visible(Uri? uri) {
+    if (uri == null ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasFragment ||
+        uri.origin != source.endpoint.origin ||
+        !approved(uri)) {
+      return null;
+    }
+    for (final field in uri.query.split('&')) {
+      try {
+        if (LegadoSearchSession._sensitive.hasMatch(
+          Uri.decodeQueryComponent(field.split('=').first),
+        )) {
+          return null;
+        }
+      } on ArgumentError {
+        return null;
+      } on FormatException {
+        return null;
+      }
+    }
+    return uri.toString();
+  }
+
+  String? location;
+  if (document.location case final raw?
+      when raw.length <= 4096 && !raw.contains('#')) {
+    try {
+      location = visible(source.resolve(document.uri, raw));
+    } on FormatException {
+      // The status is still usable when the target is outside the source.
+    }
+  }
+  return jsonEncode({
+    'url': visible(document.uri) ?? '',
+    'status': document.statusCode,
+    'headers': {
+      'content-type': ?document.contentType,
+      if (document.contentLength case final size?) 'content-length': '$size',
+      'location': ?location,
+    },
+  });
 }

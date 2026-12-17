@@ -25,6 +25,7 @@ import 'book_txt_volumes.dart';
 import 'bookan_audio_client.dart';
 import 'lit2go_audio_client.dart';
 import 'legado/legado_client.dart';
+import 'legado/legado_memory.dart';
 import 'legado/legado_rate.dart';
 import 'legado/legado_request.dart' show legadoHeaders;
 import 'legado/legado_css.dart';
@@ -103,7 +104,9 @@ final class BookClient {
     this.onTextDownload,
     this.parallelismProvider,
     this.allowLegadoPage,
+    this.scriptMemory,
   });
+  final LegadoSourceMemory? Function(BookSource, Book?)? scriptMemory;
   final bool Function(BookSource, Uri)? allowLegadoPage;
   final BookParallelism Function()? parallelismProvider;
   BookParallelism get _limits =>
@@ -153,8 +156,11 @@ final class BookClient {
   }
 
   final DocumentClient network;
-  LegadoBookClient get _legado =>
-      LegadoBookClient(network, allowPage: allowLegadoPage);
+  LegadoBookClient get _legado => LegadoBookClient(
+    network,
+    allowPage: allowLegadoPage,
+    scriptMemory: scriptMemory,
+  );
   ShuYinAudioClient get _shuyin => ShuYinAudioClient(network);
   BookanAudioClient get _bookan => BookanAudioClient(network);
   XimalayaAudioClient get _ximalaya => XimalayaAudioClient(

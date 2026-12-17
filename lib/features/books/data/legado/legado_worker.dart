@@ -123,7 +123,11 @@ final class LegadoPage {
   final Map<String, String> variables;
 }
 
-Future<LegadoPage> runLegadoJob(LegadoJob job, CancellationToken token) async {
+Future<LegadoPage> runLegadoJob(
+  LegadoJob job,
+  CancellationToken token, {
+  void Function(String)? onSourceUpdate,
+}) async {
   token.check();
   final spec = job.source.legado!;
   final needsTable =
@@ -156,7 +160,10 @@ Future<LegadoPage> runLegadoJob(LegadoJob job, CancellationToken token) async {
     final value = await result.future;
     token.check();
     if (value is Exception) throw value;
-    if (value is LegadoPage) return value;
+    if (value case (LegadoPage page, String? update)) {
+      if (update != null) onSourceUpdate?.call(update);
+      return page;
+    }
     throw const FormatException('Legado 规则无法解析此页面');
   } finally {
     unlink();
@@ -170,7 +177,8 @@ void _work((SendPort, LegadoJob, String) message) {
   final (port, job, table) = message;
   Object result;
   try {
-    result = _LegadoEvaluation(job, table).run();
+    final evaluation = _LegadoEvaluation(job, table);
+    result = (evaluation.run(), evaluation.evaluator.sourceUpdate);
   } on LegadoNeedsDocument catch (error) {
     result = error;
   } on BookChapterPageException catch (error) {
@@ -452,7 +460,11 @@ final class _LegadoEvaluation {
           (k) => k.startsWith('info') && k != 'infoInit',
         )) {
           final rule = rules[key]!;
-          if (rule.toLowerCase().contains('@put:') || rule.contains('.put(')) {
+          if (rule.toLowerCase().contains('@put:') ||
+              rule.contains('.put(') ||
+              rule.contains('.setVariable(') ||
+              (!job.variables.containsKey('book.reverseToc') &&
+                  RegExp(r'\bbook\s*\.\s*setReverseToc\s*\(').hasMatch(rule))) {
             _optional(key, info);
           }
         }
@@ -541,6 +553,9 @@ final class _LegadoEvaluation {
         comicChapter: source.kind == BookKind.comic,
       );
       if (request == null) continue;
+      if (source.kind == BookKind.text && !reverse) {
+        result.remove(request.targetKey);
+      }
       result.putIfAbsent(
         request.targetKey,
         () => BookChapter(

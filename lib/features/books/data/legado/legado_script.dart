@@ -12,8 +12,11 @@ import 'legado_script_text.dart';
 Future<String> legadoHanTable() => engine.legadoHanTable();
 
 final class LegadoNeedsDocument implements Exception {
-  const LegadoNeedsDocument(this.address);
-  final String address;
+  const LegadoNeedsDocument(this.address, [this.mode = 'ajax']);
+  final String address, mode;
+  String get key =>
+      mode == 'head' || mode == 'get' ? '\x00$mode:$address' : address;
+  String get metadata => '\x00meta:$key';
 }
 
 const _bridge = r'''
@@ -144,13 +147,39 @@ const java = (() => {
     };
   }
   org = {jsoup:{Jsoup:{parse:html=>revive(request('parse',String(html),null))}}};
+  const connection = (url, mode, headers) => {
+    if (typeof headers === 'string') headers = headers.trim() ? parse(headers) : {};
+    const address = headers && Object.keys(headers).length
+      ? String(url)+','+stringify({headers}) : String(url);
+    const data = request('response', address, mode);
+    const meta = () => {
+      if (!data.headers) throw new Error('Response details unavailable');
+      return data;
+    };
+    const header = name => {
+      const nameLower = String(name).toLowerCase();
+      return Object.prototype.hasOwnProperty.call(meta().headers,nameLower) ? data.headers[nameLower] : null;
+    };
+    const code = () => meta().status;
+    const finalUrl = () => meta().url;
+    const raw = Object.freeze({
+      request: () => Object.freeze({url:finalUrl}),
+      code, header, headers:()=>Object.freeze({get:header}),
+      isSuccessful:()=>code() >= 200 && code() < 300
+    });
+    return Object.freeze({...raw, raw:()=>raw, statusCode:code, url:finalUrl,
+      body:()=>data.body, toString:()=>data.body, contentType:()=>header('content-type')});
+  };
   return Object.freeze({
     ...(batch ? {cacheContent} : {}),
+    sourceRead: () => request('sourceRead','',null),
+    sourceWrite: value => request('sourceWrite',value == null ? '' : String(value),null),
     ajaxAll: urls => list(Array.from(urls).slice(0,3).map(url=>request('ajax',String(url)))),
-    connect: url => Object.freeze({body:()=>request('ajax',String(url))}),
+    connect: url => connection(url,'connect'),
+    head: (url,headers) => connection(url,'head',headers),
     post: (url,body,headers={}) => java.connect(String(url)+','+
       stringify({method:'POST',body,headers})),
-    ajax: url => request('ajax', String(url)),
+    ajax: url => request('ajax', String(Array.isArray(url) ? url[0] : url)),
     getString: (rule, input = current) => request('string', String(rule), inputOf(input)),
     getStringList: (rule, input = current) => list(request('list', String(rule), inputOf(input))),
     getElements,
@@ -185,10 +214,7 @@ const java = (() => {
     put: (key, value) => (store[key] = value),
     get: (key,...args) => {
       if (!args.length) return store[key] ?? '';
-      const headers = args[0];
-      const address = headers && Object.keys(headers).length
-        ? String(key)+','+stringify({headers}) : String(key);
-      return java.connect(address);
+      return connection(key,'get',args[0]);
     },
     log: () => {}, toast: () => {}, longToast: () => {},
   });
@@ -197,8 +223,8 @@ const java = (() => {
 const cookie = Object.freeze({removeCookie: () => ''});
 source.key = source.bookSourceUrl;
 const cache = Object.freeze({get: java.get, put: java.put});
-source.getVariable = () => java.get('source.variable');
-source.setVariable = value => java.put('source.variable', value);
+source.getVariable = java.sourceRead;
+source.setVariable = java.sourceWrite;
 source.getKey = () => source.bookSourceUrl;
 source.getTag = () => source.bookSourceName;
 for(const target of [source,book,chapter]){
@@ -206,6 +232,8 @@ for(const target of [source,book,chapter]){
   target.getVariable ??= key => java.get(key ?? 'source.variable');
 }
 book.getBookUrl = () => book.bookUrl;
+book.setReverseToc = value => java.put('book.reverseToc',value === true || value === 1 || value === 'true' ? '1' : '0');
+book.getReverseToc = () => java.get('book.reverseToc') === '1';
 chapter.getTitle = () => chapter.title;
 chapter.getUrl = () => chapter.url;
 chapter.getIndex = () => chapter.index;
@@ -298,8 +326,27 @@ Object? _result(
   Map<String, String> documents,
   Object? Function(String, String, Object?) select,
 ) {
+  if ((method == 'ajax' || method == 'response') && value.contains('\x00')) {
+    throw const FormatException('脚本地址不能包含控制字符');
+  }
+  if (method == 'response' &&
+      request.length == 3 &&
+      const {'get', 'head', 'connect'}.contains(request[2])) {
+    final pending = LegadoNeedsDocument(value, request[2] as String);
+    final meta = documents[pending.metadata];
+    final body =
+        documents[pending.key] ??
+        (pending.mode == 'get' &&
+                !documents.containsKey(LegadoNeedsDocument(value).metadata)
+            ? documents[value]
+            : null);
+    if (body == null) throw pending;
+    return {'body': body, if (meta != null) ...jsonDecode(meta) as Map};
+  }
   return switch (method) {
     'ajax' => documents[value] ?? (throw LegadoNeedsDocument(value)),
+    'sourceRead' ||
+    'sourceWrite' ||
     'cacheContent' ||
     't2s' ||
     'src' ||

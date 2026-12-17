@@ -1,0 +1,231 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zero_player/core/network/cancellation_token.dart';
+import 'package:zero_player/core/network/document_client.dart';
+import 'package:zero_player/core/network/media_http_client.dart';
+import 'package:zero_player/features/books/data/book_client.dart';
+import 'package:zero_player/features/books/data/book_download_evidence.dart';
+import 'package:zero_player/features/books/data/book_import.dart';
+import 'package:zero_player/features/books/data/legado/legado_memory.dart';
+import 'package:zero_player/features/books/data/legado/legado_search_session.dart';
+import 'package:zero_player/features/books/domain/book.dart';
+
+import '../../test_support/publication_catalogue_fixture.dart';
+
+BookSource _source({String script = '/search', String prefix = ''}) =>
+    parseBookSourceRecord({
+      'bookSourceName': '跳转目录',
+      'bookSourceUrl': 'https://catalogue.fixture.example',
+      'searchUrl': script,
+      'ruleToc': {
+        'chapterList': '${prefix}li a',
+        'chapterName': 'text',
+        'chapterUrl': 'href',
+        'nextTocUrl': '#next@href',
+      },
+      'ruleContent': {'content': 'p@text', 'nextContentUrl': '.next@href'},
+    });
+
+void main() {
+  test('response and shared state declarations require a new review', () {
+    expect(_source(script: '@js:java.get("q")').needsScriptReview, isFalse);
+    for (final script in [
+      'java.head("/jump",{})',
+      'java.get("/jump",{})',
+      'java.connect("/start")',
+      'source.getVariable()',
+      'source.setVariable(null)',
+      'java.put("url","/search");"/p"+page',
+    ]) {
+      final source = _source(script: '@js:$script');
+      expect(source.hasLegadoHelpers, isTrue, reason: script);
+      expect(source.needsScriptReview, isTrue);
+      expect(bookScriptApprovalKey(source), startsWith('helpers-v1:'));
+      expect(
+        bookScriptApprovalKey(BookSource.fromJson(source.toJson())),
+        bookScriptApprovalKey(source),
+      );
+    }
+  });
+
+  test(
+    'a single-hop GET or HEAD never follows a redirect or retries a failure',
+    () async {
+      final source = _source();
+      final uri = source.endpoint.resolve('/probe');
+      final methods = <String>[];
+      await withPublicationCatalogue(
+        (site) async {
+          final http = MediaHttpClient();
+          try {
+            final network = DocumentClient(http);
+            for (final method in DocumentProbe.values) {
+              final doc = await network.get(uri, probe: method);
+              expect(doc.uri, uri);
+              expect(doc.statusCode, 302);
+              expect(doc.location, '/result');
+              expect(doc.text, method == DocumentProbe.head ? '' : 'moved');
+            }
+            expect(methods, ['GET', 'HEAD']);
+            final denied = await network.get(
+              uri.resolve('/fail'),
+              probe: DocumentProbe.get,
+            );
+            expect(denied.statusCode, 503);
+            expect(denied.text, 'later');
+            expect(methods, hasLength(3));
+            final normal = await network.get(uri);
+            expect(normal.uri.path, '/result');
+            expect(normal.text, 'final');
+            expect(methods, hasLength(5));
+            final token = CancellationToken()..cancel();
+            await expectLater(
+              network.get(uri, cancellation: token, probe: DocumentProbe.head),
+              throwsA(
+                isA<RemoteFailure>().having(
+                  (e) => e.kind,
+                  'kind',
+                  FailureKind.cancelled,
+                ),
+              ),
+            );
+            expect(methods, hasLength(5));
+          } finally {
+            http.close();
+          }
+        },
+        respond: (request) async {
+          methods.add(request.method);
+          final res = request.response;
+          switch (request.uri.path) {
+            case '/probe':
+              res.statusCode = 302;
+              res.headers.set('Location', '/result');
+              if (request.method != 'HEAD') res.write('moved');
+            case '/fail':
+              res.statusCode = 503;
+              res.write('later');
+            default:
+              res.write('final');
+          }
+          await res.close();
+        },
+      );
+    },
+  );
+
+  test(
+    'response locations are validated before exposing them to source scripts',
+    () {
+      final source = _source();
+      final base = source.endpoint.resolve('/start');
+      Map read(String location, {Uri? uri}) =>
+          jsonDecode(
+                legadoResponseMetadata(
+                  source,
+                  Document(
+                    uri ?? base,
+                    const [],
+                    statusCode: 302,
+                    location: location,
+                    contentLength: 27,
+                  ),
+                  (target) => target.path != '/blocked',
+                ),
+              )
+              as Map;
+      expect(read('/ok?q=1')['headers'], {
+        'content-length': '27',
+        'location': '${base.origin}/ok?q=1',
+      });
+      for (final location in [
+        'https://other.example/q',
+        '//127.0.0.1/q',
+        '/blocked',
+        '/hidden?access_token=a',
+        '/q?%73ession=b',
+        '/q#secret',
+        'https://someone@catalogue.fixture.example/',
+      ]) {
+        expect(read(location)['headers'], {
+          'content-length': '27',
+        }, reason: location);
+      }
+      expect(read('/ok', uri: base.replace(query: 'password=x'))['url'], '');
+    },
+  );
+
+  test(
+    'cursor state is bounded by query, page, revision and access generation',
+    () {
+      final memory = LegadoMemory();
+      final source = _source();
+      final state = memory.forSource(source, (1, 1))..value = 'author';
+      final first = state.begin('春秋', 1);
+      first.variables['surl'] = '/page1';
+      first.commit();
+      expect(state.begin('other', 2).variables, isEmpty);
+      expect(state.begin('春秋', 3).variables, isEmpty);
+      final second = state.begin('春秋', 2);
+      expect(second.variables, {'surl': '/page1'});
+      final restarted = state.begin('春秋', 1);
+      expect(restarted.variables, isEmpty);
+      second.commit();
+      expect(state.begin('春秋', 3).variables, isEmpty);
+      expect(memory.forSource(_source(script: '/v2'), (1, 1)).value, isEmpty);
+      expect(memory.forSource(_source(), (1, 1)).value, 'author');
+      expect(memory.forSource(source, (2, 1)).value, isEmpty);
+    },
+  );
+
+  test(
+    'catalogue prefix and per-book reversal combine after whole-book deduplication',
+    () async {
+      await withPublicationCatalogue(
+        (_) async {
+          final http = MediaHttpClient();
+          try {
+            final client = BookClient(DocumentClient(http));
+            for (final minus in [false, true]) {
+              final source = _source(prefix: minus ? '-' : '');
+              for (final reverse in [false, true]) {
+                final book = Book(
+                  source.id,
+                  BookKind.text,
+                  '春秋',
+                  '',
+                  source.endpoint,
+                  variables: {'book.reverseToc': reverse ? '1' : '0'},
+                );
+                final chapters = await client.chapters(
+                  source,
+                  book,
+                  CancellationToken(),
+                );
+                final expected = minus ? ['初版', '二', '三'] : ['二', '新版', '三'];
+                expect(
+                  chapters.map((c) => c.title),
+                  minus != reverse ? expected.reversed : expected,
+                );
+                expect(chapters.first.nextChapterId, chapters[1].id);
+              }
+            }
+          } finally {
+            http.close();
+          }
+        },
+        respond: (request) async {
+          request.response.headers.contentType = ContentType.html;
+          request.response.write(
+            request.uri.path == '/more'
+                ? '<li><a href="/one">新版</a></li><li><a href="/three">三</a></li>'
+                : '<li><a href="/one">初版</a></li><li><a href="/two">二</a></li><a id="next" href="/more">下页</a>',
+          );
+          await request.response.close();
+        },
+      );
+    },
+  );
+}

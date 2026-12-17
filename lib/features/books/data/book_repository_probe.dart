@@ -3,6 +3,7 @@ part of 'books_repository.dart';
 // A one-off probe uses its own async scope. It must not authorize a
 // simultaneous download or persist permission for an imported replacement.
 final _legadoPageProbe = Object();
+final _probeMemory = Object();
 
 extension _BookRepositoryProbe on BooksRepository {
   Future<void> _probe(
@@ -13,7 +14,7 @@ extension _BookRepositoryProbe on BooksRepository {
   }) {
     Future<void> run() =>
         _probeSource(source, query, cancellation, reviewedSearch);
-    if (!source.hasLegadoWeb ||
+    if ((!source.hasLegadoWeb && !source.hasLegadoHelpers) ||
         reviewedSearch == null ||
         reviewedSearch.source.id != source.id) {
       return run();
@@ -22,6 +23,7 @@ extension _BookRepositoryProbe on BooksRepository {
       run,
       zoneValues: {
         _legadoPageProbe: bookDownloadSourceFingerprint(reviewedSearch.source),
+        _probeMemory: LegadoMemory(),
       },
     );
   }

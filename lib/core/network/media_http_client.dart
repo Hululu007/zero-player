@@ -103,7 +103,9 @@ final class MediaHttpClient {
     bool followRedirects = true,
     bool legacyQueryEncoding = false,
   }) async {
-    if (!{'GET', 'POST'}.contains(method) ||
+    if (!{'GET', 'POST', 'HEAD'}.contains(method) ||
+        (method == 'HEAD' &&
+            (followRedirects || range != null || ifRange != null)) ||
         (body != null && (method != 'POST' || body.length > 65536)) ||
         (legacyQueryEncoding && (method != 'GET' || followRedirects))) {
       throw const FormatException('不支持的请求方式或请求体过大');

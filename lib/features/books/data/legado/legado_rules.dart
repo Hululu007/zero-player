@@ -58,6 +58,7 @@ final class LegadoRules {
   final Book? book;
   final BookChapter? chapter;
   final Map<String, String> documents;
+  String? sourceUpdate;
   final int listLimit;
   final bool chapterContent;
   final LegadoHanText? han;
@@ -244,6 +245,22 @@ final class LegadoRules {
       bindings: _variables,
       documents: documents,
       select: (method, rule, data) {
+        if (method == 'sourceRead') {
+          return sourceUpdate ??
+              documents['\x00source'] ??
+              _variables['source.variable'] ??
+              '';
+        }
+        if (method == 'sourceWrite') {
+          if (rule.length > 4096 || rule.contains('\x00')) {
+            throw const FormatException('书源变量格式无效或过长');
+          }
+          sourceUpdate = rule;
+          if (!documents.containsKey('\x00source')) {
+            _variables['source.variable'] = rule;
+          }
+          return rule;
+        }
         if (method == 'cacheContent' && batch != null) {
           return batch.save(rule, data);
         }

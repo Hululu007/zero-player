@@ -256,8 +256,14 @@ final class BookSource {
   bool get hasLegadoWeb =>
       kind == BookKind.text && legado?.requestsRendering == true;
 
+  bool get hasLegadoHelpers =>
+      kind == BookKind.text &&
+      (legado?.readsResponses == true ||
+          legado?.sharesVariable == true ||
+          legado?.sharesSearch == true);
+
   bool get needsScriptReview =>
-      needsSearchReview || hasLegadoBatch || hasLegadoWeb;
+      needsSearchReview || hasLegadoBatch || hasLegadoWeb || hasLegadoHelpers;
 
   bool get hasSearchPages =>
       kind == BookKind.text &&
