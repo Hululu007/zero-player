@@ -372,6 +372,7 @@ final class BookSource {
           hasLegadoSupplement ||
           hasLegadoDownloads ||
           legado?.separateReading == true ||
+          legado?.usesZip == true ||
           legado?.usesRuleCipher == true ||
           legado?.readsResponses == true ||
           legado?.asksBrowser == true ||

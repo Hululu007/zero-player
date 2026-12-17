@@ -267,6 +267,9 @@ final class LegadoSource {
     ...evaluationRules.values,
     library,
   ];
+  late final bool usesZip = _code.any(
+    RegExp(r'\bjava\s*\.\s*getZip(?:String|ByteArray)Content\s*\(').hasMatch,
+  );
   late final bool usesJavaValues = _code.any(
     RegExp(
       r'\b(?:JavaImporter\b|Packages\.(?:java\.lang\.String|java\.util\.UUID|javax\.crypto|cn\.hutool\.core\.util\.ZipUtil))',
@@ -385,6 +388,9 @@ final class LegadoSource {
       yield '会在隔离环境中运行请求头脚本，仅允许设置本站的公开请求头，不读取登录状态。脚本出错时使用默认请求头';
     } else if (skippedHeader) {
       yield '已忽略可能涉及登录、签名、设备标识或格式异常的请求头脚本，部分页面可能无法加载';
+    }
+    if (usesZip) {
+      yield '脚本可读取本站 ZIP 中的指定文件。压缩包最多 1 MiB，条目只在内存解压，不执行其中的文件';
     }
     if (usesJavaValues) {
       yield '脚本使用旧版 Java 字符串和字节转换写法，仅支持内置函数，无法访问设备上的 Java 类';

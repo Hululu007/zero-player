@@ -25,6 +25,8 @@ import 'package:zero_player/features/books/domain/book_download_plan.dart';
 import 'package:zero_player/features/books/data/legado/legado_script.dart';
 import 'package:zero_player/features/books/data/legado/legado_worker.dart';
 import 'package:zero_player/features/books/domain/book.dart';
+import 'package:zero_player/features/books/domain/book_source_risk.dart'
+    show quarantinedBookSource;
 import 'package:zero_player/features/books/domain/legado_web_options.dart';
 import 'package:zero_player/features/books/domain/legado_packages.dart';
 import 'package:zero_player/features/books/presentation/book_sources_page.dart';
@@ -49,6 +51,7 @@ part 'novel_legado_page_calls.dart';
 part 'novel_legado_big5.dart';
 part 'novel_legado_cache.dart';
 part 'novel_legado_choices.dart';
+part 'novel_legado_zip.dart';
 part 'novel_legado_selectors.dart';
 part 'novel_legado_paging.dart';
 part 'novel_legado_headers.dart';
@@ -179,6 +182,7 @@ void main() {
   _legadoBig5();
   _legadoCache();
   _legadoChoices();
+  _legadoZip();
   _legadoSelectors();
   _legadoPaging();
   _legadoHeaders();

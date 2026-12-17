@@ -229,8 +229,9 @@ final class LegadoRequest {
     this.encoding,
     this.web,
     this.form,
-    this.json,
-  );
+    this.json, {
+    this.zip = false,
+  });
 
   factory LegadoRequest.chapter(BookSource source, String value) {
     final site = source.legado?.chapterSite;
@@ -280,6 +281,12 @@ final class LegadoRequest {
     final web = source.kind == BookKind.text && !media && source.hasLegadoWeb
         ? LegadoWebOptions.parse(options)
         : null;
+    final zip =
+        !media &&
+        source.kind == BookKind.text &&
+        source.legado?.usesZip == true &&
+        options['type']?.toString().trim().toLowerCase() == 'zip';
+    if (zip && web != null) throw const FormatException('ZIP 请求不支持网页渲染');
     final String method = '${options['method'] ?? 'GET'}'.toUpperCase();
     String encodedValue(String value) => charset == 'escape'
         ? encodeDocumentComponent(legadoEscape(value), utf8)
@@ -337,6 +344,7 @@ final class LegadoRequest {
         web,
         null,
         null,
+        zip: zip,
       );
     }
     if (method != 'POST') throw const FormatException('Legado 仅支持 GET 和 POST');
@@ -356,6 +364,7 @@ final class LegadoRequest {
         web,
         null,
         rendered,
+        zip: zip,
       );
     }
     if (body is! String && body != null) {
@@ -402,6 +411,7 @@ final class LegadoRequest {
       web,
       form,
       null,
+      zip: zip,
     );
   }
 
@@ -410,6 +420,7 @@ final class LegadoRequest {
   final Map<String, String> _specificHeaders;
   final Encoding encoding;
   final LegadoWebOptions? web;
+  final bool zip;
   final Map<String, String>? form;
   final Map<String, Object?>? json;
 
@@ -427,7 +438,8 @@ final class LegadoRequest {
   String get targetKey => reference.isEmpty ? '$uri' : reference;
 
   String _reference() {
-    if (_specificHeaders.isEmpty &&
+    if (!zip &&
+        _specificHeaders.isEmpty &&
         form == null &&
         json == null &&
         web == null) {
@@ -435,7 +447,7 @@ final class LegadoRequest {
     }
     final data = form;
     final body = data == null ? json : encodeDocumentForm(data, encoding);
-    return '$uri,${jsonEncode({if (_specificHeaders.isNotEmpty) 'headers': _specificHeaders, if (body != null) 'method': 'POST', 'body': ?body, if (data != null && encoding != utf8) 'charset': encoding.name, ...?web?.toJson()})}';
+    return '$uri,${jsonEncode({if (zip) 'type': 'zip', if (_specificHeaders.isNotEmpty) 'headers': _specificHeaders, if (body != null) 'method': 'POST', 'body': ?body, if (data != null && encoding != utf8) 'charset': encoding.name, ...?web?.toJson()})}';
   }
 }
 

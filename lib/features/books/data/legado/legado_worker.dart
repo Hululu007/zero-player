@@ -26,6 +26,7 @@ import 'legado_script.dart';
 import 'legado_script_codec.dart';
 import 'legado_script_text.dart';
 import 'legado_subscription.dart';
+import 'legado_zip.dart';
 
 enum LegadoOperation {
   renderPage,
@@ -148,6 +149,7 @@ Future<LegadoPage> runLegadoJob(
   LegadoCacheFrame? cache,
   void Function(LegadoCacheFrame)? onCacheUpdate,
   bool allowRuleCipher = false,
+  bool allowZip = false,
   List<String>? replayIds,
 }) async {
   token.check();
@@ -182,6 +184,7 @@ Future<LegadoPage> runLegadoJob(
       job,
       table,
       allowRuleCipher && job.source.hasLegadoHelpers && spec.usesRuleCipher,
+      allowZip && job.source.hasLegadoHelpers && spec.usesZip,
       replayIds ?? <String>[],
       cache,
     ), onError: receiver.sendPort);
@@ -209,14 +212,22 @@ Future<LegadoPage> runLegadoJob(
 }
 
 void _work(
-  (SendPort, LegadoJob, (String, String), bool, List<String>, LegadoCacheFrame?)
+  (
+    SendPort,
+    LegadoJob,
+    (String, String),
+    bool,
+    bool,
+    List<String>,
+    LegadoCacheFrame?,
+  )
   message,
 ) {
-  final (port, job, table, approved, ids, cache) = message;
+  final (port, job, table, approved, zip, ids, cache) = message;
   final codec = LegadoScriptCodec(approved: approved, ids: ids);
   Object result;
   try {
-    final evaluation = _LegadoEvaluation(job, table, codec, cache);
+    final evaluation = _LegadoEvaluation(job, table, codec, cache, zip);
     result = (evaluation.run(), evaluation.evaluator.sourceUpdate, cache);
   } on LegadoNeedsDocument catch (error) {
     result = (error, codec.ids);
@@ -236,6 +247,7 @@ final class _LegadoEvaluation {
     (String, String) table,
     LegadoScriptCodec codec,
     LegadoCacheFrame? cache,
+    bool allowZip,
   ) : source = job.source,
       rules = job.source.legado!.evaluationRules,
       evaluator = LegadoRules(
@@ -244,6 +256,7 @@ final class _LegadoEvaluation {
         job.input,
         han: table == ('', '') ? null : LegadoHanText(table),
         codec: codec,
+        zip: allowZip ? LegadoZip() : null,
         cache: cache,
         chapterContent:
             job.operation == LegadoOperation.content ||

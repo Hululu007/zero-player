@@ -18,6 +18,7 @@ import 'legado_script_codec.dart';
 import 'legado_script_dom.dart';
 import 'legado_script_text.dart';
 import 'legado_xpath.dart';
+import 'legado_zip.dart';
 
 final class LegadoRules {
   LegadoRules(
@@ -35,6 +36,7 @@ final class LegadoRules {
     this.chapterContent = false,
     this.han,
     this.cache,
+    this.zip,
     LegadoScriptCodec? codec,
     Map<String, String> variables = const {},
   }) : _codec = codec ?? LegadoScriptCodec() {
@@ -58,6 +60,7 @@ final class LegadoRules {
         );
 
   final LegadoScriptCodec _codec;
+  final LegadoZip? zip;
   final BookSource source;
   final Uri uri;
   final String input, key;
@@ -168,7 +171,9 @@ final class LegadoRules {
       identical(value, root) ||
       (_navigation != null && identical(value, _navigation));
 
-  late final Object? root = _parse(input, keepNavigation: !chapterContent);
+  late final Object? root = zip != null && input.startsWith('504b0304')
+      ? input
+      : _parse(input, keepNavigation: !chapterContent);
   final _paths = LegadoJsonPaths();
   Iterable<Object?> _json(String rule, Object? value, int limit) {
     final target = value is String ? _parse(value) : value;
@@ -420,6 +425,20 @@ final class LegadoRules {
       documents: documents,
       select: (method, rule, data) {
         if (method == 'codec') return _codec(rule, data);
+        if (method == 'zip') {
+          final reader = zip;
+          if (reader == null) throw const FormatException('请在书源管理中确认 ZIP 读取');
+          LegadoZip.checkOptions(data);
+          if (RegExp(r'^https?://', caseSensitive: false).hasMatch(rule)) {
+            if (rule.length > 2048 ||
+                RegExp(r'[\x00-\x20\\#]').hasMatch(rule)) {
+              throw const FormatException('书源 ZIP 地址无效');
+            }
+            final pending = LegadoNeedsDocument(rule, 'zip');
+            return reader.read(documents[pending.key] ?? (throw pending), data);
+          }
+          return reader.read(rule, data);
+        }
         if (method == 'bookState') {
           if (scopedBook == null) {
             throw const FormatException('请在书源管理中确认书籍自定义数据');

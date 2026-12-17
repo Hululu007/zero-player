@@ -34,6 +34,7 @@ import 'legado_search_session.dart';
 import 'legado_subscription.dart';
 import 'legado_web_fetch.dart';
 import 'legado_worker.dart';
+import 'legado_zip.dart';
 import 'yuque_book_list.dart';
 
 part 'legado_downloads.dart';
@@ -1002,21 +1003,28 @@ final class LegadoBookClient {
     final rendered = <Uri, Document>{};
     final batch = LegadoAjaxBatch();
     final replayIds = <String>[];
+    bool zipApproved() =>
+        job.source.kind == BookKind.text &&
+        job.source.legado!.usesZip &&
+        allowPage?.call(job.source, job.source.endpoint) == true;
     bool cipherApproved() =>
         job.source.legado!.usesRuleCipher &&
         allowPage?.call(job.source, job.source.endpoint) == true;
     for (var attempt = 0; ; attempt++) {
       try {
         final allowed = cipherApproved();
+        final zip = zipApproved();
         final page = await runLegadoJob(
           job.withDocuments(documents),
           token,
           allowRuleCipher: allowed,
+          allowZip: zip,
           replayIds: replayIds,
           onSourceUpdate: (value) => state.update = value,
           cache: state.frame,
           onCacheUpdate: (value) => state.result = value,
         );
+        if (zip && !zipApproved()) throw const RequestCancelled();
         if (allowed && !cipherApproved()) throw const RequestCancelled();
         await state.publish();
         return page;
@@ -1032,6 +1040,28 @@ final class LegadoBookClient {
             pending.batch.isEmpty;
         if (attempt >= (step ? 12 : 3) || documents.containsKey(pending.key)) {
           throw const FormatException('Legado 脚本请求超过限制');
+        }
+        if (pending.mode == 'zip') {
+          if (!zipApproved()) throw const RequestCancelled();
+          final uri = job.source.resolve(job.source.endpoint, pending.address);
+          final request = LegadoRequest.parse(job.source, uri, uri.toString());
+          if (request.uri != uri ||
+              request.reference.isNotEmpty ||
+              request.web != null ||
+              request.form != null ||
+              request.json != null) {
+            throw const FormatException('ZIP 辅助请求仅支持本站普通地址');
+          }
+          final response = await _fetch(
+            job.source,
+            request,
+            token,
+            zipHelper: true,
+            requestGuard: requestGuard,
+          );
+          token.check();
+          documents[pending.key] = response.legadoText;
+          continue;
         }
         if (pending.browser) {
           documents[pending.key] = await _browserCall(
@@ -1190,10 +1220,24 @@ final class LegadoBookClient {
     LegadoSearchSession? search,
     bool inspectSearchPost = false,
     bool checkBatch = false,
+    bool zipHelper = false,
     DocumentProbe? probe,
     BookRequestGuard? requestGuard,
   }) async {
     final owner = search?.source ?? source;
+    final archive = request.zip || zipHelper;
+    void requireArchive(Uri target) {
+      if (!archive) return;
+      if (!identical(owner, source) ||
+          source.legado?.usesZip != true ||
+          media ||
+          probe != null ||
+          request.web != null ||
+          allowPage?.call(source, target) != true) {
+        throw const FormatException('请在书源管理中确认 ZIP 读取');
+      }
+    }
+
     // A reviewed search alone does not authorize the reading origin. This
     // guard also covers retries, discovery, direct links and chapter fetches.
     void requireReadingSite(Uri target) {
@@ -1205,6 +1249,7 @@ final class LegadoBookClient {
     }
 
     requireReadingSite(request.uri);
+    requireArchive(request.uri);
     if (owner.legado?.concurrentRate != null) {
       await waitForLegadoRate(network, owner, token);
       token.check();
@@ -1227,13 +1272,15 @@ final class LegadoBookClient {
       source,
       request,
       token,
-      maxBytes: maxBytes,
-      allowRedirects: allowRedirects,
+      maxBytes: archive ? maxBytes.clamp(1, legadoZipLimit) : maxBytes,
+      allowRedirects: !archive && allowRedirects,
       media: media,
       requestGuard:
-          owner.legado?.separateReading == true && identical(owner, source)
+          archive ||
+              owner.legado?.separateReading == true && identical(owner, source)
           ? (target, reference) {
               requireReadingSite(target);
+              requireArchive(target);
               requestGuard?.call(target, reference);
             }
           : requestGuard,
@@ -1242,6 +1289,18 @@ final class LegadoBookClient {
       dynamicHeaders: dynamicHeaders,
     );
     requireReadingSite(document.uri);
+    if (archive) {
+      token.check();
+      requireArchive(document.uri);
+      if (document.uri != request.uri || document.statusCode != 200) {
+        throw const FormatException('书源 ZIP 请求未成功');
+      }
+      return Document(
+        document.uri,
+        ascii.encode(legadoZipHex(document.bytes)),
+        contentType: 'text/plain; charset=utf-8',
+      );
+    }
     if (probe != null) return document;
     if (inspectSearchPost && search != null && document.statusCode != 200) {
       token.check();

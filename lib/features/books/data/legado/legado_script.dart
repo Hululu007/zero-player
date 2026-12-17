@@ -43,7 +43,7 @@ final class LegadoNeedsDocument implements Exception {
   bool get browser => mode == 'browser' || mode == 'awaitBrowser';
   String get key => render != null
       ? '\x00render:${render!.id}'
-      : browser || mode == 'head' || mode == 'get'
+      : browser || mode == 'head' || mode == 'get' || mode == 'zip'
       ? '\x00$mode:$address'
       : address;
   String get metadata => '\x00meta:$key';
@@ -266,6 +266,10 @@ const java = (() => {
     webView: (html,url,js,cacheFirst=false) =>
       request('webView',String(url??''),[String(html??''),String(js??''),!!cacheFirst]),
     ajax: url => request('ajax', String(Array.isArray(url) ? url[0] : url)),
+    getZipStringContent: (url,path,charset='') =>
+      request('zip',String(url),[String(path),String(charset),false]),
+    getZipByteArrayContent: (url,path) =>
+      request('zip',String(url),[String(path),'',true]),
     getString: (rule, input, isUrl=false) =>
       request(isUrl ? 'stringUrl' : input === false ? 'stringRaw' : 'string',
         String(rule ?? ''), inputOf(input)),
@@ -516,6 +520,7 @@ Object? _result(
   }
   return switch (method) {
     'ajax' => documents[value] ?? (throw LegadoNeedsDocument(value)),
+    'zip' ||
     'codec' ||
     'bookState' ||
     'explore' ||
