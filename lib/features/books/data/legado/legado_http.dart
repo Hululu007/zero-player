@@ -1,5 +1,42 @@
 part of 'legado_client.dart';
 
+/// Only the successful details path can create this value. It is never
+/// serialized with a Book or exposed to JavaScript or the response cache.
+final class LegadoDetailPage {
+  LegadoDetailPage._(BookSource source, this._book, this._document)
+    : _fingerprint = bookDownloadSourceFingerprint(source);
+
+  final String _fingerprint;
+  final Book _book;
+  final Document _document;
+  final _age = Stopwatch()..start();
+  bool _used = false;
+
+  Document? _take(
+    BookSource source,
+    Book book,
+    LegadoRequest request,
+    BookRequestGuard? guard,
+    CancellationToken token,
+  ) {
+    if (_used) return null;
+    _used = true;
+    token.check();
+    if (_age.elapsed >= const Duration(seconds: 30) ||
+        !identical(book, _book) ||
+        _fingerprint != bookDownloadSourceFingerprint(source) ||
+        _document.uri != request.uri ||
+        _document.uri.origin != source.endpoint.origin ||
+        request.reference != book.request ||
+        guard == null) {
+      return null;
+    }
+    guard(request.uri, request.targetKey);
+    token.check();
+    return _document;
+  }
+}
+
 extension _LegadoHttp on LegadoBookClient {
   void _requireResponseScript(BookSource site, BookSource owner, Uri target) {
     if (site.endpoint.origin != target.origin ||

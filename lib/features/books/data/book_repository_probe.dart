@@ -73,11 +73,13 @@ extension _BookRepositoryProbe on BooksRepository {
         }
 
         stage = '详情';
+        LegadoDetailPage? probePage;
         final details = await _probeDetails(
           source,
           book,
           token,
           authorizeObservation,
+          (page) => probePage = page,
         );
         if (!bookAllowed(details)) throw const ContentBlocked();
         stage = '目录';
@@ -85,8 +87,13 @@ extension _BookRepositoryProbe on BooksRepository {
           source,
           details,
           token,
-          (active, guard) =>
-              client.chapters(source, details, active, requestGuard: guard),
+          (active, guard) => client.chapters(
+            source,
+            details,
+            active,
+            requestGuard: guard,
+            detailPage: store.vault.isPrivate(details.id) ? null : probePage,
+          ),
           allowDisabled: true,
         );
         authorizeObservation();
@@ -132,13 +139,22 @@ extension _BookRepositoryProbe on BooksRepository {
     Book book,
     CancellationToken token,
     void Function() authorize,
+    void Function(LegadoDetailPage) onPage,
   ) async {
     final details = await _withBookRequestGuard(
       source,
       book,
       token,
-      (active, guard) =>
-          client.details(source, book, active, requestGuard: guard),
+      (active, guard) => client.details(
+        source,
+        book,
+        active,
+        requestGuard: guard,
+        onLegadoPage:
+            SourceCertificate.current == null && !store.vault.isPrivate(book.id)
+            ? onPage
+            : null,
+      ),
       allowDisabled: true,
     );
     authorize();

@@ -738,6 +738,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
   void _invalidateDiscovery() {
     _discoveryRevision++;
     _discoveryCursors.clear();
+    _detailPages.clear();
     for (final token in _discoveryTokens.keys.toList()) {
       token.cancel();
     }

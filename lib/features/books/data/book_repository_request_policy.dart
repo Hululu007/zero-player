@@ -1,5 +1,52 @@
 part of 'books_repository.dart';
 
+typedef _DirectTextLinks = ({
+  List<Uri> links,
+  String fingerprint,
+  BookDownloadLease lease,
+});
+
+/// A page only travels between two consecutive operations on the same
+/// cancellation token. The client also checks book identity, source and URL.
+final class _DetailPages {
+  final _pending =
+      <
+        CancellationToken,
+        ({
+          LegadoDetailPage page,
+          BookDownloadLease lease,
+          void Function() detach,
+        })
+      >{};
+  void offer(
+    CancellationToken token,
+    LegadoDetailPage page,
+    BookDownloadLease lease,
+  ) {
+    token.check();
+    take(token);
+    if (_pending.length >= 2) take(_pending.keys.first);
+    _pending[token] = (
+      page: page,
+      lease: lease,
+      detach: token.listen(() => take(token)),
+    );
+  }
+
+  LegadoDetailPage? take(CancellationToken token, [BookDownloadLease? lease]) {
+    final item = _pending.remove(token);
+    item?.detach();
+    return item?.lease == lease ? item?.page : null;
+  }
+
+  void clear() {
+    for (final entry in _pending.values) {
+      entry.detach();
+    }
+    _pending.clear();
+  }
+}
+
 extension BookCatalogVisibility on BooksRepository {
   Future<T> withNovelRequest<T>(
     CancellationToken token,
@@ -141,12 +188,23 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
     requireCurrent();
   }, invalidationIsBlocked: true);
 
+  bool _canPassDetails(BookSource source, Book book) =>
+      source.kind == BookKind.text &&
+      source.format == BookFormat.html &&
+      source.legado != null &&
+      SourceCertificate.current == null &&
+      Zone.current[_probeMemory] == null &&
+      !store.vault.isPrivate(book.id) &&
+      (!source.needsScriptReview ||
+          _sourceAccess.entry(source.id)?.rulesReviewed == true);
+
   Future<Book> _guardedBookDetails(
     BookSource source,
     Book book,
     CancellationToken token,
     BookPolicyObservation observation,
   ) {
+    _detailPages.take(token);
     final revision = _discoveryRevision;
     final fingerprint = bookSourceCheckFingerprint(source);
     return _withBookRequestGuard(source, book, token, (active, guard) async {
@@ -166,11 +224,15 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
         }
       }
 
+      LegadoDetailPage? page;
       final result = await client.details(
         source,
         book,
         active,
         requestGuard: guard,
+        onLegadoPage: _canPassDetails(source, book)
+            ? (value) => page = value
+            : null,
       );
       authorizeObservation();
       await _bookPolicy.rememberMetadata(
@@ -190,6 +252,9 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
         throw const ContentBlocked();
       }
       authorizeObservation();
+      if (page != null && _canPassDetails(source, result)) {
+        _detailPages.offer(token, page!, downloadGuard.lease());
+      }
       return result;
     });
   }
@@ -199,13 +264,19 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
     Book book,
     CancellationToken token, {
     bool resolveDownloads = false,
+    required bool reuseDetail,
   }) => _withBookRequestGuard(source, book, token, (active, guard) async {
     _directText.remove(book.id);
+    final detailPage = _detailPages.take(token, downloadGuard.lease());
     final raw = await client.chapters(
       source,
       book,
       active,
       requestGuard: guard,
+      detailPage:
+          reuseDetail && detailPage != null && _canPassDetails(source, book)
+          ? detailPage
+          : null,
       resolveDownloads: resolveDownloads,
     );
     final chapters = visibleCatalogChapters(book, raw);

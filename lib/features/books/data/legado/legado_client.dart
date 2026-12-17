@@ -436,6 +436,7 @@ final class LegadoBookClient {
     CancellationToken token, {
     BookRequestGuard? requestGuard,
     Future<void> Function(Document)? onDetail,
+    LegadoDetailPage? detailPage,
     int pageConcurrency = 4,
   }) async {
     if (source.legado!.webFile) {
@@ -457,6 +458,13 @@ final class LegadoBookClient {
           )
         : _stored(source, book.uri, book.request);
     if (first == null) return [];
+    final previous = detailPage?._take(
+      source,
+      book,
+      first,
+      requestGuard,
+      token,
+    );
     final feedTemplate = source.isLegadoTextFeed
         ? _feedTemplate(source, book, first)
         : null;
@@ -480,15 +488,20 @@ final class LegadoBookClient {
       final documents = await Future.wait([
         for (final (offset, next)
             in queue.skip(index).take(pageConcurrency.clamp(1, 8)).indexed)
-          _fetch(
-            source,
-            next,
-            token,
-            page: index + offset + (separateToc ? 0 : 1),
-            book: book,
-            maxBytes: articles ? 2 * 1024 * 1024 : bookChapterCatalogPageBytes,
-            requestGuard: requestGuard,
-          ),
+          if (index == 0 && offset == 0 && previous != null)
+            Future<Document>.value(previous)
+          else
+            _fetch(
+              source,
+              next,
+              token,
+              page: index + offset + (separateToc ? 0 : 1),
+              book: book,
+              maxBytes: articles
+                  ? 2 * 1024 * 1024
+                  : bookChapterCatalogPageBytes,
+              requestGuard: requestGuard,
+            ),
       ]);
       for (final document in documents) {
         token.check();
@@ -664,6 +677,7 @@ final class LegadoBookClient {
     Book book,
     CancellationToken token, {
     BookRequestGuard? requestGuard,
+    void Function(LegadoDetailPage)? onPage,
   }) async {
     final rules = source.legado!.rules;
     if (!rules.keys.any((key) => key.startsWith('info'))) return book;
@@ -688,15 +702,28 @@ final class LegadoBookClient {
       requestGuard: requestGuard,
     );
     final details = result.books.firstOrNull;
-    return details == null
-        ? book
-        : book.withDetails(
-            details,
-            canRename:
-                source.kind == BookKind.text && source.format == BookFormat.html
-                ? source.legado!.chapterFields['infoCanRename'] == '1'
-                : null,
-          );
+    if (details == null) return book;
+    final text =
+        source.kind == BookKind.text && source.format == BookFormat.html;
+    final spec = source.legado!;
+    final updated = book.withDetails(
+      details,
+      canRename: text ? spec.chapterFields['infoCanRename'] == '1' : null,
+    );
+    if (onPage != null &&
+        text &&
+        !spec.webFile &&
+        !request.zip &&
+        (spec.evaluationRules['preUpdateJs'] ?? '').isEmpty &&
+        document.statusCode == 200 &&
+        document.uri == book.uri &&
+        document.uri.origin == source.endpoint.origin &&
+        document.bytes.isNotEmpty &&
+        document.bytes.length <= 2 * 1024 * 1024 &&
+        request.reference == book.request) {
+      onPage(LegadoDetailPage._(source, updated, document));
+    }
+    return updated;
   }
 
   Future<Map<String, String>> contentBatch(

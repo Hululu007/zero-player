@@ -74,6 +74,7 @@ import 'book_catalog_rebuild.dart';
 import 'book_catalog_window.dart';
 import 'local_book_library.dart';
 import 'legado/legado_encoding.dart';
+import 'legado/legado_client.dart' show LegadoDetailPage;
 import 'legado/legado_content_batch.dart';
 import 'book_legado_cache.dart';
 import 'legado/legado_memory.dart';
@@ -296,11 +297,8 @@ final class BooksRepository {
   )?
   downloadText;
   final bool Function()? allowAggregateCertificateExceptions;
-  final _directText =
-      <
-        String,
-        ({List<Uri> links, String fingerprint, BookDownloadLease lease})
-      >{};
+  final _directText = <String, _DirectTextLinks>{};
+  final _detailPages = _DetailPages();
   late final _scriptMemory = LegadoMemory(
     storage: (source) =>
         BookLegadoCache(store.db, source, bookSitePolicySnapshot(policy)),
@@ -838,6 +836,7 @@ final class BooksRepository {
         saved.chapters.isNotEmpty &&
         !refresh &&
         catalogRevision == null) {
+      _detailPages.take(token);
       return _withContentTitles(
         book,
         _visibleSavedCatalog(book, saved.chapters),
@@ -849,6 +848,7 @@ final class BooksRepository {
       source,
       book,
       token,
+      reuseDetail: !refresh && catalogRevision == null,
       resolveDownloads: resolveDownloads && !store.vault.isPrivate(book.id),
     );
     token.check();

@@ -26,33 +26,6 @@ Future<LegadoPage> parse(BookSource s, LegadoOperation op, String input) =>
 void main() {
   _detailAndRegexTests();
   test(
-    'search and detail introductions become plain text before binding or clipping',
-    () async {
-      final s = source(
-        search: {
-          'bookList': 'li',
-          'name': 'a@text',
-          'intro': 'summary@html',
-          'bookUrl': 'a@href',
-        },
-        details: {'name': 'h2@text', 'intro': '#intro@html'},
-      );
-      final page = await parse(
-        s,
-        LegadoOperation.books,
-        r'<li><a href="/one">春秋</a><summary>首段&nbsp;&amp;&nbsp;说明<br>末段<!--省略--></summary></li>',
-      );
-      expect(page.books.single.description, '首段 & 说明 末段');
-      final details = await parse(
-        s,
-        LegadoOperation.details,
-        r'<h2>春秋</h2><div id="intro"><p>第一段</p><p>第二段\r\n第三段</p></div>',
-      );
-      expect(details.books.single.description, '第一段 第二段 第三段');
-    },
-  );
-
-  test(
     'only matching category labels can change script list boundaries',
     () async {
       final s = source(details: {'name': 'h1@text', 'kind': 'i@text'});
@@ -399,6 +372,33 @@ void main() {
 }
 
 void _detailAndRegexTests() {
+  test(
+    'search and detail introductions become plain text before binding or clipping',
+    () async {
+      final s = source(
+        search: {
+          'bookList': 'li',
+          'name': 'a@text',
+          'intro': 'summary@html',
+          'bookUrl': 'a@href',
+        },
+        details: {'name': 'h2@text', 'intro': '#intro@html'},
+      );
+      final page = await parse(
+        s,
+        LegadoOperation.books,
+        r'<li><a href="/one">春秋</a><summary>首段&nbsp;&amp;&nbsp;说明<br>末段<!--省略--></summary></li>',
+      );
+      expect(page.books.single.description, '首段 & 说明 末段');
+      final details = await parse(
+        s,
+        LegadoOperation.details,
+        r'<h2>春秋</h2><div id="intro"><p>第一段</p><p>第二段\r\n第三段</p></div>',
+      );
+      expect(details.books.single.description, '第一段 第二段 第三段');
+    },
+  );
+
   test(
     'book info keeps all meta tags for direct matches and a separate TOC',
     () async {

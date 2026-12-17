@@ -2,6 +2,7 @@ part of 'novel_legado_native_test.dart';
 
 void _legadoSelectors() {
   _scriptSelectors();
+  _detailRequests();
   testWidgets(
     'a recursive JSON catalog with per-chapter scripts keeps the first and last URL',
     (_) async {
@@ -449,6 +450,173 @@ void _scriptSelectors() {
         read('https://else.example/two'),
         throwsFormatException,
       );
+    },
+  );
+}
+
+void _detailRequests() {
+  testWidgets(
+    'a catalog consumes its reviewed POST detail once and refresh always gets a fresh page',
+    (_) async {
+      final temp = await VerifiedTempDirectory.create('legado-detail-');
+      const host = 'catalogue.fixture.example';
+      final source = parseBookSourceRecord({
+        'bookSourceName': '同页目录',
+        'bookSourceUrl': 'https://$host',
+        'searchUrl': '/s?q={{key}}',
+        'ruleSearch': {
+          'bookList': 'li',
+          'name': 'a@text',
+          'bookUrl': r'''a@href##$##,{"method":"POST","body":"book=1"}''',
+        },
+        'ruleBookInfo': {
+          'name': 'h1@text',
+          'intro': 'p@html',
+          'tocUrl': '#toc@href',
+        },
+        'ruleToc': {
+          'chapterList': 'li',
+          'chapterName': 'a@text',
+          'chapterUrl': 'a@href',
+        },
+        'ruleContent': {'content': 'article@text'},
+      });
+      var posts = 0;
+      final methods = <String>[];
+      try {
+        await HttpOverrides.runWithHttpOverrides(
+          () => withPublicationCatalogue(
+            (site) async {
+              final app = AppServices.scoped(
+                temp.directory,
+                AppDatabase.memory(),
+              );
+              try {
+                await app.settings.load();
+                await app.supervision.load();
+                final repo = app.books;
+                const kind = BookKind.text;
+                final token = CancellationToken();
+                await repo.importSources([source]);
+                Future<void> enable() async => repo.setSourcesEnabled(
+                  kind,
+                  {source.id},
+                  true,
+                  reviewed: [(await repo.sourceEntry(kind, source.id))!],
+                );
+                await enable();
+                final hit = (await repo.find(
+                  kind,
+                  '春秋',
+                  token,
+                  sourceId: source.id,
+                )).books.single;
+                final book = await repo.details(hit, token);
+                expect(book.description, '第1次');
+                expect(
+                  (await repo.chapters(book, token)).single.uri.path,
+                  '/read/1',
+                );
+                expect(methods, ['GET /s', 'POST /book']);
+                expect(
+                  (await repo.chapters(book, token)).single.uri.path,
+                  '/read/2',
+                );
+                final again = await repo.details(hit, token);
+                expect(again.description, '第3次');
+                expect(
+                  (await repo.chapters(
+                    again,
+                    token,
+                    refresh: true,
+                  )).single.uri.path,
+                  '/read/4',
+                );
+                final other = await repo.details(hit, token);
+                expect(
+                  (await repo.chapters(
+                    other,
+                    CancellationToken(),
+                  )).single.uri.path,
+                  '/read/6',
+                );
+                final original = await repo.details(hit, token);
+                expect(
+                  (await repo.chapters(
+                    Book.fromJson(original.toJson()),
+                    token,
+                  )).single.uri.path,
+                  '/read/8',
+                );
+                final stale = await repo.details(hit, token);
+                await repo.setSourcesEnabled(kind, {source.id}, false);
+                await enable();
+                expect(
+                  (await repo.chapters(stale, token)).single.uri.path,
+                  '/read/10',
+                );
+                final separate = await repo.details(hit, token);
+                expect(
+                  (await repo.chapters(separate, token)).single.uri.path,
+                  '/from-catalog',
+                );
+                expect(posts, 11);
+                expect(methods.last, 'GET /toc');
+                final cancelled = CancellationToken();
+                final abandoned = await repo.details(hit, cancelled);
+                cancelled.cancel();
+                await expectLater(
+                  repo.chapters(abandoned, cancelled),
+                  throwsA(isA<RequestCancelled>()),
+                );
+                expect(posts, 12);
+                final before = methods.length;
+                await repo.probe(
+                  source,
+                  '春秋',
+                  token,
+                  reviewedSearch: (await repo.sourceEntry(kind, source.id))!,
+                );
+                expect(methods.skip(before), [
+                  'GET /s',
+                  'POST /book',
+                  'GET /read/13',
+                ]);
+                expect(
+                  (await repo.sourceEntry(kind, source.id))!.health,
+                  startsWith('可用'),
+                );
+              } finally {
+                await app.close();
+              }
+            },
+            respond: (req) async {
+              final path = req.uri.path;
+              methods.add('${req.method} $path');
+              req.response.headers.contentType = ContentType.html;
+              if (path == '/book') {
+                posts++;
+                await req.drain<void>();
+                req.response.write(
+                  '<h1>春秋</h1><p>第$posts次</p>'
+                  '${posts == 11 ? '<a id="toc" href="/toc">其他目录</a>' : ''}'
+                  '<li><a href="/read/$posts">第一章</a></li>',
+                );
+              } else if (path == '/s') {
+                req.response.write('<li><a href="/book">春秋</a></li>');
+              } else if (path == '/toc') {
+                req.response.write('<li><a href="/from-catalog">另一章</a></li>');
+              } else if (path.startsWith('/read/')) {
+                req.response.write('<article>${'回放正文。' * 14}</article>');
+              }
+              await req.response.close();
+            },
+          ),
+          _LocalNetwork(),
+        );
+      } finally {
+        await temp.delete();
+      }
     },
   );
 }
