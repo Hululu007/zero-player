@@ -23,6 +23,7 @@ import 'book_shelf_lists.dart';
 part 'book_store_shelf_actions.dart';
 part 'book_store_images.dart';
 part 'book_store_offline.dart';
+part 'book_store_reading_cache.dart';
 part 'book_store_rebuilt_catalog.dart';
 part 'book_store_edition_reading.dart';
 part 'book_store_archive_reading.dart';
@@ -1142,6 +1143,7 @@ final class BookStore {
           ],
       },
       validate,
+      labels: evidence,
       checkBeforeCommit: checkBeforeCommit,
     );
   }
@@ -1298,50 +1300,18 @@ final class BookStore {
     return await read(_textKey(book, chapter)) as String?;
   }
 
-  String _readingCacheKey(Book book, BookChapter chapter) =>
-      'books_read_cache:${book.id}:${chapter.id}';
-
-  Future<String?> readingCache(Book book, BookChapter chapter) async {
-    // Reading caches stay in memory only for private books so the plaintext
-    // cannot outlive the unlocked session in the database.
-    if (await isPrivateBook(book.id)) return null;
-    return await read(_readingCacheKey(book, chapter)) as String?;
-  }
+  Future<String?> readingCache(
+    Book book,
+    BookChapter chapter, {
+    void Function(String)? onContentTitle,
+  }) => _readingCache(book, chapter, onContentTitle);
 
   Future<void> cacheReading(
     Book book,
     BookChapter chapter,
     String text, {
     void Function()? validate,
-  }) async {
-    if (await isPrivateBook(book.id)) return;
-    final value = jsonEncode(text);
-    final size = utf8.encode(value).length;
-    if (size > 2 * 1024 * 1024) return;
-    await db.atomic(() async {
-      if (vault.isPrivate(book.id)) return;
-      validate?.call();
-      final key = _readingCacheKey(book, chapter);
-      await db.customStatement(
-        'INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)',
-        [key, value],
-      );
-      final rows = await db.rows(
-        "SELECT key,length(CAST(value AS BLOB)) AS bytes FROM app_meta "
-        "WHERE key GLOB 'books_read_cache:*' ORDER BY rowid DESC",
-      );
-      var used = 0;
-      for (final row in rows) {
-        used += row['bytes'] as int;
-        if (used > 24 * 1024 * 1024) {
-          await db.customStatement('DELETE FROM app_meta WHERE key=?', [
-            row['key'],
-          ]);
-        }
-      }
-      validate?.call();
-    }, tables: {'app_meta'});
-  }
+  }) => _cacheReading(book, chapter, text, validate: validate);
 
   Future<void> clearReadingCache([Book? book]) => db.atomic(() async {
     await db.customStatement('DELETE FROM app_meta WHERE key GLOB ?', [

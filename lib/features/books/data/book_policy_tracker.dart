@@ -55,14 +55,19 @@ final class BookPolicyTracker {
 
   static ({String category, String text, String stableText}) _metadata(
     Book book,
-  ) => (
-    category: book.category,
-    text:
-        '${book.title} ${book.author} ${book.description} ${book.category} '
-        '${book.latestChapter} ${book.updatedLabel} ${book.rankLabel} ${book.uri.host}',
-    stableText:
-        '${book.title} ${book.author} ${book.description} ${book.category}',
-  );
+  ) {
+    final extra = book.alternateLabels.isEmpty
+        ? ''
+        : ' ${book.alternateLabels}';
+    return (
+      category: book.category,
+      text:
+          '${book.title} ${book.author} ${book.description} ${book.category} '
+          '${book.latestChapter} ${book.updatedLabel} ${book.rankLabel} ${book.uri.host}$extra',
+      stableText:
+          '${book.title} ${book.author} ${book.description} ${book.category}$extra',
+    );
+  }
 
   bool metadataAllowed(Book book) {
     final metadata = _metadata(book);

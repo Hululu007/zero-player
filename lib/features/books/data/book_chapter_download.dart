@@ -175,6 +175,7 @@ extension _BookChapterDownload on BooksRepository {
       // Legacy caches have no origin. Fetch fresh bytes so an old C→B
       // fallback cannot be relabelled as a verified B→A download.
       final freshChapter = part.forDownload();
+      var proof = evidence;
       List<BookChapterSegment>? mixed;
       final body =
           batchBody ??
@@ -184,13 +185,16 @@ extension _BookChapterDownload on BooksRepository {
                   freshChapter,
                   active,
                   book: candidate,
+                  onContentTitle: (title) =>
+                      proof = evidence.withContentTitle(title),
                   onSegments: (segments) => mixed = segments,
                   requestGuard: guard,
                 )
               : await downloadText!(source, candidate, freshChapter, active));
       active.check();
       authorize();
-      chapterPolicy.prepare(book, chapter, body);
+      requireDownloadEvidence(proof);
+      chapterPolicy.prepare(book, proof.targetChapter, body);
       if (body.trim().isEmpty) throw const FormatException('章节正文为空');
       final segments =
           candidate.sourceId == book.sourceId &&
@@ -213,7 +217,8 @@ extension _BookChapterDownload on BooksRepository {
       void check() {
         active.check();
         authorize();
-        chapterPolicy.prepare(book, chapter, body);
+        requireDownloadEvidence(proof);
+        chapterPolicy.prepare(book, proof.targetChapter, body);
         if (!segments.whereType<BookTextSegment>().every(
           (part) => policy.textAllowed(part.text),
         )) {
@@ -231,7 +236,7 @@ extension _BookChapterDownload on BooksRepository {
         book,
         chapter,
         body,
-        evidence,
+        proof,
         () async {
           active.check();
           await validate();

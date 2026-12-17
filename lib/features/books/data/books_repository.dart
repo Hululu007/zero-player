@@ -92,6 +92,7 @@ part 'book_repository_media_access.dart';
 part 'book_repository_policy_review.dart';
 part 'book_repository_request_policy.dart';
 part 'book_repository_probe.dart';
+part 'book_repository_text.dart';
 part 'book_repository_site_checks.dart';
 part 'book_repository_site_lease.dart';
 part 'book_repository_shutdown.dart';
@@ -807,7 +808,11 @@ final class BooksRepository {
         saved.chapters.isNotEmpty &&
         !refresh &&
         catalogRevision == null) {
-      return _visibleSavedCatalog(book, saved.chapters);
+      return _withContentTitles(
+        book,
+        _visibleSavedCatalog(book, saved.chapters),
+        token,
+      );
     }
     final source = await _active(book);
     final fresh = await _guardedBookChapters(source, book, token);
@@ -820,7 +825,7 @@ final class BooksRepository {
       );
     }
     token.check();
-    return fresh;
+    return _withContentTitles(book, fresh, token);
   }
 
   Future<Book> details(Book book, CancellationToken token) async {
@@ -899,10 +904,10 @@ final class BooksRepository {
     List<BookChapter> chapters,
     BookChapter reference,
   ) {
-    final key = bookIdentity(reference.title);
+    final key = bookIdentity(reference.ruleTitle);
     if (key.isEmpty) return null;
     final matches = chapters
-        .where((chapter) => bookIdentity(chapter.title) == key)
+        .where((chapter) => bookIdentity(chapter.ruleTitle) == key)
         .take(2)
         .toList();
     return matches.length == 1 ? matches.single : null;
@@ -915,7 +920,7 @@ final class BooksRepository {
     if (!bookAllowed(book)) {
       throw const ContentBlocked('作品或来源被内容策略限制，可能涉及来源隔离、作品标记或监管规则；章节未读取');
     }
-    if (!policy.textAllowed(chapter.title)) {
+    if (!chapter.titlesAllowed(policy.textAllowed)) {
       throw const ContentBlocked('章节标题触发成人过滤或监管关键词规则；标题及命中词未公开');
     }
     if (!_chapterTargetAllowed(book, chapter)) {
@@ -1157,91 +1162,14 @@ final class BooksRepository {
     bool offlineOnly = false,
     bool cacheOnly = false,
     void Function(RebuiltPositions)? onPositions,
-  }) async {
-    token.check();
-    if (cacheOnly &&
-        (isRebuiltBookChapter(chapter) ||
-            BookLatestAggregation.isAggregated(chapter))) {
-      throw const FormatException('章节需要重新解析');
-    }
-    if (book.sourceId != 'local') await ensureSourceRiskLoaded();
-    requireBook(book, chapter);
-    if (await _blocked(book.sourceId)) throw const ContentBlocked();
-    if (isRebuiltBookChapter(chapter)) {
-      return BookCatalogRebuild(
-        this,
-      ).read(book, chapter, token, onPositions: onPositions);
-    }
-    if (BookLatestAggregation.isAggregated(chapter)) {
-      if (!offlineOnly) return _readAggregatedText(book, chapter, token);
-      await BookLatestAggregation(store, downloadGuard).origin(book, chapter);
-    }
-    final saved = await offlineText(book, chapter, token);
-    final offline = saved.body;
-    if (offlineOnly && (offline == null || offline.trim().isEmpty)) {
-      throw const FormatException('本章没有离线正文。请从目录选择已下载章节，或返回详情页下载本章。');
-    }
-    var body = offline;
-    List<BookChapterSegment>? mixed;
-    body ??= await store.readingCache(book, chapter);
-    final fetched = body == null;
-    Future<String> finish(String text, CancellationToken active) async {
-      void validate() {
-        active.check();
-        requireBook(book, chapter);
-        requireDownloadEvidence(saved.evidence);
-        chapterPolicy.prepare(book, chapter, text);
-      }
-
-      validate();
-      if (await _blocked(book.sourceId)) throw const ContentBlocked();
-      validate();
-      if (text.trim().isEmpty) throw const FormatException('章节正文为空');
-      if (fetched) {
-        try {
-          await store.cacheReading(book, chapter, text, validate: validate);
-        } on Exception {
-          // Cache storage is best effort; policy is checked again below.
-        }
-        validate();
-      }
-      if (mixed != null && !policy.supervision.enabled) {
-        final parts = mixed!;
-        if (parts.whereType<BookTextSegment>().every(
-          (part) => policy.textAllowed(part.text),
-        )) {
-          try {
-            await store.cacheMixedReading(
-              book,
-              chapter,
-              parts,
-              validate: validate,
-            );
-          } on Exception {
-            // Mixed layout is optional if storage is unavailable.
-          }
-        }
-      }
-      validate();
-      return chapterPolicy.prepare(book, chapter, text);
-    }
-
-    if (body != null) return finish(body, token);
-    if (cacheOnly) throw const FormatException('章节尚未缓存');
-    final source = await _active(book);
-    return _withBookRequestGuard(source, book, token, (active, guard) async {
-      final fresh = await client.text(
-        source,
-        chapter,
-        active,
-        book: book,
-        onSegments: (parts) => mixed = parts,
-        requestGuard: guard,
-      );
-      if (!sourceAllowed(source)) throw const ContentBlocked();
-      return finish(fresh, active);
-    });
-  }
+  }) => _readText(
+    book,
+    chapter,
+    token,
+    offlineOnly: offlineOnly,
+    cacheOnly: cacheOnly,
+    onPositions: onPositions,
+  );
 
   Future<List<BookChapterSegment>> mixedReading(
     Book book,
@@ -1312,16 +1240,18 @@ final class BooksRepository {
     void Function(RebuiltPositions)? onPositions,
   }) async {
     try {
+      var resolved = chapter;
       return (
-        text: await readText(
+        text: await _readText(
           book,
           chapter,
           token,
           offlineOnly: offlineOnly,
           onPositions: onPositions,
+          onResolved: (value) => resolved = value,
         ),
         sourceBook: book,
-        sourceChapter: chapter,
+        sourceChapter: resolved,
       );
     } on ContentBlocked {
       rethrow;
@@ -1341,8 +1271,14 @@ final class BooksRepository {
         final match = matchingChapter(edition.chapters, chapter);
         if (match == null) continue;
         final String text;
+        var resolved = match;
         try {
-          text = await readText(edition.book, match, token);
+          text = await _readText(
+            edition.book,
+            match,
+            token,
+            onResolved: (value) => resolved = value,
+          );
         } on Exception {
           token.check();
           continue;
@@ -1351,7 +1287,7 @@ final class BooksRepository {
         token.check();
         requireBook(book, chapter);
         if (!candidate.isCurrent()) continue;
-        return (text: text, sourceBook: edition.book, sourceChapter: match);
+        return (text: text, sourceBook: edition.book, sourceChapter: resolved);
       }
       token.check();
       rethrow;

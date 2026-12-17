@@ -28,7 +28,7 @@ extension BookCatalogVisibility on BooksRepository {
     if (!bookAllowed(book)) throw const ContentBlocked();
     return [
       for (final chapter in catalog)
-        if (policy.textAllowed(chapter.title) &&
+        if (chapter.titlesAllowed(policy.textAllowed) &&
             _chapterTargetAllowed(book, chapter))
           chapter,
     ];

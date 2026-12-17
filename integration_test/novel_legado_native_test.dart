@@ -25,6 +25,7 @@ import '../test_support/publication_catalogue_fixture.dart';
 import '../test_support/verified_temp_directory.dart';
 
 part 'novel_legado_batch.dart';
+part 'novel_legado_metadata.dart';
 part 'novel_legado_web.dart';
 part 'novel_legado_search_site.dart';
 
@@ -140,6 +141,7 @@ void main() {
   _titleFormatting();
   _webPages();
   _batchDownloads();
+  _metadataDownloads();
   _reviewedSearch();
   _searchSite();
   testWidgets(

@@ -527,13 +527,14 @@ final class Book {
     this.latestChapter = '',
     this.updatedLabel = '',
     this.rankLabel = '',
+    this.alternateLabels = '',
     this.documentFormat = '',
     this.variables = const {},
   });
   final Map<String, String> variables;
   final String sourceId, title, author, description, request, cover, category;
   final String wordCount, latestChapter, updatedLabel, rankLabel;
-  final String documentFormat;
+  final String documentFormat, alternateLabels;
   final BookKind kind;
   final Uri uri;
   late final String id = stableId(
@@ -552,6 +553,7 @@ final class Book {
     if (wordCount.isNotEmpty) 'wordCount': wordCount,
     if (latestChapter.isNotEmpty) 'latestChapter': latestChapter,
     if (updatedLabel.isNotEmpty) 'updatedLabel': updatedLabel,
+    if (alternateLabels.isNotEmpty) 'alternateLabels': alternateLabels,
     if (rankLabel.isNotEmpty) 'rankLabel': rankLabel,
     if (documentFormat.isNotEmpty) 'documentFormat': documentFormat,
     if (variables.isNotEmpty) 'variables': variables,
@@ -572,35 +574,57 @@ final class Book {
     latestChapter: bookLabel(data['latestChapter']),
     updatedLabel: bookLabel(data['updatedLabel']),
     rankLabel: bookLabel(data['rankLabel']),
+    alternateLabels: bookLabel(data['alternateLabels'], 680),
     documentFormat:
         const {'txt', 'epub', 'pdf'}.contains(data['documentFormat'])
         ? data['documentFormat'] as String
         : '',
   );
 
-  Book withDetails(Book details) => Book(
-    sourceId,
-    kind,
-    title,
-    details.author.isEmpty ? author : details.author,
-    uri,
-    request: request,
-    variables: details.variables.isEmpty ? variables : details.variables,
-    description: details.description.isEmpty
-        ? description
-        : details.description,
-    cover: details.cover.isEmpty ? cover : details.cover,
-    category: details.category.isEmpty ? category : details.category,
-    rankLabel: rankLabel,
-    documentFormat: documentFormat,
-    wordCount: details.wordCount.isEmpty ? wordCount : details.wordCount,
-    latestChapter: details.latestChapter.isEmpty
-        ? latestChapter
-        : details.latestChapter,
-    updatedLabel: details.updatedLabel.isEmpty
-        ? updatedLabel
-        : details.updatedLabel,
-  );
+  Book withDetails(Book details, {bool? canRename}) {
+    final name =
+        (canRename == true || title.isEmpty) && details.title.isNotEmpty
+        ? details.title
+        : title;
+    final writer =
+        (canRename != false || author.isEmpty) && details.author.isNotEmpty
+        ? details.author
+        : author;
+    // Keep the other spelling for content policy even after a library reload.
+    final labels = canRename == null
+        ? alternateLabels
+        : {
+            if (name != title) title,
+            if (name != details.title) details.title,
+            if (writer != author) author,
+            if (writer != details.author) details.author,
+            ...alternateLabels.split(' · '),
+          }.where((label) => label.isNotEmpty).join(' · ');
+    return Book(
+      sourceId,
+      kind,
+      name,
+      writer,
+      uri,
+      alternateLabels: bookLabel(labels, 680),
+      request: request,
+      variables: details.variables.isEmpty ? variables : details.variables,
+      description: details.description.isEmpty
+          ? description
+          : details.description,
+      cover: details.cover.isEmpty ? cover : details.cover,
+      category: details.category.isEmpty ? category : details.category,
+      rankLabel: rankLabel,
+      documentFormat: documentFormat,
+      wordCount: details.wordCount.isEmpty ? wordCount : details.wordCount,
+      latestChapter: details.latestChapter.isEmpty
+          ? latestChapter
+          : details.latestChapter,
+      updatedLabel: details.updatedLabel.isEmpty
+          ? updatedLabel
+          : details.updatedLabel,
+    );
+  }
 }
 
 final class BookChapter {
@@ -611,6 +635,7 @@ final class BookChapter {
     this.request = '',
     this.volume = '',
     this.nextChapterId,
+    this.catalogTitle = '',
     this.variables = const {},
     this.isVip = false,
     this.isPaid = false,
@@ -621,15 +646,33 @@ final class BookChapter {
   final bool isVip, isPaid;
   final String updatedLabel;
   final int? index;
+  // The original label remains the input to chapter rules on retries.
+  final String catalogTitle;
+  String get ruleTitle => catalogTitle.isEmpty ? title : catalogTitle;
+  bool titlesAllowed(bool Function(String) allowed) =>
+      allowed(title) && (catalogTitle.isEmpty || allowed(catalogTitle));
+
+  BookChapter withContentTitle(String value) {
+    final clean = bookLabel(value);
+    if (clean.isEmpty || clean == title) return this;
+    return forDownload(
+      formattedTitle: clean,
+      originalTitle: clean == ruleTitle ? '' : ruleTitle,
+      keepBody: true,
+    );
+  }
+
   BookChapter forDownload({
     int? position,
     String? next,
     String? formattedTitle,
+    String? originalTitle,
     bool keepBody = false,
   }) => BookChapter(
     formattedTitle ?? title,
     uri,
     body: keepBody ? body : '',
+    catalogTitle: originalTitle ?? catalogTitle,
     request: request,
     volume: volume,
     variables: variables,
@@ -653,6 +696,7 @@ final class BookChapter {
     if (variables.isNotEmpty) 'variables': variables,
     if (request.isNotEmpty) 'request': request,
     if (volume.isNotEmpty) 'volume': volume,
+    if (catalogTitle.isNotEmpty) 'catalogTitle': catalogTitle,
     'index': ?index,
     if (isVip) 'vip': true,
     if (isPaid) 'paid': true,
@@ -665,6 +709,7 @@ final class BookChapter {
     variables: legadoVariables(data['variables']),
     request: data['request'] as String? ?? '',
     volume: bookLabel(data['volume']),
+    catalogTitle: bookLabel(data['catalogTitle']),
     index: data['index'] as int?,
     isVip: data['vip'] == true,
     isPaid: data['paid'] == true,

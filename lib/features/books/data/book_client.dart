@@ -751,6 +751,7 @@ final class BookClient {
     CancellationToken token, {
     Book? book,
     void Function(List<BookChapterSegment>)? onSegments,
+    void Function(String)? onContentTitle,
     BookRequestGuard? requestGuard,
   }) async {
     if (_hasLegadoRules(source)) {
@@ -759,6 +760,7 @@ final class BookClient {
         chapter,
         token,
         book: book,
+        onContentTitle: onContentTitle,
         requestGuard: requestGuard,
       );
     }

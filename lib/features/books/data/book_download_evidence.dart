@@ -41,6 +41,23 @@ final class BookDownloadEvidence {
   final String targetFingerprint, originFingerprint;
   final int targetEpoch, originEpoch;
 
+  BookDownloadEvidence withContentTitle(String title) {
+    final part = originChapter.withContentTitle(title);
+    if (identical(part, originChapter)) return this;
+    final direct =
+        identical(target, origin) && identical(targetChapter, originChapter);
+    return BookDownloadEvidence(
+      target: target,
+      targetChapter: direct ? part : targetChapter,
+      targetFingerprint: targetFingerprint,
+      targetEpoch: targetEpoch,
+      origin: origin,
+      originChapter: part,
+      originFingerprint: originFingerprint,
+      originEpoch: originEpoch,
+    );
+  }
+
   bool describes(Book book, BookChapter chapter) =>
       target.id == book.id &&
       target.sourceId == book.sourceId &&

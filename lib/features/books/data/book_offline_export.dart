@@ -293,9 +293,12 @@ final class BookOfflineExport {
       if (textFile) {
         buffer.write('$body\n\n');
       } else {
+        final resolved = saved.evidence?.targetChapter;
         _appendChapter(
           buffer,
-          chapter.title,
+          resolved != null && resolved.catalogTitle.isNotEmpty
+              ? resolved.title
+              : chapter.title,
           body,
           markdown: markdown,
           includesHeading: localVersion,

@@ -26,7 +26,7 @@ final class LegadoSource {
       categories = readCategories(data['explore']),
       enabledExplore = data['enabledExplore'] != false,
       bookUrlPattern = _string(data['bookUrlPattern'], 4096),
-      chapterFields = _strings(data['chapterFields'], 5, 64 * 1024),
+      chapterFields = _strings(data['chapterFields'], 7, 64 * 1024),
       rules = _strings(data['rules'], 48, 64 * 1024),
       headers = _strings(data['headers'], 8, 1024);
 
@@ -147,6 +147,7 @@ final class LegadoSource {
       : {
           ...rules,
           for (final key in const [
+            'contentTitle',
             'chapterVip',
             'chapterPaid',
             'chapterUpdated',

@@ -17,33 +17,48 @@ extension _BookStoreProofRecords on BookStore {
     BookChapter chapter,
     Map<String, Object?> value,
     Future<void> Function() validate, {
+    BookDownloadEvidence? labels,
     void Function()? checkBeforeCommit,
   }) async {
     final encoded = jsonEncode(value);
     final hash = sha256.convert(utf8.encode(encoded)).toString();
     final key = _provenRecord(type, book, chapter, hash);
     final pointer = _provenPointer(type, book, chapter);
+    final target = labels?.targetChapter;
+    final reference = {
+      'hash': hash,
+      if (labels != null &&
+          target != null &&
+          target.catalogTitle.isNotEmpty &&
+          identical(labels.target, labels.origin) &&
+          identical(target, labels.originChapter)) ...{
+        'title': target.title,
+        'catalogTitle': target.catalogTitle,
+        'fingerprint': labels.targetFingerprint,
+        'epoch': labels.targetEpoch,
+      },
+    };
     await _commitProofs(() async {
       final private = vault.isPrivate(book.id);
       if (private && !vault.unlocked) throw const VaultLockedException();
       await validate();
       if (private) {
         await vault.write(key, value);
-        await vault.write(pointer, {'hash': hash});
+        await vault.write(pointer, reference);
         await _requirePrivateCapacity();
       } else if (type == 'text') {
         await _writePublicTextProofs([
           key,
           encoded,
           pointer,
-          jsonEncode({'hash': hash}),
+          jsonEncode(reference),
         ]);
       } else {
         await db.write(
           'INSERT OR IGNORE INTO app_meta(key,value) VALUES(?,?)',
           [key, encoded],
         );
-        await write(pointer, {'hash': hash});
+        await write(pointer, reference);
       }
       if (checkBeforeCommit == null) {
         await validate();
@@ -139,5 +154,48 @@ extension _BookStoreProofRecords on BookStore {
     final value = jsonDecode(encoded);
     if (value is! Map) throw const FormatException('离线内容来源记录损坏');
     return value;
+  }
+}
+
+// The compact pointer is a display hint only. Opening or exporting text
+// always checks the hashed body and the complete evidence independently.
+extension BookStoredTitles on BookStore {
+  Future<Map<String, ({String title, String original})>> savedContentTitles(
+    Book book,
+    String fingerprint,
+    int epoch,
+  ) async {
+    // Private titles remain in the vault and are recovered at chapter open.
+    if (await isPrivateBook(book.id)) return const {};
+    final prefix = 'books_proven_text_current:${book.id}:';
+    final rows = await db.rows(
+      'SELECT key,value FROM app_meta WHERE key GLOB ? AND length(value)>80',
+      ['$prefix*'],
+    );
+    if (vault.isPrivate(book.id)) return const {};
+    final titles = <String, ({String title, String original})>{};
+    for (final row in rows) {
+      try {
+        final pointer = jsonDecode(row['value'] as String);
+        if (pointer is! Map ||
+            pointer['fingerprint'] != fingerprint ||
+            pointer['epoch'] != epoch ||
+            pointer['hash'] is! String ||
+            !BookStore._proofHash.hasMatch(pointer['hash'] as String)) {
+          continue;
+        }
+        final title = bookLabel(pointer['title']);
+        final original = bookLabel(pointer['catalogTitle']);
+        if (title.isNotEmpty && original.isNotEmpty) {
+          titles[(row['key'] as String).substring(prefix.length)] = (
+            title: title,
+            original: original,
+          );
+        }
+      } on FormatException {
+        continue;
+      }
+    }
+    return titles;
   }
 }

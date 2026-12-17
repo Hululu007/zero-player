@@ -102,7 +102,7 @@ final class BookDownloadGuard {
         bookDownloadSourceFingerprint(entry.source) == fingerprint &&
         entryAllowed(entry) &&
         bookAllowed(book) &&
-        policy.textAllowed(chapter.title);
+        chapter.titlesAllowed(policy.textAllowed);
   }
 
   Future<BookDownloadEvidence> capture(
@@ -290,7 +290,7 @@ final class BookDownloadGuard {
           currentFingerprint != fingerprint ||
           currentEpoch != epoch ||
           !bookAllowed(book) ||
-          !policy.textAllowed(chapter.title) ||
+          !chapter.titlesAllowed(policy.textAllowed) ||
           _persistedRestriction(entry.source, book, read.assessments)) {
         throw const ContentBlocked();
       }

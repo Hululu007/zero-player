@@ -574,6 +574,17 @@ final class _BookReaderPageState extends State<BookReaderPage>
           part,
     ];
     setState(() {
+      final resolved = result.sourceChapter;
+      if (result.sourceBook.id == widget.book.id &&
+          resolved.id == chapter.id &&
+          _chapter.id == chapter.id &&
+          resolved.title != chapter.title) {
+        final index = _index;
+        if (index >= 0) {
+          _chapters = List.of(_chapters)..[index] = resolved;
+          _chapter = chapter = resolved;
+        }
+      }
       if (mixed.isNotEmpty) {
         _mixedSegments = mixed;
         _images = mixed
@@ -714,7 +725,7 @@ final class _BookReaderPageState extends State<BookReaderPage>
     return _ready &&
         index >= 0 &&
         index < _chapters.length &&
-        _books.policy.textAllowed(_chapters[index].title);
+        _chapters[index].titlesAllowed(_books.policy.textAllowed);
   }
 
   void _cross(int direction, {bool lastPage = true}) {

@@ -47,7 +47,11 @@ BookSource importLegadoBook(Map raw) {
       : declaredBase;
   final alternate = endpoint.host != declaredBase.host;
   final toc = _map(raw['ruleToc']);
+  final rename = _map(raw['ruleBookInfo'])['canReName'];
   final chapterFields = <String, String>{
+    if (rename == true || rename is num || _text(rename).isNotEmpty)
+      'infoCanRename': '1',
+    'contentTitle': _text(_map(raw['ruleContent'])['title']),
     'chapterVip': _text(toc['isVip']),
     'chapterPaid': _text(toc['isPay']),
     'chapterUpdated': _text(toc['updateTime']),

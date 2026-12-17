@@ -594,7 +594,15 @@ final class LegadoBookClient {
       requestGuard: requestGuard,
     );
     final details = result.books.firstOrNull;
-    return details == null ? book : book.withDetails(details);
+    return details == null
+        ? book
+        : book.withDetails(
+            details,
+            canRename:
+                source.kind == BookKind.text && source.format == BookFormat.html
+                ? source.legado!.chapterFields['infoCanRename'] == '1'
+                : null,
+          );
   }
 
   Future<Map<String, String>> contentBatch(
@@ -636,8 +644,15 @@ final class LegadoBookClient {
     CancellationToken token, {
     Book? book,
     BookRequestGuard? requestGuard,
+    void Function(String)? onContentTitle,
   }) async {
     if (chapter.body.isNotEmpty) return chapter.body;
+    if (chapter.catalogTitle.isNotEmpty) {
+      chapter = chapter.forDownload(
+        formattedTitle: chapter.ruleTitle,
+        originalTitle: '',
+      );
+    }
     if (source.format == BookFormat.feed &&
         !isWikiArticle(source, chapter.uri) &&
         (source.legado!.rules['content'] ?? '').isEmpty) {
@@ -656,6 +671,7 @@ final class LegadoBookClient {
     var next = _stored(source, chapter.uri, chapter.request);
     final pages = BookChapterPages<LegadoRequest>();
     var deferredCleanup = false;
+    Document? firstPage;
     var variables = chapter.variables;
     while (true) {
       final page = pages.begin(next.resourceKey);
@@ -692,6 +708,10 @@ final class LegadoBookClient {
         throw const FormatException('Legado 规则未提取到正文');
       }
       if (page == 1) {
+        if (onContentTitle != null &&
+            source.legado!.chapterFields['contentTitle']?.isNotEmpty == true) {
+          firstPage = document;
+        }
         deferredCleanup =
             result.links.isNotEmpty &&
             (source.legado!.rules['replaceContent'] ?? '').isNotEmpty;
@@ -718,7 +738,31 @@ final class LegadoBookClient {
       if (more == null) break;
       next = more;
     }
-    if (!deferredCleanup) return pages.text;
+    // Legado applies the optional title rule to page one after joining and
+    // cleaning the whole chapter. A failed later page must never rename it.
+    Future<String> finish(String body) async {
+      token.check();
+      final first = firstPage;
+      if (first == null || onContentTitle == null) return body;
+      final title = await _run(
+        LegadoJob(
+          source,
+          first.uri,
+          LegadoOperation.contentTitle,
+          variables: variables,
+          input: first.text,
+          book: book,
+          chapter: chapter,
+        ),
+        token,
+        requestGuard: requestGuard,
+      );
+      token.check();
+      if (title.content.isNotEmpty) onContentTitle(title.content);
+      return body;
+    }
+
+    if (!deferredCleanup) return finish(pages.text);
     final cleaned = await _run(
       LegadoJob(
         source,
@@ -733,7 +777,7 @@ final class LegadoBookClient {
       requestGuard: requestGuard,
     );
     if (cleaned.content.isEmpty) throw const FormatException('净化后章节正文为空');
-    return cleaned.content;
+    return finish(cleaned.content);
   }
 
   Future<List<Uri>> images(

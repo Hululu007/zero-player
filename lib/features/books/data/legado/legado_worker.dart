@@ -35,6 +35,7 @@ enum LegadoOperation {
   formatToc,
   contentBatch,
   content,
+  contentTitle,
   cleanContent,
   articles,
   audio,
@@ -186,7 +187,9 @@ final class _LegadoEvaluation {
         job.uri,
         job.input,
         han: table.isEmpty ? null : LegadoHanText(table),
-        chapterContent: job.operation == LegadoOperation.content,
+        chapterContent:
+            job.operation == LegadoOperation.content ||
+            job.operation == LegadoOperation.contentTitle,
         key: job.query,
         page: job.page,
         book: job.book,
@@ -222,6 +225,15 @@ final class _LegadoEvaluation {
     ),
     LegadoOperation.contentBatch => _batch(),
     LegadoOperation.content => _content(),
+    LegadoOperation.contentTitle => LegadoPage(
+      content: bookLabel(
+        _optional(
+          'contentTitle',
+          evaluator.root,
+          single: true,
+        ).replaceFirst(RegExp(r'(?:data|https?):[\s\S]+$'), ''),
+      ),
+    ),
     LegadoOperation.cleanContent => LegadoPage(
       content: _cleanContent(job.input),
     ),
@@ -401,7 +413,12 @@ final class _LegadoEvaluation {
             source.id,
             source.kind,
             title.isEmpty ? (job.book?.title ?? source.name) : title,
-            bookLabel(_optional('infoAuthor', row)),
+            bookLabel(
+              _optional(
+                'infoAuthor',
+                row,
+              ).replaceFirst(RegExp(r'^作\s*者\s*[:：]\s*'), ''),
+            ),
             source.requestTarget(job.uri),
             request: job.address,
             description: bookLabel(_optional('infoDescription', row), 4000),

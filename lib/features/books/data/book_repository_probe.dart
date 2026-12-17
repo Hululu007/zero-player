@@ -91,7 +91,7 @@ extension _BookRepositoryProbe on BooksRepository {
         final chapter = chapters
             .where(
               (c) =>
-                  policy.textAllowed(c.title) &&
+                  c.titlesAllowed(policy.textAllowed) &&
                   _chapterTargetAllowed(details, c),
             )
             .firstOrNull;
@@ -164,6 +164,9 @@ extension _BookRepositoryProbe on BooksRepository {
         chapter,
         active,
         book: book,
+        onContentTitle: (title) {
+          if (!policy.textAllowed(title)) throw const ContentBlocked();
+        },
         requestGuard: guard,
       );
       if (body.trim().length < 40 || !policy.textAllowed(body)) {
