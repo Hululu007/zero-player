@@ -19,6 +19,7 @@ final class LegadoSource {
     : search = _string(data['search'], 64 * 1024),
       concurrentRate = _rate(data['concurrentRate']),
       originalHost = _string(data['originalHost'], 253),
+      separateReading = data['separateReading'] == true,
       requiresLogin = data['requiresLogin'] == true,
       usesBrowser = data['usesBrowser'] == true,
       directOnly = data['directOnly'] == true,
@@ -34,6 +35,34 @@ final class LegadoSource {
   final String search, library, comment, bookUrlPattern;
   final bool enabledExplore, requiresLogin, usesBrowser, directOnly;
   final String originalHost;
+  final bool separateReading;
+
+  // Require independent literal book and TOC declarations. A leading script
+  // may compute an ID, but its code and its return value never supply a host.
+  static final _readingAddress = RegExp(
+    r'^https?://([a-z0-9.-]+)(?::443)?/',
+    caseSensitive: false,
+  );
+
+  static String? _readingHost(String? value) {
+    if (value == null) return null;
+    var text = value.trim();
+    if (text.toLowerCase().startsWith('<js>')) {
+      final close = RegExp(r'</js>', caseSensitive: false).firstMatch(text);
+      if (close == null) return null;
+      text = text.substring(close.end).trimLeft();
+    }
+    return _readingAddress.firstMatch(text)?[1]?.toLowerCase();
+  }
+
+  Uri? get fixedReadingSite {
+    final host = _readingHost(rules['searchLink']);
+    if (host == null || host != _readingHost(rules['toc'])) return null;
+    final chapter = _readingHost(rules['chapterUrl']);
+    if (chapter != null && chapter != host) return null;
+    return Uri.tryParse('https://$host/');
+  }
+
   final ({int count, int milliseconds})? concurrentRate;
 
   static ({int count, int milliseconds})? _rate(Object? raw) {
@@ -75,8 +104,8 @@ final class LegadoSource {
     r'^https?://[a-z0-9.-]+(?::443)?/(?:[\w./~=-]|\{\{(?:key|page)\}\})*(?=\?|,\s*\{|$)',
     caseSensitive: false,
   );
-  Uri? declaredSearch(Uri site) {
-    if (originalHost.isNotEmpty ||
+  Uri? declaredSearch(Uri site, {bool readingCandidate = false}) {
+    if ((originalHost.isNotEmpty && !separateReading && !readingCandidate) ||
         !(rules['searchList']?.isNotEmpty ?? false) ||
         !(rules['searchTitle']?.isNotEmpty ?? false) ||
         !(rules['searchLink']?.isNotEmpty ?? false) ||
@@ -182,7 +211,11 @@ final class LegadoSource {
     if (concurrentRate case final rate?) {
       yield '每 ${rate.milliseconds} 毫秒最多请求 ${rate.count} 次，连续下载时可能需要等待';
     }
-    if (originalHost.isNotEmpty) yield '书源声明的是 $originalHost，本渠道仅访问搜索站点';
+    if (separateReading) {
+      yield '原书源标识为 $originalHost，搜索和阅读使用不同的站点';
+    } else if (originalHost.isNotEmpty) {
+      yield '书源声明的是 $originalHost，本渠道仅访问搜索站点';
+    }
     if (directOnly) yield '只支持在搜索框粘贴本站作品链接';
     if (requiresLogin) yield '含登录配置，仅尝试公开内容，不会自动登录';
     final code = [search, ...explore, ...evaluationRules.values, library];
@@ -265,6 +298,7 @@ final class LegadoSource {
           ? '${rate.milliseconds}'
           : '${rate.count}/${rate.milliseconds}',
     if (originalHost.isNotEmpty) 'originalHost': originalHost,
+    if (separateReading) 'separateReading': true,
     if (requiresLogin) 'requiresLogin': true,
     if (usesBrowser) 'usesBrowser': true,
     if (directOnly) 'directOnly': true,

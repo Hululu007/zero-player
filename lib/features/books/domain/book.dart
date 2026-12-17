@@ -106,6 +106,17 @@ final class BookSource {
       adultEvidence = data['adultEvidence'] == true,
       defaultEnabled = data['defaultEnabled'] != false,
       directAudio = data['directAudio'] == true {
+    if (legado?.separateReading == true) {
+      final spec = legado!;
+      if (endpoint != spec.fixedReadingSite ||
+          declaredLegadoSearch == null ||
+          spec.originalHost == endpoint.host ||
+          spec.originalHost.isEmpty ||
+          publicBookUri(Uri.https(spec.originalHost, '/')).host !=
+              spec.originalHost) {
+        throw const FormatException('书源声明的搜索站或阅读站不一致');
+      }
+    }
     final rawFeatured = data['featured'];
     if (rawFeatured != null &&
         (rawFeatured is! List || rawFeatured.length > 80)) {
@@ -206,7 +217,12 @@ final class BookSource {
   late final String legacyId = _legacyId();
 
   String _legacyId() {
-    final host = endpoint.host.replaceFirst(RegExp(r'^www\.'), '');
+    // Subscription updates and blacklist entries identify the declared
+    // source even if its rules name a different site for reading.
+    final identity = legado?.separateReading == true
+        ? legado!.originalHost
+        : endpoint.host;
+    final host = identity.replaceFirst(RegExp(r'^www\.'), '');
     return stableId(
       '${kind.name}:${format.name}:$host'
       '${format == BookFormat.feed ? endpoint.path + endpoint.query : ''}',
@@ -258,7 +274,8 @@ final class BookSource {
 
   bool get hasLegadoHelpers =>
       kind == BookKind.text &&
-      (legado?.usesRuleCipher == true ||
+      (legado?.separateReading == true ||
+          legado?.usesRuleCipher == true ||
           legado?.readsResponses == true ||
           legado?.sharesVariable == true ||
           legado?.readsNavigation == true ||

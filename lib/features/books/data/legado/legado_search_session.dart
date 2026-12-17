@@ -35,6 +35,8 @@ final class LegadoSearchSession {
       'url': '${fixed.origin}/',
       'sourceKey': '',
       'mediaHosts': const <String>[],
+      if (source.legado!.separateReading)
+        'legado': source.legado!.toJson()..remove('separateReading'),
     });
   }
 

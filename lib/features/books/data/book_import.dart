@@ -251,7 +251,7 @@ BookSource parseBookSourceRecord(
 }) {
   if (record is! Map) throw const FormatException('记录格式无效');
   final source = record.containsKey('bookSourceUrl')
-      ? importLegadoBook(record)
+      ? importLegadoBook(record, stageSearchSites: stageSearchSites)
       : record.containsKey('sourceUrl')
       ? importLegadoFeed(record)
       : BookSource.fromJson(record);

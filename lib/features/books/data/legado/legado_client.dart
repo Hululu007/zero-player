@@ -1200,6 +1200,17 @@ final class LegadoBookClient {
     BookRequestGuard? requestGuard,
   }) async {
     final owner = search?.source ?? source;
+    // A reviewed search alone does not authorize the reading origin. This
+    // guard also covers retries, discovery, direct links and chapter fetches.
+    void requireReadingSite(Uri target) {
+      if (owner.legado?.separateReading == true &&
+          identical(owner, source) &&
+          allowPage?.call(owner, target) != true) {
+        throw const FormatException('请在书源管理中确认阅读站点');
+      }
+    }
+
+    requireReadingSite(request.uri);
     if (owner.legado?.concurrentRate != null) {
       await waitForLegadoRate(network, owner, token);
       token.check();
@@ -1219,10 +1230,17 @@ final class LegadoBookClient {
       maxBytes: maxBytes,
       allowRedirects: allowRedirects,
       media: media,
-      requestGuard: requestGuard,
+      requestGuard:
+          owner.legado?.separateReading == true && identical(owner, source)
+          ? (target, reference) {
+              requireReadingSite(target);
+              requestGuard?.call(target, reference);
+            }
+          : requestGuard,
       probe: probe,
       captureRedirect: inspectSearchPost,
     );
+    requireReadingSite(document.uri);
     if (probe != null) return document;
     if (inspectSearchPost && search != null && document.statusCode != 200) {
       token.check();

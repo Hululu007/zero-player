@@ -6,7 +6,7 @@ import 'legado_css.dart';
 import 'legado_discovery.dart';
 import 'legado_request.dart';
 
-BookSource importLegadoBook(Map raw) {
+BookSource importLegadoBook(Map raw, {bool stageSearchSites = false}) {
   final verifiedManman =
       '${raw['bookSourceType']}' == '2' &&
       _text(raw['bookSourceName']) == '🎨漫漫漫画' &&
@@ -132,7 +132,41 @@ BookSource importLegadoBook(Map raw) {
       publicBookUri(fixed);
     }
   }
+  if (stageSearchSites && kind == 'text') {
+    return _stageReadingSite(source, declaredBase);
+  }
   return source;
+}
+
+// Select a single reading origin at import. Retain the source identity,
+// require the fixed search path to be reviewed and never expand mediaHosts.
+BookSource _stageReadingSite(BookSource source, Uri declared) {
+  final spec = source.legado!;
+  final site = spec.fixedReadingSite;
+  if (site == null ||
+      site.host == source.endpoint.host ||
+      site.host == declared.host ||
+      spec.declaredSearch(site, readingCandidate: true) == null) {
+    return source;
+  }
+  publicBookUri(site);
+  if (quarantinedBookSource(source) || adultBookSource(source)) {
+    throw const FormatException('原书源受内容策略限制');
+  }
+  final reading = BookSource.fromJson({
+    ...source.toJson(),
+    'url': site.toString(),
+    'legado': {
+      ...spec.toJson(),
+      'originalHost': declared.host,
+      'separateReading': true,
+      // Never reinterpret a referer belonging to the source key as a
+      // header for the reading site.
+      'headers': legadoHeaders(spec.headers, site),
+    },
+  });
+  if (reading.id != source.id) throw const FormatException('阅读站不能更改书源标识');
+  return reading;
 }
 
 // Validate only the URL template here. A trailing @js: stage is evaluated
