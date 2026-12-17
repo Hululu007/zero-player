@@ -825,6 +825,53 @@ final class _LegadoEvaluation {
     return false;
   }
 
+  // Legado treats the catalogue page as a chapter when the rule has no
+  // chapter address. Keep its request options only at the original URL.
+  String _catalogTarget() {
+    final original = job.address.isNotEmpty
+        ? job.address
+        : job.page == 1
+        ? job.book?.request ?? ''
+        : '';
+    return original.isNotEmpty &&
+            legadoAddressPart(original) == job.uri.toString()
+        ? original
+        : job.uri.toString();
+  }
+
+  static final _chapterLink = RegExp(
+    r'^(?:[a-z][\w+.-]*:|[/#?]|\.{1,2}/)|^[^:/\s]+[./][^/\s]',
+    caseSensitive: false,
+  );
+
+  String _chapterTarget(Object? row, int count) {
+    final explicit = (rules['chapterUrl'] ?? '').isNotEmpty;
+    final link = _link('chapterUrl', row);
+    if (source.kind != BookKind.text ||
+        source.format != BookFormat.html ||
+        source.legado!.chapterSite != null ||
+        (rules['content'] ?? '').isEmpty) {
+      if (!explicit &&
+          link.isEmpty &&
+          job.page == 1 &&
+          count == 1 &&
+          row is dom.Element &&
+          row.localName == 'body') {
+        return job.book?.request.isNotEmpty == true
+            ? job.book!.request
+            : job.uri.toString();
+      }
+      return link;
+    }
+    // A script can produce a list of titles. A bare title is not a
+    // relative URL. Keep implicit anchor hrefs and actual URL lists.
+    if (link.isEmpty ||
+        (!explicit && row is String && !_chapterLink.hasMatch(link))) {
+      return _catalogTarget();
+    }
+    return link;
+  }
+
   LegadoPage _toc() {
     final root = evaluator.root;
     var toc = '';
@@ -890,19 +937,8 @@ final class _LegadoEvaluation {
       if (title.isEmpty) continue;
       final fields = evaluator.chapterFields;
       fields['title'] = title;
-      final explicit = (rules['chapterUrl'] ?? '').isNotEmpty;
-      final link = _link('chapterUrl', row);
       final request = _request(
-        link.isEmpty &&
-                !explicit &&
-                job.page == 1 &&
-                rows.length == 1 &&
-                row is dom.Element &&
-                row.localName == 'body'
-            ? job.book?.request.isNotEmpty == true
-                  ? job.book!.request
-                  : '${job.uri}'
-            : link,
+        _chapterTarget(row, rows.length),
         media:
             source.kind == BookKind.audio && (rules['content'] ?? '').isEmpty,
         comicChapter: source.kind == BookKind.comic,

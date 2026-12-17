@@ -536,7 +536,9 @@ final class LegadoBookClient {
             input: html,
             page: page,
             getNextPage: !indexed,
-            address: separateToc ? queue[index].targetKey : '',
+            address: separateToc || (index > 0 && textCatalog)
+                ? queue[index].targetKey
+                : '',
             tocUri: tocUri,
             variables: variables,
             book: book,
