@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'legado_request.dart';
+
 /// Split rule operators outside selectors, quoted strings and templates.
 List<String> splitLegadoRule(String input, String operator) {
   final parts = <String>[];
@@ -68,4 +70,87 @@ String? legadoStringLiteral(String expression) {
     start = plus.end;
   }
   return null;
+}
+
+final legadoPut = RegExp(
+  r"""@put:\s*(\{(?:[^{}"']|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')+\})""",
+  caseSensitive: false,
+);
+
+// Only @put accepts unquoted selector values. Do not extend the JSON
+// grammar used for HTTP options, headers or imported source records.
+final _assignment = RegExp(
+  r"""^("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[\w.-]+)\s*:\s*(.+)$""",
+  dotAll: true,
+);
+final _bareSelector = RegExp(
+  r'^[\w$.-](?:\[(?:\d+|\*)\]|[\w$.@-]|&&|\|\||%%)*$',
+);
+
+Map<String, String> legadoPutBindings(String input) {
+  const invalid = FormatException('Legado 变量定义无效');
+  if (input.length < 2 || !input.startsWith('{') || !input.endsWith('}')) {
+    throw invalid;
+  }
+  // Retain commented and quoted JSON accepted by earlier imports.
+  if (input.contains('//') || input.contains('/*') || input.contains('\n#')) {
+    try {
+      final values = decodeLegadoJson(input);
+      if (values is Map &&
+          values.length <= 32 &&
+          values.isNotEmpty &&
+          values.keys.every(
+            (key) => key is String && key.isNotEmpty && key.length <= 128,
+          ) &&
+          values.values.every((value) => value is String)) {
+        return Map<String, String>.from(values);
+      }
+    } on FormatException {
+      // A quoted selector can itself contain XPath or a regular expression.
+    }
+  }
+  final fields = splitLegadoRule(input.substring(1, input.length - 1), ',');
+  final entries = <String>[];
+  for (final field in fields) {
+    // Some exports omit a comma after a complete quoted selector. Only a
+    // newline followed by a new assignment can separate those entries.
+    final lines = field.split(RegExp(r"""(?<=["'])\s*\n\s*(?=[\w.-]+\s*:)"""));
+    entries.addAll(lines);
+    if (entries.length > 33) throw invalid;
+  }
+  if (entries.last.isEmpty) entries.removeLast();
+  if (entries.isEmpty || entries.length > 32) throw invalid;
+  final result = <String, String>{};
+  for (final entry in entries) {
+    final pair = _assignment.firstMatch(entry);
+    if (pair == null) throw invalid;
+    String decode(String value) {
+      if (value.startsWith('"') || value.startsWith("'")) {
+        final literal = _stringLiteral.matchAsPrefix(value);
+        if (literal?.end != value.length) throw invalid;
+        final decoded = legadoStringLiteral(value);
+        if (decoded != null) return decoded;
+        // Some exports keep a regex escape such as \d in single quotes.
+        if (value.startsWith("'")) {
+          return value.substring(1, value.length - 1).replaceAll(r"\'", "'");
+        }
+        throw invalid;
+      }
+      return value;
+    }
+
+    final name = decode(pair[1]!);
+    final selector = pair[2]!.trim();
+    if (name.isEmpty ||
+        name.length > 128 ||
+        (!selector.startsWith('"') &&
+            !selector.startsWith("'") &&
+            (!_bareSelector.hasMatch(selector) ||
+                const {'true', 'false', 'null'}.contains(selector) ||
+                num.tryParse(selector) != null))) {
+      throw invalid;
+    }
+    result[name] = decode(selector);
+  }
+  return result;
 }

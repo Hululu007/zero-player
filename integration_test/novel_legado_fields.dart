@@ -60,6 +60,7 @@ void _fieldDownloads() {
                         r'''<js>java.put('cid',Math.floor({{$.Id}}/1000)+1)</js>/book/{{result}}/{{$.Id}}/{{book.getKind()}}''',
                   },
                   'ruleBookInfo': {
+                    'name': r'$.Name@put:{bid:$.Id}',
                     'kind': r'$.section',
                     'tocUrl':
                         r'''<js>Math.floor({{$.Id}}/1000)+1</js>/toc/{{result}}/{{$.Id}}/{{book.kind}}''',
@@ -68,7 +69,7 @@ void _fieldDownloads() {
                     'chapterList': r'$.chapters',
                     'chapterName': r'$.title',
                     'chapterUrl':
-                        r'''@js:"/read/" + chapter.getTitle() + "/" + java.get("cid")''',
+                        r'''@js:"/read/" + java.get("bid") + "/" + chapter.getTitle() + "/" + java.get("cid")''',
                     'updateTime':
                         r'''@js:chapter.getUrl().endsWith("/2") ? java.get("title") : ""''',
                     'isVip': r'''@js:chapter.getTag()==="second"''',
@@ -80,7 +81,7 @@ void _fieldDownloads() {
                   'ruleContent': {
                     'content': 'p@text',
                     'nextContentUrl': r'''a@href@js:
-                        if (nextChapterUrl !== 'https://catalogue.fixture.example/read/second/2' ||
+                        if (nextChapterUrl !== 'https://catalogue.fixture.example/read/1123/second/2' ||
                             !book.tocUrl.endsWith('/toc/2/1123/fiction')) throw Error('missing boundaries');
                         result.filter(s=>s!==nextChapterUrl)''',
                   },
@@ -112,8 +113,8 @@ void _fieldDownloads() {
                 expect(book.variables['cid'], '2');
                 final chapters = await repo.chapters(book, token);
                 expect(chapters.map((c) => c.uri.path), [
-                  '/read/first/2',
-                  '/read/second/2',
+                  '/read/1123/first/2',
+                  '/read/1123/second/2',
                 ]);
                 expect(chapters.last.updatedLabel, 'second');
                 expect(chapters.last.isVip, isTrue);
@@ -130,7 +131,7 @@ void _fieldDownloads() {
                 expect(site.requests, hasLength(count));
                 expect(
                   site.requests.map((u) => u.path),
-                  isNot(contains('/read/second/2')),
+                  isNot(contains('/read/1123/second/2')),
                 );
               } finally {
                 await services.close();
@@ -141,12 +142,13 @@ void _fieldDownloads() {
               req.response.write(switch (req.uri.path) {
                 '/search' =>
                   '{"books":[{"title":"书名一","Id":1123,"by":"A","tag":"x"},{"title":"书名二","Id":3210,"by":"B","tag":"y"}]}',
-                '/book/2/1123/xA' => '{"Id":1123,"section":"fiction"}',
+                '/book/2/1123/xA' =>
+                  '{"Name":"书名一","Id":1123,"section":"fiction"}',
                 '/toc/2/1123/fiction' => '{"chapters":[{"title":"first"}]}',
                 '/toc/2/1123/fiction/2' => '{"chapters":[{"title":"second"}]}',
-                '/read/first/2' => '<p>第一页</p><a href="/more">下页</a>',
+                '/read/1123/first/2' => '<p>第一页</p><a href="/more">下页</a>',
                 '/more' =>
-                  '<p>第二页</p><a href="https://catalogue.fixture.example/read/second/2">下一章</a>',
+                  '<p>第二页</p><a href="https://catalogue.fixture.example/read/1123/second/2">下一章</a>',
                 _ => '',
               });
               await req.response.close();

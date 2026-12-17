@@ -4,6 +4,8 @@ import 'package:zero_player/features/books/data/book_import.dart';
 import 'package:zero_player/features/books/data/book_download_evidence.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 import 'package:zero_player/features/books/data/legado/legado_memory.dart';
+import 'package:zero_player/features/books/data/legado/legado_rule_tokens.dart';
+import 'package:zero_player/features/books/data/legado/legado_request.dart';
 import 'package:zero_player/features/books/data/legado/legado_rules.dart';
 import 'package:zero_player/features/books/data/legado/legado_worker.dart';
 
@@ -151,4 +153,57 @@ void main() {
       );
     },
   );
+
+  test('legacy @put accepts bare selectors without relaxing request JSON', () {
+    final rules = LegadoRules(
+      source,
+      source.endpoint,
+      '{"novelId":12,"title":"原名","nested":{"Id":14},"word":"3.4万"}',
+    );
+    const fields =
+        r'''@put:{'bid':$.novelid||$.novelId,nid:nested.Id,ns:'$.word##\\D',name:title}''';
+    expect(rules.field(r'$.title' + fields, rules.root), '原名');
+    expect(rules.snapshot(), {
+      'bid': '12',
+      'nid': '14',
+      'ns': '34',
+      'name': '原名',
+    });
+    expect(
+      rules.field(r'/book/@get:{bid}/@get:{nid}', rules.root),
+      '/book/12/14',
+    );
+    expect(
+      legadoPutBindings(r'''{id:$.books[0].id, sel:"a[href='a,b']@text",}'''),
+      {'id': r'$.books[0].id', 'sel': "a[href='a,b']@text"},
+    );
+    expect(legadoPutBindings('{a:"h1@text"\nb:"a@href"}'), {
+      'a': 'h1@text',
+      'b': 'a@href',
+    });
+    expect(legadoPutBindings('{a:"title",/* legacy */b:"author"}'), {
+      'a': 'title',
+      'b': 'author',
+    });
+    expect(() => decodeLegadoJson(r'{bid:$.Id}'), throwsFormatException);
+    for (final malformed in [
+      '{a:true}',
+      '{b:1}',
+      '{c:java.ajax()}',
+      '{d:x,,e:q}',
+      '{missing}',
+    ]) {
+      expect(
+        () => legadoPutBindings(malformed),
+        throwsFormatException,
+        reason: malformed,
+      );
+    }
+    expect(
+      () => legadoPutBindings(
+        '{${List.generate(33, (i) => 'k$i:title').join(',')}}',
+      ),
+      throwsFormatException,
+    );
+  });
 }

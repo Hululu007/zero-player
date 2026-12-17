@@ -10,7 +10,6 @@ import '../book_chapter_pages.dart';
 import '../book_html.dart';
 import 'legado_content_batch.dart';
 import 'legado_css.dart';
-import 'legado_request.dart';
 import 'legado_rule_tokens.dart';
 import 'legado_script.dart';
 import 'legado_script_budget.dart';
@@ -108,10 +107,6 @@ final class LegadoRules {
 
   late final Object? root = _parse(input, keepNavigation: !chapterContent);
   final _variables = <String, String>{};
-  static final _put = RegExp(
-    r"""@put:\s*(\{(?:[^{}"']|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')+\})""",
-    caseSensitive: false,
-  );
   static final _get = RegExp(r'@get:\{([^{}]+)\}', caseSensitive: false);
   static final _capture = RegExp(r'\$(\d{1,2})');
 
@@ -328,7 +323,7 @@ final class LegadoRules {
   ) {
     final budget = nodes.budget;
     if (rule.length > 1024 ||
-        _put.hasMatch(rule) ||
+        legadoPut.hasMatch(rule) ||
         legadoScriptMarker.hasMatch(rule) ||
         rule.contains('{{') ||
         rule.contains(r'{$')) {
@@ -368,7 +363,7 @@ final class LegadoRules {
     final marker = legadoScriptMarker.firstMatch(text);
     if (marker != null &&
         (marker.start == 0 ||
-            !_put
+            !legadoPut
                 .allMatches(text)
                 .any((m) => m.start < marker.start && m.end > marker.start))) {
       return _withScript(
@@ -381,17 +376,12 @@ final class LegadoRules {
         original,
       );
     }
-    if (_put.hasMatch(text)) {
-      text = text.replaceAllMapped(_put, (match) {
-        final bindings = decodeLegadoJson(match[1]!);
-        if (bindings is! Map || bindings.length > 32) {
-          throw const FormatException('Legado 变量定义无效');
-        }
+    if (legadoPut.hasMatch(text)) {
+      text = text.replaceAllMapped(legadoPut, (match) {
+        final bindings = legadoPutBindings(match[1]!);
         for (final entry in bindings.entries) {
-          final name = entry.key as String;
-          if (name.length > 128 ||
-              entry.value is! String ||
-              (_variables.length >= 64 && !_variables.containsKey(name))) {
+          final name = entry.key;
+          if (_variables.length >= 64 && !_variables.containsKey(name)) {
             throw const FormatException('Legado 变量数量或长度超过限制');
           }
           final values = _evaluate(
