@@ -45,13 +45,17 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
     final needBoundaries =
         book.kind == BookKind.text &&
         saved.length > 1 &&
-        pagination != null &&
-        pagination.isNotEmpty &&
+        (pagination?.isNotEmpty == true ||
+            source?.legado?.readsNavigation == true) &&
         saved.first.nextChapterId == null;
     final catalog = needBoundaries
         ? withChapterBoundaries(List.of(saved))
         : saved;
-    return visibleCatalogChapters(book, catalog);
+    final visible = visibleCatalogChapters(book, catalog);
+    if (source != null && source.legado?.readsNavigation == true) {
+      client.scriptMemory?.call(source, book)?.visible(book, visible);
+    }
+    return visible;
   }
 
   String? _catalogReparseRevision(Book book, BookShelfEntry? saved) {
@@ -185,6 +189,9 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
       throw const ContentBlocked();
     }
     active.check();
+    if (source.legado?.readsNavigation == true) {
+      client.scriptMemory?.call(source, book)?.visible(book, chapters);
+    }
     return chapters;
   });
 

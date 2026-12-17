@@ -587,8 +587,14 @@ final class LegadoBookClient {
         ordered[i] = ordered[i].forDownload(position: i, keepBody: true);
       }
     }
+    if (spec.readsNavigation &&
+        tocUri != null &&
+        allowPage?.call(source, tocUri) == true) {
+      scriptMemory?.call(source, book)?.directory(book, tocUri);
+    }
     return book.kind == BookKind.text &&
-            (source.legado!.rules['nextContent'] ?? '').isNotEmpty
+            (spec.readsNavigation ||
+                (spec.rules['nextContent'] ?? '').isNotEmpty)
         ? withChapterBoundaries(ordered)
         : ordered;
   }
@@ -696,6 +702,14 @@ final class LegadoBookClient {
       if (item != null && item.body.isNotEmpty) return item.body;
       throw const FormatException('订阅没有提供此篇正文规则');
     }
+    final navigation = book != null && source.legado!.readsNavigation
+        ? scriptMemory?.call(source, book)?.navigation(book, chapter)
+        : null;
+    Uri? permitted(Uri? address) =>
+        address != null && allowPage?.call(source, address) == true
+        ? address
+        : null;
+
     var next = _stored(source, chapter.uri, chapter.request);
     final pages = BookChapterPages<LegadoRequest>();
     final keepImages = onSegments != null && source.kind == BookKind.text;
@@ -724,6 +738,8 @@ final class LegadoBookClient {
           source,
           document.uri,
           LegadoOperation.content,
+          tocUri: permitted(navigation?.toc),
+          nextUri: permitted(navigation?.next),
           keepImages: keepImages,
           variables: variables,
           input: document.text,
@@ -792,6 +808,8 @@ final class LegadoBookClient {
           source,
           first.uri,
           LegadoOperation.contentTitle,
+          tocUri: permitted(navigation?.toc),
+          nextUri: permitted(navigation?.next),
           variables: variables,
           input: first.text,
           book: book,
@@ -811,6 +829,8 @@ final class LegadoBookClient {
         source,
         chapter.uri,
         LegadoOperation.cleanContent,
+        tocUri: permitted(navigation?.toc),
+        nextUri: permitted(navigation?.next),
         keepImages: keepImages,
         variables: variables,
         input: pages.text,
@@ -1034,6 +1054,7 @@ final class LegadoBookClient {
         job.uri,
         job.operation,
         input: normalizeYuqueBookList(job.input),
+        tocUri: job.tocUri,
         address: job.address,
         query: job.query,
         page: job.page,

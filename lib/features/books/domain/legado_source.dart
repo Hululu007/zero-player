@@ -152,6 +152,21 @@ final class LegadoSource {
         search,
         library,
       ].any(RegExp(r'\b(?:java|cache)\s*\.\s*put\s*\(').hasMatch);
+  late final bool readsNavigation =
+      [
+        library,
+        for (final key in const [
+          'content',
+          'nextContent',
+          'replaceContent',
+          'contentTitle',
+        ])
+          evaluationRules[key] ?? '',
+      ].any(
+        RegExp(
+          r'\bnextChapterUrl\b|\bbook\s*\.\s*(?:tocUrl|getTocUrl)\b',
+        ).hasMatch,
+      );
   late final bool sharesVariable = _code.any(
     RegExp(r'\bsource\s*\.\s*(?:set|get)Variable\s*\(').hasMatch,
   );
@@ -182,6 +197,9 @@ final class LegadoSource {
       yield '脚本可向本站发送 GET 或 HEAD 请求，读取状态码、本站跳转地址和内容类型';
     }
     if (sharesSearch) yield '翻页时会在内存中复用同一次搜索的脚本变量';
+    if (readsNavigation) {
+      yield '正文脚本可在本次阅读中读取本站目录和下一章的公开地址，用于判断分页边界';
+    }
     if (sharesVariable) {
       yield '脚本可在内存中暂存一项数据，供本书源后续搜索和阅读时使用';
     }

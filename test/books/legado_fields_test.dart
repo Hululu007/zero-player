@@ -1,6 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
+import 'package:zero_player/features/books/data/book_download_evidence.dart';
+import 'package:zero_player/features/books/domain/book.dart';
+import 'package:zero_player/features/books/data/legado/legado_memory.dart';
 import 'package:zero_player/features/books/data/legado/legado_rules.dart';
 import 'package:zero_player/features/books/data/legado/legado_worker.dart';
 
@@ -88,6 +91,63 @@ void main() {
       expect(
         () => rules.field('{{key}}' * 129, rules.root),
         throwsFormatException,
+      );
+    },
+  );
+
+  test(
+    'only reviewed same-site visible neighbours are available to a navigation rule',
+    () {
+      final guarded = parseBookSourceRecord({
+        'bookSourceName': '相邻章节',
+        'bookSourceUrl': 'https://catalogue.fixture.example',
+        'searchUrl': '/search?q={{key}}',
+        'ruleSearch': {'bookList': 'li', 'name': 'a@text', 'bookUrl': 'a@href'},
+        'ruleContent': {
+          'content': 'p@text',
+          'nextContentUrl': '@js:nextChapterUrl',
+        },
+      });
+      expect(source.needsScriptReview, isFalse);
+      expect(guarded.needsScriptReview, isTrue);
+      expect(bookScriptApprovalKey(guarded), startsWith('navigation-v1:'));
+      final memory = LegadoMemory();
+      final state = memory.forSource(guarded, (1, 1));
+      final root = guarded.endpoint;
+      final book = Book(
+        guarded.id,
+        BookKind.text,
+        '书名',
+        '',
+        root.resolve('/book'),
+      );
+      final chapters = withChapterBoundaries([
+        BookChapter('第一章', root.resolve('/1')),
+        BookChapter('第二章', root.resolve('/2')),
+        BookChapter('带参数', root.resolve('/3?q=value')),
+        BookChapter('站外', Uri.parse('https://other.example/4')),
+        BookChapter('带请求', root.resolve('/5'), request: 'form'),
+      ]);
+      state.directory(book, root.resolve('/toc'));
+      state.visible(book, chapters);
+      final first = BookChapter.fromJson(chapters.first.toJson());
+      expect(state.navigation(book, first).next, root.resolve('/2'));
+      expect(state.navigation(book, first).toc, root.resolve('/toc'));
+      expect(
+        state.navigation(book, first.forDownload(next: chapters.last.id)).next,
+        isNull,
+      );
+      for (final item in chapters.skip(1)) {
+        expect(state.navigation(book, item).next, isNull);
+      }
+      state.visible(book, [first, ...chapters.skip(2)]);
+      expect(state.navigation(book, first).next, isNull);
+      state.directory(book, root.resolve('/toc?q=value'));
+      expect(state.navigation(book, first).toc, isNull);
+      state.visible(book, chapters);
+      expect(
+        memory.forSource(guarded, (1, 2)).navigation(book, first).next,
+        isNull,
       );
     },
   );

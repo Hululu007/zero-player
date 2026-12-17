@@ -28,6 +28,7 @@ final class LegadoRules {
     this.book,
     this.chapter,
     this.tocUri,
+    this.nextUri,
     this.documents = const {},
     this.listLimit = 5000,
     this.chapterContent = false,
@@ -61,7 +62,7 @@ final class LegadoRules {
   final int page;
   final Book? book;
   final BookChapter? chapter;
-  final Uri? tocUri;
+  final Uri? tocUri, nextUri;
 
   // Parsed fields are visible to later rules on this row only. Keep them
   // separate from persisted @put variables and the incoming book.
@@ -265,7 +266,7 @@ final class LegadoRules {
         'key': key,
         'page': page,
         'title': _title,
-        'nextChapterUrl': null,
+        'nextChapterUrl': nextUri?.toString(),
         'source': {
           'bookSourceUrl': source.endpoint.toString(),
           'sourceUrl': source.endpoint.toString(),
@@ -683,6 +684,7 @@ final class LegadoRules {
     if (field == 'baseUrl' || field == 'redirectUrl') return uri.toString();
     if (field == 'key') return key;
     if (field == 'page') return '$page';
+    if (field == 'nextChapterUrl') return nextUri?.toString() ?? '';
     if (field == 'book.durChapterTitle' || field == 'title') return _title;
     if (field == 'book.durChapterIndex') {
       return chapterFields['index'].toString();

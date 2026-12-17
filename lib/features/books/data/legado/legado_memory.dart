@@ -26,6 +26,57 @@ final class LegadoMemory {
 final class LegadoSourceMemory {
   String value = '';
   final _queries = <String, _Query>{};
+  final _directories = <String, Uri>{};
+  final _next = <String, Map<String, Uri>>{};
+
+  // Store only reviewed public paths, never a request body or a signed URL.
+  // Rebuilding from the visible catalogue also covers a saved shelf on restart.
+  void directory(Book book, Uri address) {
+    _directories.remove(book.id);
+    if (_directories.length >= 32) _directories.remove(_directories.keys.first);
+    if (address.scheme == 'https' &&
+        address.origin == book.uri.origin &&
+        !address.hasQuery &&
+        !address.hasFragment &&
+        address.userInfo.isEmpty) {
+      _directories[book.id] = address;
+    }
+  }
+
+  void visible(Book book, List<BookChapter> chapters) {
+    _next.remove(book.id);
+    if (_next.length >= 4) _next.remove(_next.keys.first);
+    final paths = <String, Uri>{};
+    var length = 0;
+    for (var i = 1; i < chapters.length; ++i) {
+      final previous = chapters[i - 1];
+      final next = chapters[i];
+      final uri = next.uri;
+      if (previous.nextChapterId != next.id ||
+          next.request.isNotEmpty ||
+          uri.hasQuery ||
+          uri.hasFragment ||
+          uri.userInfo.isNotEmpty ||
+          uri.scheme != 'https' ||
+          uri.origin != book.uri.origin) {
+        continue;
+      }
+      length += uri.path.length + previous.id.length;
+      if (length > 512 * 1024) break;
+      paths[previous.id] = uri;
+    }
+    if (paths.isNotEmpty) _next[book.id] = paths;
+  }
+
+  ({Uri? toc, Uri? next}) navigation(Book book, BookChapter chapter) {
+    final next = _next[book.id]?[chapter.id];
+    return (
+      toc: _directories[book.id],
+      next: next != null && BookChapter('', next).id == chapter.nextChapterId
+          ? next
+          : null,
+    );
+  }
 
   // A refresh replaces the whole cursor. A late response from a previous
   // search for the same words can then update only its detached cursor.

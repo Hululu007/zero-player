@@ -59,6 +59,7 @@ final class LegadoJob {
     this.keepImages = false,
     this.book,
     this.tocUri,
+    this.nextUri,
     this.chapter,
     this.chapters = const [],
     this.documents = const {},
@@ -72,7 +73,7 @@ final class LegadoJob {
   final int page;
   final bool discovery, keepImages;
   final Book? book;
-  final Uri? tocUri;
+  final Uri? tocUri, nextUri;
   final BookChapter? chapter;
   final List<BookChapter> chapters;
   final Map<String, String> documents, variables;
@@ -91,6 +92,7 @@ final class LegadoJob {
     keepImages: keepImages,
     book: book,
     tocUri: tocUri,
+    nextUri: nextUri,
     chapter: chapter,
     chapters: chapters,
     documents: values,
@@ -223,6 +225,7 @@ final class _LegadoEvaluation {
         page: job.page,
         book: job.book,
         tocUri: job.tocUri,
+        nextUri: job.nextUri,
         chapter: job.chapter,
         documents: job.documents,
         variables: job.variables,

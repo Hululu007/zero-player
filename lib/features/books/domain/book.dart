@@ -261,6 +261,7 @@ final class BookSource {
       (legado?.usesRuleCipher == true ||
           legado?.readsResponses == true ||
           legado?.sharesVariable == true ||
+          legado?.readsNavigation == true ||
           legado?.sharesSearch == true);
 
   bool get needsScriptReview =>

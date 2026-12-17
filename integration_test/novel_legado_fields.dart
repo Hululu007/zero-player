@@ -79,10 +79,14 @@ void _fieldDownloads() {
                   },
                   'ruleContent': {
                     'content': 'p@text',
-                    'nextContentUrl':
-                        r'''a@href@js:result.filter(s=>s!==nextChapterUrl)''',
+                    'nextContentUrl': r'''a@href@js:
+                        if (nextChapterUrl !== 'https://catalogue.fixture.example/read/second/2' ||
+                            !book.tocUrl.endsWith('/toc/2/1123/fiction')) throw Error('missing boundaries');
+                        result.filter(s=>s!==nextChapterUrl)''',
                   },
                 });
+                expect(source.needsScriptReview, isTrue);
+                expect(source.legado!.cautions.join(), contains('下一章'));
                 await repo.importSources([
                   source,
                 ], subscription: _batchSubscription);
