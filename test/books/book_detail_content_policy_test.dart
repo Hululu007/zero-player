@@ -147,7 +147,14 @@ Future<void> _allowedDownloadRefresh(
   await tester.pump();
   expect(task.token.isCancelled, isFalse);
   http.releaseChapter();
-  await tester.runAsync(() => task.done);
+  // The download was started in the widget zone. Advance its pending
+  // timers as well as file IO, and bound the wait if it stalls.
+  var completed = false;
+  final completion = task.done.whenComplete(() {
+    completed = true;
+  });
+  await waitFor(tester, () => completed);
+  await completion;
 }
 
 Future<

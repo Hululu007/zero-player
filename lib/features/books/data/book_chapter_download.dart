@@ -173,12 +173,7 @@ extension _BookChapterDownload on BooksRepository {
     ) async {
       // Legacy caches have no origin. Fetch fresh bytes so an old C→B
       // fallback cannot be relabelled as a verified B→A download.
-      final freshChapter = BookChapter(
-        part.title,
-        part.uri,
-        request: part.request,
-        nextChapterId: part.nextChapterId,
-      );
+      final freshChapter = part.forDownload();
       List<BookChapterSegment>? mixed;
       final body = downloadText == null
           ? await client.text(

@@ -36,12 +36,14 @@ extension _BookRepositorySourceChanges on BooksRepository {
   Future<void> _setSourcesEnabled(
     BookKind kind,
     Set<String> ids,
-    bool enabled,
-  ) async {
+    bool enabled, {
+    List<BookSourceEntry>? reviewed,
+  }) async {
     final changed = await _sourceEditor.setEnabled(
       () => sources(kind),
       ids,
       enabled,
+      reviewed: reviewed,
     );
     if (changed) await _refreshChangedSources();
   }

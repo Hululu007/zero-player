@@ -4,9 +4,22 @@ import 'package:crypto/crypto.dart';
 
 import 'legado_source.dart';
 
-// Include every normalized request field while making map order irrelevant.
+// Historical quarantine and site repairs identify the original request
+// schema. Newly parsed metadata must not let an old rule evade a match.
+// Activation/review always compares the full current source instead.
 String legadoSourceFingerprint(LegadoSource source) => sha256
-    .convert(utf8.encode(jsonEncode(_canonical(source.toJson()))))
+    .convert(
+      utf8.encode(
+        jsonEncode(
+          _canonical(
+            source.toJson()
+              ..remove('chapterFields')
+              ..remove('requiresLogin')
+              ..remove('usesBrowser'),
+          ),
+        ),
+      ),
+    )
     .toString();
 
 Object? _canonical(Object? value) {

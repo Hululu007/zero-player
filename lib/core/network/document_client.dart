@@ -88,6 +88,22 @@ final class DocumentClient {
     cancellation: cancellation,
   );
 
+  /// UTF-8 text POST for speech. Shares form/JSON limits and redirect policy.
+  Future<Document> postText(
+    Uri uri,
+    String body, {
+    Map<String, String> headers = const {},
+    required int maxBytes,
+    required CancellationToken cancellation,
+  }) => _post(
+    uri,
+    utf8.encode(body),
+    'text/plain;charset=UTF-8',
+    headers: headers,
+    maxBytes: maxBytes,
+    cancellation: cancellation,
+  );
+
   Future<Document> _post(
     Uri uri,
     List<int> bytes,

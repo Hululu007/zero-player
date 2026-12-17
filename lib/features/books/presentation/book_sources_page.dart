@@ -33,6 +33,7 @@ import 'book_links.dart';
 
 part 'book_source_group_management.dart';
 part 'book_github_sources.dart';
+part 'book_legado_review.dart';
 
 enum _SourceAction { github, catalog, file, link, feed, exportRules }
 
@@ -591,22 +592,6 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
     }, protected: true);
   }
 
-  Future<void> _probe(BookSource source) async {
-    final query = source.format == BookFormat.feed
-        ? ''
-        : await _prompt('检测用书名', initial: source.sample);
-    if (!mounted || query == null) return;
-    await _run(() async {
-      final token = _token = CancellationToken();
-      setStateIfMounted(() {});
-      try {
-        await _services.books.probe(source, query, token);
-      } finally {
-        if (identical(token, _token)) setStateIfMounted(() => _token = null);
-      }
-    }, protected: true);
-  }
-
   Future<void> _scanSites(List<BookSourceEntry> entries) => _run(() async {
     final token = _token = CancellationToken();
     setStateIfMounted(() => _siteProgress.value = '网页抽查 0 / ${entries.length}');
@@ -873,10 +858,14 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
   }
 
   Future<void> _setEnabled(Set<String> ids, bool enabled) async {
-    final selected = _entries
-        .where((entry) => ids.contains(entry.source.id))
-        .map((entry) => entry.source)
+    final entries = _entries
+        .where((e) => ids.contains(e.source.id) && e.enabled != enabled)
         .toList();
+    final reviewed = enabled && widget.kind == BookKind.text
+        ? await _chooseLegadoSources(entries)
+        : entries;
+    if (!mounted || reviewed.isEmpty) return;
+    final selected = reviewed.map((e) => e.source).toList();
     final needsComicApproval =
         enabled &&
         widget.kind == BookKind.comic &&
@@ -892,7 +881,12 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
         );
         if (!confirmed) return;
       } else {
-        await _services.books.setSourcesEnabled(widget.kind, ids, enabled);
+        await _services.books.setSourcesEnabled(
+          widget.kind,
+          selected.map((s) => s.id).toSet(),
+          enabled,
+          reviewed: enabled && widget.kind == BookKind.text ? reviewed : null,
+        );
       }
       setStateIfMounted(() {
         _selected.clear();
@@ -1400,6 +1394,7 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
       if (source.builtin) '内置',
       if (entry.fromCatalog) 'aoaostar/legado',
       if (source.legado != null) 'Legado',
+      if (source.kind == BookKind.text) ...?source.legado?.cautions,
       if (bookSourceHasDynamicCode(source)) '规则含动态求值，待复核',
       if (bookSourceHasHistoricalAmsiClue(source)) '2026-11-15 首页防护检出，待复核',
       if (entry.group.isNotEmpty) entry.group,

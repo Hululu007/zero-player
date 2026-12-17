@@ -206,9 +206,11 @@ final class LegadoBookClient {
             token,
             allowDiscoveryNetworkExpansion: allowDiscoveryNetworkExpansion,
           )).map((item) => item.address);
+    final searchVariables = <String, String>{};
     final request = await _firstAddress(
       source,
       addresses,
+      variables: searchVariables,
       token,
       query: query,
       page: page,
@@ -222,6 +224,7 @@ final class LegadoBookClient {
       token,
       query: query,
       page: page,
+      variables: searchVariables,
       discovery: discovery,
       allowDiscoveryNetworkExpansion:
           !discovery || allowDiscoveryNetworkExpansion,
@@ -240,6 +243,7 @@ final class LegadoBookClient {
     String query = '',
     required int page,
     required bool discovery,
+    Map<String, String> variables = const {},
     bool allowDiscoveryNetworkExpansion = true,
   }) async {
     final document = await _fetch(
@@ -255,6 +259,7 @@ final class LegadoBookClient {
         LegadoOperation.books,
         input: document.text,
         address: request.reference,
+        variables: variables,
         query: query,
         page: page,
         discovery: discovery,
@@ -320,6 +325,8 @@ final class LegadoBookClient {
     final queue = <LegadoRequest>[first];
     var volume = '';
     var separateToc = false;
+    var variables = book.variables;
+    var variableSize = 0;
     var index = 0;
     while (index < queue.length) {
       // Only pages with known addresses may be fetched in parallel. Parse
@@ -347,12 +354,14 @@ final class LegadoBookClient {
             input: html,
             page: page,
             address: separateToc ? queue[index].targetKey : '',
+            variables: variables,
             book: book,
             volume: volume,
           ),
           token,
           requestGuard: requestGuard,
         );
+        variables = result.variables;
         if (result.separateToc) separateToc = true;
         if (!articles &&
             source.kind == BookKind.text &&
@@ -370,6 +379,12 @@ final class LegadoBookClient {
             throw const FormatException(
               '目录超过 $bookTransferCatalogLimit 章，未完整加载',
             );
+          }
+          for (final pair in item.variables.entries) {
+            variableSize += pair.key.length + pair.value.length;
+            if (variableSize > 1024 * 1024) {
+              throw const FormatException('目录变量超过大小限制，未覆盖原目录');
+            }
           }
           chapters[item.id] = item;
         }
@@ -404,6 +419,12 @@ final class LegadoBookClient {
         !articles && (source.legado!.rules['chapters'] ?? '').startsWith('-')
         ? items.reversed.toList()
         : items;
+    if (book.kind == BookKind.text &&
+        source.legado!.rules.values.any((r) => r.contains('chapter.index'))) {
+      for (var i = 0; i < ordered.length; i++) {
+        ordered[i] = ordered[i].forDownload(position: i, keepBody: true);
+      }
+    }
     return book.kind == BookKind.text &&
             (source.legado!.rules['nextContent'] ?? '').isNotEmpty
         ? withChapterBoundaries(ordered)
@@ -467,6 +488,7 @@ final class LegadoBookClient {
     var next = _stored(source, chapter.uri, chapter.request);
     final pages = BookChapterPages<LegadoRequest>();
     var deferredCleanup = false;
+    var variables = chapter.variables;
     while (true) {
       final page = pages.begin(next.targetKey);
       Future<Document> load() =>
@@ -483,6 +505,7 @@ final class LegadoBookClient {
           source,
           document.uri,
           LegadoOperation.content,
+          variables: variables,
           input: document.text,
           page: page,
           book: book,
@@ -491,6 +514,7 @@ final class LegadoBookClient {
         token,
         requestGuard: requestGuard,
       );
+      variables = result.variables;
       if (result.content.isEmpty) {
         throw const FormatException('Legado 规则未提取到正文');
       }
@@ -527,6 +551,7 @@ final class LegadoBookClient {
         source,
         chapter.uri,
         LegadoOperation.cleanContent,
+        variables: variables,
         input: pages.text,
         book: book,
         chapter: chapter,
@@ -672,6 +697,7 @@ final class LegadoBookClient {
     BookSource source,
     Iterable<String> options,
     CancellationToken token, {
+    Map<String, String>? variables,
     String query = '',
     int page = 1,
     bool allowDiscoveryNetworkExpansion = true,
@@ -681,8 +707,10 @@ final class LegadoBookClient {
     for (final address in options.where((address) => address.isNotEmpty)) {
       token.check();
       try {
-        final links = legadoScriptMarker.hasMatch(address)
-            ? (await _run(
+        final result =
+            legadoScriptMarker.hasMatch(address) ||
+                needsLegadoExpression(address)
+            ? await _run(
                 LegadoJob(
                   source,
                   source.endpoint,
@@ -694,17 +722,19 @@ final class LegadoBookClient {
                 token,
                 allowDiscoveryNetworkExpansion: allowDiscoveryNetworkExpansion,
                 requestGuard: requestGuard,
-              )).links
-            : [address];
-        for (final value in links) {
+              )
+            : LegadoPage(links: [address]);
+        for (final value in result.links) {
           try {
-            return LegadoRequest.parse(
+            final request = LegadoRequest.parse(
               source,
               source.endpoint,
               value,
               key: query,
               page: page,
             );
+            variables?.addAll(result.variables);
+            return request;
           } on FormatException catch (error) {
             invalid = error;
           }
@@ -741,6 +771,7 @@ final class LegadoBookClient {
         query: job.query,
         page: job.page,
         volume: job.volume,
+        variables: job.variables,
         discovery: job.discovery,
         book: job.book,
         chapter: job.chapter,

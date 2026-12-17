@@ -531,6 +531,16 @@ final class BookStore {
     await write(key, {...state, 'enabled': true, 'removed': false});
   }, tables: {'app_meta'});
 
+  bool _requiresReview(BookSource next, BookSourceEntry? old) {
+    if (old == null || !old.enabled || next.kind != BookKind.text) return false;
+    final rule = next.legado;
+    final previous = old.source.legado;
+    if (next.endpoint != old.source.endpoint) return true;
+    if (rule == null || rule.cautions.isEmpty) return false;
+    return previous == null ||
+        jsonEncode(previous.toJson()) != jsonEncode(rule.toJson());
+  }
+
   Future<void> writeImported(
     List<({BookSource source, BookSourceEntry? previous})> entries, {
     String? subscriptionId,
@@ -550,7 +560,9 @@ final class BookStore {
               'books_source:${source.id}',
               jsonEncode({
                 'source': source.toJson(),
-                'enabled': previous?.retired == true
+                'enabled':
+                    previous?.retired == true ||
+                        _requiresReview(source, previous)
                     ? false
                     : previous?.enabled ?? false,
                 'favorite': previous?.favorite ?? false,

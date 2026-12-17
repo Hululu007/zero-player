@@ -126,8 +126,9 @@ final class BookSourceEditor {
   Future<bool> setEnabled(
     Future<List<BookSourceEntry>> Function() visibleEntries,
     Set<String> ids,
-    bool enabled,
-  ) async {
+    bool enabled, {
+    List<BookSourceEntry>? reviewed,
+  }) async {
     _requireAccess();
     return store.db.atomic(() async {
       final eligible = (await visibleEntries()).where(
@@ -136,6 +137,17 @@ final class BookSourceEditor {
       _requireAccess();
       if (enabled && eligible.any((entry) => !comicAllowed(entry.source))) {
         throw const ContentBlocked('部分漫画渠道尚未通过监管授权');
+      }
+      if (enabled && reviewed != null) {
+        final snapshot = {for (final e in reviewed) e.source.id: e};
+        for (final entry in eligible) {
+          final old = snapshot[entry.source.id];
+          if (old == null ||
+              !sameBookDiscoverySources([entry], [old]) ||
+              entry.health != old.health) {
+            throw const ContentBlocked('书源已更新，请重新确认');
+          }
+        }
       }
       final eligibleIds = eligible.map((entry) => entry.source.id).toSet();
       if (eligibleIds.isEmpty) return false;

@@ -31,6 +31,47 @@ const _feed = {
 };
 
 void main() {
+  test('SSML voice templates are rebuilt with escaped text and no credentials', () {
+    const escape =
+        r"""{{String(speakText).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&apos;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}}""";
+    const markup =
+        '<speak xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="http://www.w3.org/2001/mstts" xmlns:emo="http://www.w3.org/2009/10/emotionml" version="1.0" xml:lang="zh-CN"> '
+        '<voice name="zh-CN-TestNeural"> <mstts:express-as style="calm" styledegree="0.01" > <prosody rate="{{speakSpeed + 55}}%" pitch="0%" volume="+100%"> $escape </prosody> </mstts:express-as> </voice> </speak>';
+    const headers = {
+      'Content-Type': 'text/plain',
+      'Authorization': 'Bearer ',
+      'Format': 'audio-24khz-48kbitrate-mono-mp3',
+    };
+    String template(String body) =>
+        'https://voice.example/api,${jsonEncode({'method': 'POST', 'body': body})}';
+    final raw = {
+      'name': '音色',
+      'header': jsonEncode(headers),
+      'url': template(markup),
+    };
+    final engine = LegadoSpeechEngine.parse(raw);
+    expect(engine.toJson().toString(), isNot(contains('Authorization')));
+    final request = LegadoSpeechEngine.parse(
+      engine.toJson(),
+    ).request('<voice>&');
+    expect(request.ssml, contains('&lt;voice&gt;&amp;'));
+    expect(request.format, headers['Format']);
+    expect(
+      () => LegadoSpeechEngine.parse({
+        ...raw,
+        'header': {...headers, 'Authorization': 'Bearer secret'},
+      }),
+      throwsFormatException,
+    );
+    expect(
+      () => LegadoSpeechEngine.parse({
+        ...raw,
+        'url': template(markup.replaceFirst('calm', '<audio/>')),
+      }),
+      throwsFormatException,
+    );
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
   test('only typed, fixed public release files are recognized', () {
     expect(LegadoPackage.values.map((f) => f.id).toSet(), hasLength(14));
@@ -242,6 +283,39 @@ void main() {
                 expect(active.allowed(), isFalse);
                 await catalog.remove(pack);
                 expect(await catalog.installed(), isEmpty);
+                final old = (await repo.sources(
+                  BookKind.text,
+                )).singleWhere((e) => e.source.id == source.id);
+                expect(old.enabled, isTrue);
+                version = 3;
+                expect((await repo.subscribe(link, token)).changes.updated, 1);
+                final changed = (await repo.sources(
+                  BookKind.text,
+                )).singleWhere((e) => e.source.id == source.id);
+                expect(changed.enabled, isFalse);
+                expect(changed.favorite, isTrue);
+                expect(changed.source.legado!.cautions, isNotEmpty);
+                await expectLater(
+                  repo.setSourcesEnabled(
+                    BookKind.text,
+                    {source.id},
+                    true,
+                    reviewed: [old],
+                  ),
+                  throwsA(isA<ContentBlocked>()),
+                );
+                await repo.setSourcesEnabled(
+                  BookKind.text,
+                  {source.id},
+                  true,
+                  reviewed: [changed],
+                );
+                expect(
+                  (await repo.sources(
+                    BookKind.text,
+                  )).singleWhere((e) => e.source.id == source.id).enabled,
+                  isTrue,
+                );
               } finally {
                 await services.close();
               }
@@ -265,6 +339,9 @@ void main() {
                               'bookSourceName': '样本$version',
                               'bookSourceUrl':
                                   'https://catalogue.fixture.example',
+                              if (version == 3)
+                                'loginUrl':
+                                    'https://catalogue.fixture.example/login',
                               'searchUrl': '/search?page={{page}}&q={{key}}',
                               'ruleSearch': {
                                 'bookList': 'li',

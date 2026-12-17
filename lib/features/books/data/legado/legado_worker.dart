@@ -45,6 +45,7 @@ final class LegadoJob {
     this.book,
     this.chapter,
     this.documents = const {},
+    this.variables = const {},
   });
   final BookSource source;
   final Uri uri;
@@ -54,7 +55,7 @@ final class LegadoJob {
   final bool discovery;
   final Book? book;
   final BookChapter? chapter;
-  final Map<String, String> documents;
+  final Map<String, String> documents, variables;
 
   LegadoJob withDocuments(Map<String, String> values) => LegadoJob(
     source,
@@ -69,6 +70,7 @@ final class LegadoJob {
     book: book,
     chapter: chapter,
     documents: values,
+    variables: variables,
   );
 }
 
@@ -83,6 +85,7 @@ final class LegadoPage {
     this.matches = false,
     this.lastVolume,
     this.separateToc = false,
+    this.variables = const {},
   });
   final List<Book> books;
   final List<BookChapter> chapters;
@@ -93,6 +96,7 @@ final class LegadoPage {
   final bool matches;
   final String? lastVolume;
   final bool separateToc;
+  final Map<String, String> variables;
 }
 
 Future<LegadoPage> runLegadoJob(LegadoJob job, CancellationToken token) async {
@@ -150,7 +154,7 @@ void _work((SendPort, LegadoJob) message) {
 final class _LegadoEvaluation {
   _LegadoEvaluation(this.job)
     : source = job.source,
-      rules = job.source.legado!.rules,
+      rules = job.source.legado!.evaluationRules,
       evaluator = LegadoRules(
         job.source,
         job.uri,
@@ -161,6 +165,7 @@ final class _LegadoEvaluation {
         book: job.book,
         chapter: job.chapter,
         documents: job.documents,
+        variables: job.variables,
         listLimit: job.operation == LegadoOperation.toc
             ? bookTransferCatalogLimit + 1
             : 5000,
@@ -205,19 +210,63 @@ final class _LegadoEvaluation {
   }
 
   LegadoPage _address() {
-    if (!legadoScriptMarker.hasMatch(job.address)) {
-      return LegadoPage(links: [job.address]);
-    }
-    final values = evaluator.elements(job.address, job.input);
-    return LegadoPage(
-      links: [
-        for (final value in values.take(80))
-          if (value is String)
-            value
-          else if (value is Map && value['url'] is String)
-            value['url'] as String,
-      ],
+    var address = job.address;
+    Object? result = address;
+    var start = 0;
+    final blocks = RegExp(
+      r'<js>(.*?)</js>|@js:(.*)$',
+      caseSensitive: false,
+      dotAll: true,
     );
+    for (final match in blocks.allMatches(address)) {
+      final prefix = address.substring(start, match.start).trim();
+      if (prefix.isNotEmpty) {
+        result = prefix.replaceAll('@result', result.toString());
+      }
+      result = evaluator.script((match[1] ?? match[2]!).trim(), result);
+      start = match.end;
+    }
+    if (start > 0 && start < address.length) {
+      final tail = address.substring(start).trim();
+      if (tail.isNotEmpty) {
+        result = tail.replaceAll('@result', result.toString());
+      }
+    }
+    final values = result is List ? result : [result];
+    final links = <String>[];
+    for (final item in values.take(80)) {
+      final value = item is Map ? item['url'] : item;
+      if (value is! String || value.isEmpty) continue;
+      if (!needsLegadoExpression(value)) {
+        links.add(value);
+        continue;
+      }
+      final request = LegadoRequest.parse(
+        source,
+        job.uri,
+        value,
+        key: job.query,
+        page: job.page,
+        evaluate: (expression) {
+          if (expression == 'source.getKey()' ||
+              expression == 'source.key' ||
+              expression == 'source.bookSourceUrl') {
+            return source.endpoint.toString();
+          }
+          final output = evaluator.script(expression, job.query);
+          if (output == null) return '';
+          if (output is! String && output is! num && output is! bool) {
+            throw const FormatException('书源地址表达式没有返回文本');
+          }
+          if (output.toString().length > 4096) {
+            throw const FormatException('书源地址表达式超长');
+          }
+          return output.toString();
+        },
+      );
+      links.add(request.targetKey);
+    }
+    return LegadoPage(links: links, variables: evaluator.snapshot());
   }
 
   LegadoPage _books() {
@@ -273,6 +322,7 @@ final class _LegadoEvaluation {
           latestChapter: bookLabel(_optional('${prefix}Latest', row)),
           updatedLabel: bookLabel(_optional('${prefix}Updated', row)),
           rankLabel: bookLabel(_optional('${prefix}Rank', row)),
+          variables: evaluator.snapshot(),
         ),
       );
     }
@@ -289,11 +339,11 @@ final class _LegadoEvaluation {
     final title = bookLabel(_optional('infoTitle', row));
     return LegadoPage(
       books: [
-        if (title.isNotEmpty || job.book != null)
+        if (title.isNotEmpty || job.book != null || source.legado!.directOnly)
           Book(
             source.id,
             source.kind,
-            title.isEmpty ? job.book!.title : title,
+            title.isEmpty ? (job.book?.title ?? source.name) : title,
             bookLabel(_optional('infoAuthor', row)),
             source.requestTarget(job.uri),
             request: job.address,
@@ -306,6 +356,7 @@ final class _LegadoEvaluation {
             wordCount: bookLabel(_optional('infoWordCount', row)),
             latestChapter: bookLabel(_optional('infoLatest', row)),
             updatedLabel: bookLabel(_optional('infoUpdated', row)),
+            variables: evaluator.snapshot(),
           ),
       ],
     );
@@ -313,9 +364,30 @@ final class _LegadoEvaluation {
 
   LegadoPage _toc() {
     final root = evaluator.root;
-    final toc = job.page == 1 && job.address.isEmpty
-        ? _link('toc', _details(root), fallback: false)
-        : '';
+    var toc = '';
+    if (job.page == 1 && job.address.isEmpty) {
+      final info = _details(root);
+      if (source.kind == BookKind.text) {
+        // Direct downloads can enter the catalog without opening details.
+        for (final key in rules.keys.where(
+          (k) => k.startsWith('info') && k != 'infoInit',
+        )) {
+          final rule = rules[key]!;
+          if (rule.toLowerCase().contains('@put:') || rule.contains('.put(')) {
+            _optional(key, info);
+          }
+        }
+        final pre = rules['preUpdateJs'] ?? '';
+        if (pre.isNotEmpty) {
+          if (legadoScriptMarker.hasMatch(pre)) {
+            evaluator.field(pre, root);
+          } else {
+            evaluator.script(pre, root);
+          }
+        }
+      }
+      toc = _link('toc', info, fallback: false);
+    }
     final tocRequest = toc.isEmpty
         ? null
         : LegadoRequest.parse(source, job.uri, toc);
@@ -323,7 +395,11 @@ final class _LegadoEvaluation {
         (tocRequest.uri != job.uri ||
             (tocRequest.reference.isNotEmpty &&
                 tocRequest.reference != job.book?.request))) {
-      return LegadoPage(links: [tocRequest.targetKey], separateToc: true);
+      return LegadoPage(
+        links: [tocRequest.targetKey],
+        separateToc: true,
+        variables: evaluator.snapshot(),
+      );
     }
     var selector = rules['chapters'] ?? '';
     if (selector.isEmpty &&
@@ -335,6 +411,7 @@ final class _LegadoEvaluation {
           BookChapter(
             book.title,
             job.uri,
+            variables: evaluator.snapshot(delta: true),
             request: job.uri == book.uri ? book.request : '',
           ),
         ],
@@ -391,6 +468,10 @@ final class _LegadoEvaluation {
           request.uri,
           request: request.reference,
           volume: chapterVolume,
+          isVip: _flag('chapterVip', row),
+          isPaid: _flag('chapterPaid', row),
+          updatedLabel: bookLabel(_optional('chapterUpdated', row)),
+          variables: evaluator.snapshot(delta: true),
         ),
       );
     }
@@ -398,14 +479,16 @@ final class _LegadoEvaluation {
       chapters: result.values.toList(),
       links: _links('nextToc', root),
       lastVolume: volume,
+      variables: evaluator.snapshot(),
     );
   }
 
   LegadoPage _articles() {
     final root = evaluator.root;
     final result = <String, BookChapter>{};
-    for (final row
-        in evaluator.elements(rules['articles'] ?? '', root).take(500)) {
+    for (final row in evaluator.rows(
+      evaluator.elements(rules['articles'] ?? '', root).take(500).toList(),
+    )) {
       final title = bookLabel(_field('articleTitle', row));
       if (title.isEmpty) continue;
       final media =
@@ -427,6 +510,7 @@ final class _LegadoEvaluation {
           request.uri,
           body: description,
           request: request.reference,
+          variables: evaluator.snapshot(delta: true),
         ),
       );
     }
@@ -457,7 +541,11 @@ final class _LegadoEvaluation {
             )) {
       throw const FormatException('章节仅提供图片，文本阅读器无法打开');
     }
-    return LegadoPage(content: content, links: links);
+    return LegadoPage(
+      content: content,
+      links: links,
+      variables: evaluator.snapshot(),
+    );
   }
 
   String _cleanContent(String body) {
@@ -565,6 +653,14 @@ final class _LegadoEvaluation {
 
   Object? _details(Object? root) =>
       evaluator.elements(rules['infoInit'] ?? '', root).firstOrNull ?? root;
+
+  bool _flag(String field, Object? row) =>
+      source.kind == BookKind.text &&
+      const {
+        'true',
+        '1',
+        'yes',
+      }.contains(_optional(field, row).trim().toLowerCase());
 
   String _field(
     String name,

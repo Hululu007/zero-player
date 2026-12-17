@@ -253,7 +253,16 @@ final class BookSourceAccess {
     if (!_riskLoaded) return false;
     final installed = entry(source.id);
     if (installed != null && _archivedComic(installed)) return false;
-    final hosts = [source.endpoint.host, ...source.mediaHosts];
+    final original = source.legado?.originalHost ?? '';
+    if (original.isNotEmpty &&
+        (!policy.textAllowed(original) || retiredNewsHost(original))) {
+      return false;
+    }
+    final hosts = [
+      source.endpoint.host,
+      ...source.mediaHosts,
+      if (original.isNotEmpty) original,
+    ];
     return kindAllowed(source.kind) &&
         !_blockedSourceIds.contains(source.id) &&
         !quarantinedBookSource(source) &&

@@ -40,6 +40,125 @@ BookSource _source({Map? search, Map? toc}) => parseBookSourceRecord({
 });
 
 void main() {
+  test(
+    'search and chapter variables survive a separate catalog, persisted task and next page',
+    () async {
+      final source = parseBookSourceRecord({
+        'bookSourceName': '变量测试',
+        'bookSourceUrl': 'https://catalogue.fixture.example',
+        'searchUrl': '/search?q={{key}}',
+        'ruleSearch': {
+          'bookList': 'li',
+          'name': r'@put:{"bid":"a@data-id"}a@text',
+          'bookUrl': '/book/@get:{bid}',
+        },
+        'ruleBookInfo': {
+          'name': r'@put:{"dir":"h1@data-dir"}h1@text',
+          'tocUrl': '/@get:{dir}/@get:{bid}',
+        },
+        'ruleToc': {
+          'chapterList': 'li',
+          'chapterName': r'@put:{"cid":"a@data-id"}a@text',
+          'chapterUrl': '/@get:{dir}/@get:{bid}/@get:{cid}',
+          'isVip': 'a@data-vip',
+          'isPay': 'a@data-paid',
+          'updateTime': 'a@data-time',
+        },
+        'ruleContent': {
+          'content': '@get:{bid}-@get:{cid}-{{chapter.index}}',
+          'nextContentUrl': 'a@href',
+        },
+      });
+      await withPublicationCatalogue(
+        (fixture) async {
+          final http = MediaHttpClient();
+          try {
+            final client = BookClient(DocumentClient(http));
+            final token = CancellationToken();
+            final result = await client.books(source, '书', token);
+            final book = Book.fromJson(result.single.toJson());
+            expect(book.variables, {'bid': '34'});
+            final chapters = await client.chapters(source, book, token);
+            expect(chapters.map((c) => c.uri.path), ['/toc/34/1', '/toc/34/2']);
+            final part = BookChapter.fromJson(
+              chapters.last.toJson(),
+            ).forDownload();
+            expect(part.isVip, isTrue);
+            expect(part.isPaid, isTrue);
+            expect(part.updatedLabel, '昨天');
+            expect(part.index, 1);
+            expect(
+              await client.text(source, part, token, book: book),
+              '34-2-1',
+            );
+          } finally {
+            http.close();
+          }
+        },
+        respond: (request) async {
+          request.response.headers.contentType = ContentType.html;
+          request.response.write(switch (request.uri.path) {
+            '/search' => '<li><a data-id="34">书</a></li>',
+            '/book/34' => '<h1 data-dir="toc">书</h1>',
+            '/toc/34' =>
+              '<li><a data-id="1">一</a></li><li><a data-id="2" data-vip="1" data-paid="true" data-time="昨天">二</a></li>',
+            '/toc/34/2' => '<article>正文</article>',
+            _ => throw StateError('wrong path'),
+          });
+          await request.response.close();
+        },
+      );
+    },
+  );
+  test(
+    'mobile variant stays on one reviewed host, direct-only rules do not replace searchable records',
+    () {
+      final data = {
+        'bookSourceUrl': 'https://www.novel.example',
+        'bookSourceName': '书库',
+        'ruleContent': {'content': 'p@text'},
+      };
+      final direct = parseBookSourceRecord(data);
+      expect(direct.hasSearch, isFalse);
+      expect(
+        direct.acceptsBookAddress(
+          Uri.parse('https://www.novel.example/book/3'),
+        ),
+        isTrue,
+      );
+      expect(direct.legado!.cautions, isNotEmpty);
+      final mobile = parseBookSourceRecord({
+        ...data,
+        'searchUrl': 'https://m.novel.example/s?k={{key}}',
+        'loginUrl': 'https://www.novel.example/login',
+      });
+      expect(mobile.endpoint.host, 'm.novel.example');
+      expect(mobile.legado!.originalHost, 'www.novel.example');
+      expect(mobile.legado!.requiresLogin, isTrue);
+      expect(
+        () => mobile.resolve(mobile.endpoint, 'https://www.novel.example/foo'),
+        throwsFormatException,
+      );
+      expect(
+        () => parseBookSourceRecord({
+          ...data,
+          'searchUrl': 'https://other.example/s?k={{key}}',
+        }),
+        throwsFormatException,
+      );
+      final searchable = {...data, 'searchUrl': '/s?k={{key}}'};
+      for (final records in [
+        [data, searchable],
+        [searchable, data],
+      ]) {
+        expect(
+          parseBookSourceRecords(records).sources.single.hasSearch,
+          isTrue,
+        );
+      }
+    },
+  );
+
   test('page alternatives do not become URL options', () {
     final source = _source();
     final request = LegadoRequest.parse(

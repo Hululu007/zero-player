@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../../domain/book.dart';
+import '../../domain/book_source_risk.dart';
 import 'legado_css.dart';
 import 'legado_discovery.dart';
 import 'legado_request.dart';
@@ -30,14 +31,28 @@ BookSource importLegadoBook(Map raw) {
     raw['exploreUrl'] ?? _oldUrl(_text(raw['ruleFindUrl']), discovery: true),
   );
   final bookUrlPattern = _text(raw['bookUrlPattern']);
-  if (search.isEmpty && explore.isEmpty && bookUrlPattern.isEmpty) {
+  final direct = search.isEmpty && explore.isEmpty && bookUrlPattern.isEmpty;
+  if (direct &&
+      (kind != 'text' || _text(_map(raw['ruleContent'])['content']).isEmpty)) {
     throw const FormatException('缺少 Legado 搜索或发现入口');
   }
   final key = legadoAddressPart(_text(raw['bookSourceUrl']));
   final declared = _declaredEndpoint(key);
-  final endpoint = declared == null
+  final declaredBase = declared == null
       ? Uri.parse('${_endpoint(search).origin}/')
       : legacyBookUri(declared);
+  // Keep a single allowed origin for desktop/mobile variants.
+  final endpoint = kind == 'text'
+      ? _searchSite(declaredBase, search)
+      : declaredBase;
+  final alternate = endpoint.host != declaredBase.host;
+  final toc = _map(raw['ruleToc']);
+  final chapterFields = <String, String>{
+    'chapterVip': _text(toc['isVip']),
+    'chapterPaid': _text(toc['isPay']),
+    'chapterUpdated': _text(toc['updateTime']),
+    'preUpdateJs': _text(toc['preUpdateJs']),
+  }..removeWhere((_, rule) => rule.isEmpty);
   final modern = _modernBookRules(raw)..removeWhere((_, rule) => rule.isEmpty);
   final rules = _oldBookRules(raw)
     ..removeWhere((_, rule) => rule.isEmpty)
@@ -59,19 +74,41 @@ BookSource importLegadoBook(Map raw) {
             'images.tmanga.com',
           ]
         : raw['mediaHosts'],
-    'sourceKey': _sourceKey(key, declared, endpoint),
+    'sourceKey': alternate
+        ? 'alias:${endpoint.host}:${declaredBase.host}:${_sourceKey(key, declared, declaredBase)}'
+        : _sourceKey(key, declared, endpoint),
     'updatedAt': int.tryParse('${raw['lastUpdateTime']}') ?? 0,
     'legado': {
       'search': search,
       'explore': explore.map((category) => category.toJson()).toList(),
       'enabledExplore': raw['enabledExplore'] != false,
-      'bookUrlPattern': bookUrlPattern,
+      if (alternate) 'originalHost': declaredBase.host,
+      if (kind == 'text' &&
+          (_text(raw['loginUrl']).isNotEmpty ||
+              _text(raw['loginCheckJs']).isNotEmpty))
+        'requiresLogin': true,
+      if (kind == 'text' && _text(_map(raw['ruleContent'])['webJs']).isNotEmpty)
+        'usesBrowser': true,
+      if (direct) 'directOnly': true,
+      'bookUrlPattern': direct ? r'https?://[^/?#]+/[^#]+' : bookUrlPattern,
       'rules': rules,
+      if (kind == 'text' && chapterFields.isNotEmpty)
+        'chapterFields': chapterFields,
       'headers': legadoHeaders(raw['header'], endpoint),
       'library': raw['jsLib'],
       'comment': _text(raw['bookSourceComment']),
     },
   });
+  if (alternate) {
+    final original = BookSource.fromJson({
+      ...source.toJson(),
+      'url': declaredBase.toString(),
+      'sourceKey': _sourceKey(key, declared, declaredBase),
+    });
+    if (quarantinedBookSource(original) || adultBookSource(original)) {
+      throw const FormatException('原书源受内容策略限制');
+    }
+  }
   final literal = legadoAddressPart(search);
   if (literal.startsWith('https://') || literal.startsWith('http://')) {
     source.resolve(
@@ -80,6 +117,24 @@ BookSource importLegadoBook(Map raw) {
     );
   }
   return source;
+}
+
+Uri _searchSite(Uri base, String search) {
+  final address = legadoAddressPart(search);
+  if (!RegExp(r'^https?://', caseSensitive: false).hasMatch(address)) {
+    return base;
+  }
+  final target = Uri.tryParse(
+    address.replaceAll(RegExp(r'\{\{.*?\}\}', dotAll: true), 'test'),
+  );
+  if (target == null || target.host == base.host) return base;
+  final prefix = RegExp(r'^(?:www|m|wap|so|search|api)\.');
+  final site = base.host.replaceFirst(prefix, '');
+  if (!site.contains('.') || target.host.replaceFirst(prefix, '') != site) {
+    return base;
+  }
+  final safe = legacyBookUri(target, legacyQueryEncoding: true);
+  return Uri.parse('${safe.origin}/');
 }
 
 BookSource importLegadoFeed(Map raw) {

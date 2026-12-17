@@ -5,6 +5,7 @@ import 'package:json_path/json_path.dart';
 import 'package:xpath_selector_html_parser/xpath_selector_html_parser.dart';
 
 import '../../domain/book.dart';
+import '../../domain/legado_source.dart';
 import '../book_chapter_pages.dart';
 import '../book_html.dart';
 import 'legado_css.dart';
@@ -25,7 +26,26 @@ final class LegadoRules {
     this.documents = const {},
     this.listLimit = 5000,
     this.chapterContent = false,
-  });
+    Map<String, String> variables = const {},
+  }) {
+    if (source.kind == BookKind.text) {
+      _variables.addAll({
+        ...?book?.variables,
+        ...?chapter?.variables,
+        ...variables,
+      });
+    }
+  }
+
+  Map<String, String> snapshot({bool delta = false}) =>
+      source.kind != BookKind.text
+      ? const {}
+      : legadoVariables(
+          delta
+              ? (Map.of(_variables)
+                  ..removeWhere((key, value) => book?.variables[key] == value))
+              : _variables,
+        );
 
   final BookSource source;
   final Uri uri;
@@ -45,7 +65,10 @@ final class LegadoRules {
 
   late final Object? root = _parse(input, keepNavigation: !chapterContent);
   final _variables = <String, String>{};
-  static final _put = RegExp(r'@put:(\{[^{}]+\})', caseSensitive: false);
+  static final _put = RegExp(
+    r"""@put:\s*(\{(?:[^{}"']|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')+\})""",
+    caseSensitive: false,
+  );
   static final _get = RegExp(r'@get:\{([^{}]+)\}', caseSensitive: false);
   static final _capture = RegExp(r'\$(\d{1,2})');
 
@@ -106,7 +129,55 @@ final class LegadoRules {
     return buffer.toString();
   }
 
-  Object? script(String code, Object? value) {
+  static final _embedded = RegExp(
+    r"""(["']?)\{\{\s*((?:\$\[|\$\.|@@|@css:|@json:|@xpath:|//)[^{}]+?)\s*\}\}\1""",
+    caseSensitive: false,
+  );
+
+  // Bind selector results as data. A title containing JS punctuation must
+  // never become part of the executable rule.
+  Object? _embeddedScript(
+    String code,
+    Object? row,
+    Object? selected,
+    int depth,
+  ) {
+    if (!code.contains('{{')) return script(code, selected);
+    final params = <Object?>[];
+    final expression = code.replaceAllMapped(_embedded, (match) {
+      final selector = match[2]!;
+      if (params.length >= 32 || legadoScriptMarker.hasMatch(selector)) {
+        throw const FormatException('脚本内嵌选择器无效');
+      }
+      final value = _evaluate(
+        selector,
+        row,
+        list: false,
+        depth: depth + 1,
+      ).firstOrNull;
+      final text = _asText(value);
+      if (text.length > 4096) throw const FormatException('脚本内嵌字段过长');
+      final quoted = match[1]!.isNotEmpty;
+      params.add(
+        !quoted && (value is num || value is bool || value == null)
+            ? value
+            : text,
+      );
+      return '(__zpFields[${params.length - 1}])';
+    });
+    if (expression == '!(__zpFields[0])' &&
+        params.single is bool &&
+        source.legado!.library.isEmpty) {
+      return !(params.single as bool);
+    }
+    return script(expression, selected, fields: params);
+  }
+
+  Object? script(
+    String code,
+    Object? value, {
+    List<Object?> fields = const [],
+  }) {
     final literal = code.trim();
     if (source.legado!.library.isEmpty &&
         literal.length >= 2 &&
@@ -122,11 +193,17 @@ final class LegadoRules {
       library: source.legado!.library,
       context: {
         'result': budget.convert(
-          identical(value, root) && value is dom.Document ? input : value,
+          value is RegExpMatch
+              ? [for (var i = 0; i <= value.groupCount; i++) value[i]]
+              : identical(value, root) && value is dom.Document
+              ? input
+              : value,
         ),
         '__zpBindings': Map.of(_variables),
+        '__zpFields': fields,
         'src': input,
         'baseUrl': uri.toString(),
+        'redirectUrl': uri.toString(),
         'key': key,
         'page': page,
         'source': {
@@ -135,6 +212,7 @@ final class LegadoRules {
           'bookSourceName': source.name,
           'bookSourceGroup': source.group,
           'bookSourceComment': source.legado!.comment,
+          'lastUpdateTime': source.updatedAt,
         },
         'book': {
           'origin': source.endpoint.origin,
@@ -145,6 +223,10 @@ final class LegadoRules {
         'chapter': {
           'title': chapter?.title ?? '',
           'url': chapter?.uri.toString() ?? '',
+          'index': chapter?.index ?? 0,
+          'isVip': chapter?.isVip ?? false,
+          'isPay': chapter?.isPaid ?? false,
+          'tag': chapter?.updatedLabel ?? '',
         },
       },
       bindings: _variables,
@@ -167,6 +249,20 @@ final class LegadoRules {
       throw const FormatException('脚本只可调用声明式选择器');
     }
     final target = value is String ? _parse(value) : value;
+    if (method == 'node' && target is dom.Document) {
+      final element =
+          target.body?.children.firstOrNull ??
+          target.head?.children.firstOrNull;
+      if (element == null || !RegExp(r'^[a-zA-Z_][\w:-]*$').hasMatch(rule)) {
+        return '';
+      }
+      return budget.convert(switch (rule) {
+        'text' => element.text.trim(),
+        'ownText' => plainBookText(element, own: true),
+        'html' => element.innerHtml,
+        _ => element.attributes[rule] ?? '',
+      });
+    }
     return switch (method) {
       'string' => budget.convert(field(rule, target)),
       'list' => [
@@ -191,7 +287,11 @@ final class LegadoRules {
     if (text.isEmpty) return const [];
     if (depth > 8) throw const FormatException('Legado 规则层数超过限制');
     final marker = legadoScriptMarker.firstMatch(text);
-    if (marker != null) {
+    if (marker != null &&
+        (marker.start == 0 ||
+            !_put
+                .allMatches(text)
+                .any((m) => m.start < marker.start && m.end > marker.start))) {
       return _withScript(text, marker, value, list, depth, stringList);
     }
     if (_put.hasMatch(text)) {
@@ -204,7 +304,7 @@ final class LegadoRules {
           final name = entry.key as String;
           if (name.length > 128 ||
               entry.value is! String ||
-              _variables.length >= 64) {
+              (_variables.length >= 64 && !_variables.containsKey(name))) {
             throw const FormatException('Legado 变量数量或长度超过限制');
           }
           final values = _evaluate(
@@ -219,6 +319,15 @@ final class LegadoRules {
         }
         return '';
       }).trim();
+    }
+    if (legadoScriptMarker.hasMatch(text)) {
+      return _evaluate(
+        text,
+        value,
+        list: list,
+        depth: depth + 1,
+        stringList: stringList,
+      );
     }
     final parts = splitLegadoRule(text, '##');
     final expression = parts.first;
@@ -283,7 +392,7 @@ final class LegadoRules {
       marker.end,
       end == null ? rule.length : marker.end + end.start,
     );
-    final result = script(code, selected);
+    final result = _embeddedScript(code, value, selected, depth);
     final rest = end == null ? '' : rule.substring(marker.end + end.end).trim();
     if (rest.isNotEmpty) {
       return _evaluate(rest, result, list: list, depth: depth + 1);
@@ -298,6 +407,13 @@ final class LegadoRules {
     required int depth,
   }) {
     if (rule.isEmpty) return _values(value);
+    if (rule.startsWith('@') &&
+        !RegExp(
+          r'^@(?:@|put:|get:|css:|json:|xpath:)',
+          caseSensitive: false,
+        ).hasMatch(rule)) {
+      rule = rule.substring(1);
+    }
     for (final operator
         in rule.startsWith(':') ? const <String>[] : const ['||', '&&', '%%']) {
       final parts = splitLegadoRule(rule, operator);
@@ -431,11 +547,12 @@ final class LegadoRules {
       if (field == 'book.bookUrl') return book?.uri.toString() ?? '';
       if (field == 'chapter.title') return chapter?.title ?? '';
       if (field == 'chapter.url') return chapter?.uri.toString() ?? '';
+      if (field == 'chapter.index') return '${chapter?.index ?? 0}';
       if (field == 'source.bookSourceUrl' || field == 'book.origin') {
         return source.endpoint.origin;
       }
       if (RegExp(
-        r'^(?:java\.|book\.|chapter\.|source\.|baseUrl\.|result\b|encodeURIComponent\()',
+        r'^(?:java\.|book\.|chapter\.|source\.|baseUrl\.|result\b|cache\.|key\.|page\b|Math\.|String\(|Number\(|JSON\.|Date\.|encodeURI(?:Component)?\(|decodeURIComponent\(|\()',
       ).hasMatch(field)) {
         return _asText(script(field, value));
       }

@@ -17,23 +17,75 @@ final class LegadoCategory {
 final class LegadoSource {
   LegadoSource.fromJson(Map data)
     : search = _string(data['search'], 64 * 1024),
+      originalHost = _string(data['originalHost'], 253),
+      requiresLogin = data['requiresLogin'] == true,
+      usesBrowser = data['usesBrowser'] == true,
+      directOnly = data['directOnly'] == true,
       library = _string(data['library'], 256 * 1024),
       comment = _string(data['comment'], 64 * 1024),
       categories = readCategories(data['explore']),
       enabledExplore = data['enabledExplore'] != false,
       bookUrlPattern = _string(data['bookUrlPattern'], 4096),
+      chapterFields = _strings(data['chapterFields'], 4, 64 * 1024),
       rules = _strings(data['rules'], 48, 64 * 1024),
       headers = _strings(data['headers'], 8, 1024);
 
   final String search, library, comment, bookUrlPattern;
-  final bool enabledExplore;
+  final bool enabledExplore, requiresLogin, usesBrowser, directOnly;
+  final String originalHost;
+
+  late final List<String> cautions = List.unmodifiable(_cautions());
+  Iterable<String> _cautions() sync* {
+    if (originalHost.isNotEmpty) yield '书源声明的是 $originalHost，本渠道仅访问搜索站点';
+    if (directOnly) yield '只支持在搜索框粘贴本站作品链接';
+    if (requiresLogin) yield '含登录配置，仅尝试公开内容，不会自动登录';
+    final code = [search, ...explore, ...evaluationRules.values, library];
+    if (usesBrowser || code.any(_web.hasMatch)) yield '部分请求需要浏览器，静态解析可能不完整';
+    if (library.isNotEmpty ||
+        chapterFields.containsKey('preUpdateJs') ||
+        rules.containsKey('preUpdateJs') ||
+        code.any(_script.hasMatch)) {
+      yield '在隔离环境执行书源脚本，可能请求本站的其他页面';
+    }
+    if (code.any(_post.hasMatch)) yield '会向本站提交查询或表单数据';
+  }
+
+  static final _script = RegExp(
+    r'@js:|<js>|\{\{[^{}]*(?:\(|java\.|source\.|cache\.)',
+    caseSensitive: false,
+  );
+  static final _post = RegExp(
+    r"""["']?method["']?\s*:\s*["']?post\b""",
+    caseSensitive: false,
+  );
+  static final _web = RegExp(
+    r"""["']?webView["']?\s*:\s*["']?(?:true|1)""",
+    caseSensitive: false,
+  );
+
   final List<LegadoCategory> categories;
-  final Map<String, String> rules, headers;
+  final Map<String, String> rules, headers, chapterFields;
+  Map<String, String> get evaluationRules => chapterFields.isEmpty
+      ? rules
+      : {
+          ...rules,
+          for (final key in const [
+            'chapterVip',
+            'chapterPaid',
+            'chapterUpdated',
+            'preUpdateJs',
+          ])
+            if (chapterFields.containsKey(key)) key: chapterFields[key]!,
+        };
 
   Iterable<String> get explore =>
       categories.map((category) => category.address);
 
   Map<String, Object> toJson() => {
+    if (originalHost.isNotEmpty) 'originalHost': originalHost,
+    if (requiresLogin) 'requiresLogin': true,
+    if (usesBrowser) 'usesBrowser': true,
+    if (directOnly) 'directOnly': true,
     if (search.isNotEmpty) 'search': search,
     if (library.isNotEmpty) 'library': library,
     if (comment.isNotEmpty) 'comment': comment,
@@ -41,6 +93,7 @@ final class LegadoSource {
       'explore': categories.map((category) => category.toJson()).toList(),
     if (!enabledExplore) 'enabledExplore': false,
     if (bookUrlPattern.isNotEmpty) 'bookUrlPattern': bookUrlPattern,
+    if (chapterFields.isNotEmpty) 'chapterFields': chapterFields,
     'rules': rules,
     if (headers.isNotEmpty) 'headers': headers,
   };
@@ -85,3 +138,32 @@ final class LegadoSource {
     });
   }
 }
+
+/// Only small scalar rule variables travel with a result. Never put engine
+/// objects, authentication state, or a copy of the document on the shelf.
+Map<String, String> legadoVariables(Object? raw) {
+  if (raw is! Map || raw.isEmpty) return const {};
+  final result = <String, String>{};
+  var remaining = 8192;
+  for (final entry in raw.entries.take(64)) {
+    final key = entry.key, value = entry.value;
+    if (key is! String ||
+        key.isEmpty ||
+        key.length > 128 ||
+        value is! String ||
+        value.length > 4096 ||
+        _sensitive.hasMatch(key) ||
+        value.contains('\x00')) {
+      continue;
+    }
+    remaining -= key.length + value.length;
+    if (remaining < 0) throw const FormatException('书源变量过长');
+    result[key] = value;
+  }
+  return Map.unmodifiable(result);
+}
+
+final _sensitive = RegExp(
+  r'cookie|token|password|authorization|secret|session|login|api[_-]?key',
+  caseSensitive: false,
+);

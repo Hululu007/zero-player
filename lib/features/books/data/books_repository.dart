@@ -649,9 +649,10 @@ final class BooksRepository {
   Future<void> setSourcesEnabled(
     BookKind kind,
     Set<String> ids,
-    bool enabled,
-  ) => _withEvidenceMutation(
-    () => _setSourcesEnabled(kind, ids, enabled),
+    bool enabled, {
+    List<BookSourceEntry>? reviewed,
+  }) => _withEvidenceMutation(
+    () => _setSourcesEnabled(kind, ids, enabled, reviewed: reviewed),
     sourceConfiguration: true,
   );
 

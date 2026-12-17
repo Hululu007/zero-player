@@ -191,7 +191,15 @@ class OnlineSpeechSession {
     try {
       final client = DocumentClient(books.client.network.http);
       final audio = await withoutDocumentRetries(
-        () => request.form == null
+        () => request.ssml != null
+            ? client.postText(
+                request.uri,
+                request.ssml!,
+                headers: {'Format': request.format!},
+                maxBytes: 1024 * 1024,
+                cancellation: active,
+              )
+            : request.form == null
             ? client.get(
                 request.uri,
                 maxBytes: 1024 * 1024,

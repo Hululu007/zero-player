@@ -5,18 +5,38 @@ import '../../../sources/domain/video_source.dart';
 import '../../domain/book.dart';
 import 'legado_request.dart';
 
-typedef LegadoSpeechRequest = ({Uri uri, Map<String, String>? form});
+typedef LegadoSpeechRequest = ({
+  Uri uri,
+  Map<String, String>? form,
+  String? ssml,
+  String? format,
+});
 typedef LegadoVoices = ({List<LegadoSpeechEngine> voices, int skipped});
 
 /// httpTTS is data. Never forward a login script, credentials, custom headers
 /// or arbitrary expressions from a third-party file to the speech endpoint.
 final class LegadoSpeechEngine {
-  LegadoSpeechEngine._(this.name, this.url, this.endpoint, this._form);
+  LegadoSpeechEngine._(
+    this.name,
+    this.url,
+    this.endpoint,
+    this._form, [
+    this._ssml,
+  ]);
+  final _SpeechMarkup? _ssml;
   final String name, url;
   final Uri endpoint;
   final String? _form;
-  String get id => stableId(url);
-  Map<String, String> toJson() => {'name': name, 'url': url};
+  String get id => stableId(_ssml == null ? url : url + _ssml.format);
+  Map<String, String> toJson() => {
+    'name': name,
+    'url': url,
+    if (_ssml != null)
+      'header': jsonEncode({
+        'Content-Type': 'text/plain',
+        'Format': _ssml.format,
+      }),
+  };
 
   static final _param = RegExp(r'\{\{([^{}]+)\}\}');
   static final _privateField = RegExp(
@@ -39,7 +59,6 @@ final class LegadoSpeechEngine {
           'loginUrl',
           'loginCheckJs',
           'loginUi',
-          'header',
           'jsLib',
         ].any((key) => (data[key] ?? '').toString().trim().isNotEmpty) ||
         RegExp(
@@ -71,6 +90,13 @@ final class LegadoSpeechEngine {
         throw invalid;
       }
     }
+    final header = data['header'];
+    if (header != null && header.toString().trim().isNotEmpty) {
+      if (form == null || address != base) throw invalid;
+      final markup = _SpeechMarkup.parse(header, form);
+      return LegadoSpeechEngine._(name, url, endpoint, null, markup);
+    }
+    if (form?.trimLeft().startsWith('<') == true) throw invalid;
     final params = '${address.substring(base.length)}&${form ?? ''}';
     final stripped = params.replaceAll(_param, '');
     if (_privateField.hasMatch(Uri.decodeComponent(params)) ||
@@ -91,6 +117,14 @@ final class LegadoSpeechEngine {
   LegadoSpeechRequest request(String text) {
     if (text.isEmpty || text.length > 64) {
       throw const FormatException('朗读片段长度无效');
+    }
+    if (_ssml != null) {
+      return (
+        uri: endpoint,
+        form: null,
+        ssml: _ssml.render(text),
+        format: _ssml.format,
+      );
     }
     String render(String template) =>
         template.replaceAllMapped(_param, (match) {
@@ -132,6 +166,8 @@ final class LegadoSpeechEngine {
     }
     return (
       uri: uri,
+      ssml: null,
+      format: null,
       form: _form == null ? null : Uri.splitQueryString(render(_form)),
     );
   }
@@ -155,3 +191,52 @@ Future<LegadoVoices> parseLegadoVoices(String input) => Isolate.run(() {
   }
   return (voices: voices.values.toList(), skipped: rows.length - voices.length);
 });
+
+/// The public voice collection uses an XML-escaping JS expression. Recognize
+/// only that expression and rebuild SSML locally from typed attribute values.
+final class _SpeechMarkup {
+  const _SpeechMarkup(this.voice, this.style, this.degree, this.format);
+  final String voice, style, degree, format;
+  static const _escape =
+      r"""{{String(speakText).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&apos;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}}""";
+  static final _template = RegExp(
+    r'^<speak xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="http://www.w3.org/2001/mstts" xmlns:emo="http://www.w3.org/2009/10/emotionml" version="1\.0+" xml:lang="zh-CN"> '
+    r'<voice name="(zh-CN-[a-zA-Z]{1,36}Neural)"> <mstts:express-as style="([a-zA-Z-]{1,32})" styledegree="([012]\.[0-9]{1,2})" *> '
+    r'<prosody rate="\{\{speakSpeed \+ 55\}\}%" pitch="0%" volume="\+100%"> '
+    '${RegExp.escape(_escape)}'
+    r' </prosody> </mstts:express-as> </voice> </speak>$',
+  );
+  factory _SpeechMarkup.parse(Object header, String template) {
+    const invalid = FormatException('不支持的在线朗读请求头或语音标记');
+    final map = header is String ? jsonDecode(header) : header;
+    if (map is! Map ||
+        map.keys.any(
+          (k) => !const {'Content-Type', 'Format', 'Authorization'}.contains(k),
+        ) ||
+        map['Content-Type'] != 'text/plain' ||
+        !const {null, 'Bearer '}.contains(map['Authorization']) ||
+        !const {
+          'audio-24khz-48kbitrate-mono-mp3',
+          'audio-48khz-192kbitrate-mono-mp3',
+        }.contains(map['Format'])) {
+      throw invalid;
+    }
+    final match = _template.firstMatch(
+      template.trim().replaceAll(RegExp(r'\s+'), ' '),
+    );
+    if (match == null || double.parse(match[3]!) > 2) throw invalid;
+    return _SpeechMarkup(
+      match[1]!,
+      match[2]!,
+      match[3]!,
+      map['Format'] as String,
+    );
+  }
+  String render(String sentence) {
+    final text = const HtmlEscape().convert(sentence);
+    return '<speak xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="http://www.w3.org/2001/mstts" version="1.0" xml:lang="zh-CN">'
+        '<voice name="$voice"><mstts:express-as style="$style" styledegree="$degree">'
+        '<prosody rate="60%" pitch="0%" volume="+100%">$text</prosody>'
+        '</mstts:express-as></voice></speak>';
+  }
+}

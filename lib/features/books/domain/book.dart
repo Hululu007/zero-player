@@ -495,7 +495,9 @@ final class Book {
     this.updatedLabel = '',
     this.rankLabel = '',
     this.documentFormat = '',
+    this.variables = const {},
   });
+  final Map<String, String> variables;
   final String sourceId, title, author, description, request, cover, category;
   final String wordCount, latestChapter, updatedLabel, rankLabel;
   final String documentFormat;
@@ -519,6 +521,7 @@ final class Book {
     if (updatedLabel.isNotEmpty) 'updatedLabel': updatedLabel,
     if (rankLabel.isNotEmpty) 'rankLabel': rankLabel,
     if (documentFormat.isNotEmpty) 'documentFormat': documentFormat,
+    if (variables.isNotEmpty) 'variables': variables,
     if (request.isNotEmpty) 'request': request,
   };
   factory Book.fromJson(Map data) => Book(
@@ -530,6 +533,7 @@ final class Book {
     description: bookLabel(data['description'], 4000),
     cover: data['cover'] as String? ?? '',
     category: bookLabel(data['category']),
+    variables: legadoVariables(data['variables']),
     request: data['request'] as String? ?? '',
     wordCount: bookLabel(data['wordCount']),
     latestChapter: bookLabel(data['latestChapter']),
@@ -548,6 +552,7 @@ final class Book {
     details.author.isEmpty ? author : details.author,
     uri,
     request: request,
+    variables: details.variables.isEmpty ? variables : details.variables,
     description: details.description.isEmpty
         ? description
         : details.description,
@@ -573,7 +578,34 @@ final class BookChapter {
     this.request = '',
     this.volume = '',
     this.nextChapterId,
+    this.variables = const {},
+    this.isVip = false,
+    this.isPaid = false,
+    this.updatedLabel = '',
+    this.index,
   });
+  final Map<String, String> variables;
+  final bool isVip, isPaid;
+  final String updatedLabel;
+  final int? index;
+  BookChapter forDownload({
+    int? position,
+    String? next,
+    bool keepBody = false,
+  }) => BookChapter(
+    title,
+    uri,
+    body: keepBody ? body : '',
+    request: request,
+    volume: volume,
+    variables: variables,
+    isVip: isVip,
+    isPaid: isPaid,
+    updatedLabel: updatedLabel,
+    index: position ?? index,
+    nextChapterId: next ?? nextChapterId,
+  );
+
   // Keep only the identity, never a second address supplied by a rule.
   final String? nextChapterId;
   final String title;
@@ -584,15 +616,25 @@ final class BookChapter {
   Map<String, Object?> toJson() => {
     'title': title,
     'url': uri.toString(),
+    if (variables.isNotEmpty) 'variables': variables,
     if (request.isNotEmpty) 'request': request,
     if (volume.isNotEmpty) 'volume': volume,
+    'index': ?index,
+    if (isVip) 'vip': true,
+    if (isPaid) 'paid': true,
+    if (updatedLabel.isNotEmpty) 'updated': updatedLabel,
     'nextChapterId': ?nextChapterId,
   };
   factory BookChapter.fromJson(Map data) => BookChapter(
     bookLabel(data['title']),
     Uri.parse(data['url'] as String),
+    variables: legadoVariables(data['variables']),
     request: data['request'] as String? ?? '',
     volume: bookLabel(data['volume']),
+    index: data['index'] as int?,
+    isVip: data['vip'] == true,
+    isPaid: data['paid'] == true,
+    updatedLabel: bookLabel(data['updated']),
     nextChapterId: data['nextChapterId'] as String?,
   );
 }
@@ -600,14 +642,7 @@ final class BookChapter {
 List<BookChapter> withChapterBoundaries(List<BookChapter> chapters) {
   for (var i = 0; i + 1 < chapters.length; i++) {
     final item = chapters[i];
-    chapters[i] = BookChapter(
-      item.title,
-      item.uri,
-      request: item.request,
-      body: item.body,
-      volume: item.volume,
-      nextChapterId: chapters[i + 1].id,
-    );
+    chapters[i] = item.forDownload(next: chapters[i + 1].id, keepBody: true);
   }
   return chapters;
 }

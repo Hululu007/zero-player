@@ -155,7 +155,10 @@ BookSourceImport parseBookSourceRecords(Iterable<Object?> records) {
       final version = source.updatedAt;
       final previous = versions[source.id];
       if (previous != null) duplicates++;
-      if (previous == null || version > previous) {
+      final wasDirect = sources[source.id]?.legado?.directOnly ?? false;
+      final direct = source.legado?.directOnly ?? false;
+      if (previous == null ||
+          (wasDirect != direct ? wasDirect : version > previous)) {
         versions[source.id] = version;
         sources[source.id] = source;
       }

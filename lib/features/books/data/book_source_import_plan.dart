@@ -98,6 +98,10 @@ final class BookSourceImportPlan {
             : BookSourceImportAction.insert,
       );
     }
+    if (source.legado?.directOnly == true &&
+        previous.source.legado?.directOnly != true) {
+      return _count(BookSourceImportAction.skip);
+    }
     if (knownUnsafeBookRule(previous.source) ||
         knownUnavailableBookRule(previous.source)) {
       final manualReplacement =

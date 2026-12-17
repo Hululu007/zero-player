@@ -21,7 +21,7 @@ bool bookSourceHasDynamicCode(BookSource source) {
   final executable = [
     legacy.search,
     ...legacy.categories.map((category) => category.address),
-    ...legacy.rules.values,
+    ...legacy.evaluationRules.values,
   ];
   for (final rule in executable) {
     if (_scriptMarker.hasMatch(rule) && _containsDynamicCode(rule)) {

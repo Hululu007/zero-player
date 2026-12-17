@@ -1,7 +1,10 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:enough_convert/gbk.dart';
 
+import '../../../../core/network/document_encoding.dart';
+import '../book_html.dart';
 import 'legado_script_budget.dart';
 import 'legado_script_stub.dart'
     if (dart.library.ui) 'legado_script_flutter.dart'
@@ -29,25 +32,85 @@ const java = (() => {
   __zpLegadoBindings = () => Object.entries(store).slice(0,64)
     .filter(([k,v]) => k.length <= 128 && ['string','number','boolean'].includes(typeof v)
       && String(v).length <= 4096).map(([k,v]) => [k,String(v)]);
+  let current = result;
+  const dateText = (value, pattern = 'yyyy/MM/dd HH:mm') => {
+    const d = new Date(Number(value));
+    if (!Number.isFinite(d.getTime())) return '';
+    const pad = n => String(n).padStart(2, '0');
+    const fields = {yyyy:d.getFullYear(),MM:pad(d.getMonth()+1),dd:pad(d.getDate()),
+      HH:pad(d.getHours()),mm:pad(d.getMinutes()),ss:pad(d.getSeconds())};
+    return String(pattern).replace(/yyyy|MM|dd|HH|mm|ss/g, k => fields[k]);
+  };
+  const list = items => {
+    Object.defineProperties(items, {
+      get:{value:i => items[i]}, size:{value:() => items.length},
+      first:{value:() => items[0]}, last:{value:() => items[items.length-1]},
+      toArray:{value:() => items.slice()}, isEmpty:{value:() => !items.length}
+    });
+    return items;
+  };
+  const inputOf = input => typeof input === 'boolean' ? current : input;
+  const getElements = (rule, input=current) =>
+    list(request('elements',String(rule),inputOf(input)));
+  // DOMs cross the isolate as bounded HTML strings. Read-only helpers
+  // route back to the same selector and size checks as native rules.
+  Object.defineProperties(String.prototype,{
+    attr:{value:function(name){return request('node',String(name),String(this))}},
+    text:{value:function(){return this.attr('text')}},
+    ownText:{value:function(){return this.attr('ownText')}},
+    html:{value:function(){return this.attr('html')}},
+    outerHtml:{value:function(){return String(this)}},
+    select:{value:function(rule){return getElements(rule,String(this))}},
+    selectFirst:{value:function(rule){return this.select(rule).first()}}
+  });
   return Object.freeze({
+    ajaxAll: urls => list(Array.from(urls).slice(0,3).map(url=>request('ajax',String(url)))),
+    connect: url => Object.freeze({body:()=>request('ajax',String(url))}),
     ajax: url => request('ajax', String(url)),
-    getString: (rule, input = result) => request('string', String(rule), input),
-    getStringList: (rule, input = result) => request('list', String(rule), input),
-    getElements: (rule, input = result) => request('elements', String(rule), input),
-    encodeURI: text => encodeURIComponent(String(text)),
+    getString: (rule, input = current) => request('string', String(rule), inputOf(input)),
+    getStringList: (rule, input = current) => list(request('list', String(rule), inputOf(input))),
+    getElements,
+    getElement: (rule,input=current) => getElements(rule,input).first() ?? null,
+    setContent: value => {current=value;return java;},
+    getContent: () => current,
+    getSource: () => source,
+    // The caller already fetched a fresh details page for preUpdateJs.
+    refreshTocUrl: () => '',
+    timeFormat: dateText,
+    timeFormatUTC: (value,pattern,offset=0) => dateText(Number(value)+
+        (new Date(Number(value)).getTimezoneOffset()+Number(offset)*60)*60000,pattern),
+    encodeURI: (text,charset) => charset && !/^utf-?8$/i.test(charset)
+      ? request('encode',String(text),String(charset)) : encodeURIComponent(String(text)),
+    decodeURI: text => decodeURIComponent(String(text).replace(/\+/g,' ')),
+    htmlFormat: text => request('plainText',String(text)),
+    md5Encode16: value => request('md5',String(value)).slice(8,24),
+    hexEncode: value => request('hexEncode',String(value)),
+    sha1Encode: value => request('sha1',String(value)),
+    sha256Encode: value => request('sha256',String(value)),
     base64Encode: value => request('base64Encode', String(value)),
     base64Decode: value => request('base64Decode', String(value)),
     hexDecodeToString: value => request('hexDecode', String(value)),
     md5Encode: value => request('md5', String(value)),
     put: (key, value) => (store[key] = value),
     get: key => store[key] ?? '',
-    log: () => {},
+    log: () => {}, toast: () => {}, longToast: () => {},
   });
 })();
+// No shared browser cookies are attached to source requests.
+const cookie = Object.freeze({removeCookie: () => ''});
+source.key = source.bookSourceUrl;
 const cache = Object.freeze({get: java.get, put: java.put});
 source.getVariable = () => java.get('source.variable');
 source.setVariable = value => java.put('source.variable', value);
 source.getKey = () => source.bookSourceUrl;
+source.getTag = () => source.bookSourceName;
+for(const target of [source,book,chapter]){
+  target.putVariable = java.put;
+  target.getVariable = key => java.get(key ?? 'source.variable');
+}
+book.getBookUrl = () => book.bookUrl;
+chapter.getTitle = () => chapter.title;
+chapter.getUrl = () => chapter.url;
 ''';
 
 Object? runLegadoScript(
@@ -123,12 +186,27 @@ Object? _result(
 ) {
   return switch (method) {
     'ajax' => documents[value] ?? (throw LegadoNeedsDocument(value)),
+    'node' ||
     'string' ||
     'list' ||
     'elements' when request.length == 3 => select(method, value, request[2]),
     'base64Encode' => base64Encode(utf8.encode(value)),
     'base64Decode' => utf8.decode(base64.decode(value), allowMalformed: true),
     'hexDecode' => _hex(value),
+    'encode'
+        when request.length == 3 &&
+            const {
+              'gbk',
+              'gb2312',
+              'gb18030',
+              'cp936',
+            }.contains(request[2].toString().toLowerCase()) =>
+      encodeDocumentComponent(value, gbk),
+    'plainText' => plainBookText(parseBookHtml(value)),
+    'hexEncode' =>
+      utf8.encode(value).map((b) => b.toRadixString(16).padLeft(2, '0')).join(),
+    'sha1' => sha1.convert(utf8.encode(value)).toString(),
+    'sha256' => sha256.convert(utf8.encode(value)).toString(),
     'md5' => md5.convert(utf8.encode(value)).toString(),
     _ => throw const FormatException('Legado 脚本辅助接口无效'),
   };

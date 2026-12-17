@@ -5,8 +5,21 @@ const _catalogPageSize = 120;
 extension _BookDetailCatalog on _BookDetailPageState {
   Widget _chapter(BookChapter chapter) {
     final task = _downloadTask;
+    final details = [
+      if (chapter.isPaid) '已购' else if (chapter.isVip) '会员章节',
+      if (chapter.updatedLabel.isNotEmpty &&
+          _books.policy.textAllowed(chapter.updatedLabel))
+        chapter.updatedLabel,
+    ];
     return ListTile(
       title: Text(chapter.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: details.isEmpty
+          ? null
+          : Text(
+              details.join(' · '),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
       selected: chapter.id == _last,
       onTap: _busy ? null : () => _open(chapter),
       trailing: _local || isRebuiltBookChapter(chapter)

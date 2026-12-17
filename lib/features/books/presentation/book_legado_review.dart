@@ -1,0 +1,150 @@
+part of 'book_sources_page.dart';
+
+List<String> legadoReviewReasons(BookSourceEntry entry) {
+  final source = entry.source;
+  if (source.kind != BookKind.text || source.legado == null) return const [];
+  return [
+    if (bookSourceHasHistoricalAmsiClue(source)) '首页曾触发系统防护提示',
+    if (bookSourceHasDynamicCode(source)) '规则会动态执行代码',
+    ...source.legado!.cautions,
+    if (entry.health.isNotEmpty && !entry.health.startsWith('可用')) '上次检测未通过',
+  ];
+}
+
+extension _LegadoSourceReview on _BookSourcesPageState {
+  Future<void> _probe(BookSource source) async {
+    final current = _entries.where((e) => e.source.id == source.id).firstOrNull;
+    if (current != null &&
+        !current.enabled &&
+        source.kind == BookKind.text &&
+        (await _chooseLegadoSources([current], probe: true)).isEmpty) {
+      return;
+    }
+    if (!mounted) return;
+    final query = source.format == BookFormat.feed
+        ? ''
+        : await _prompt('检测用书名', initial: source.sample);
+    if (!mounted || query == null) return;
+    await _run(() async {
+      final token = _token = CancellationToken();
+      setStateIfMounted(() {});
+      try {
+        await _services.books.probe(source, query, token);
+      } finally {
+        if (identical(token, _token)) setStateIfMounted(() => _token = null);
+      }
+    }, protected: true);
+  }
+
+  Future<List<BookSourceEntry>> _chooseLegadoSources(
+    List<BookSourceEntry> entries, {
+    bool probe = false,
+  }) async {
+    final warnings = <BookSourceEntry, List<String>>{};
+    for (final entry in entries) {
+      final reasons = legadoReviewReasons(entry);
+      if (reasons.isNotEmpty) warnings[entry] = reasons;
+    }
+    if (warnings.isEmpty) return entries;
+    final items = warnings.keys.toList();
+    final single = entries.length == 1;
+    final chosen = entries
+        .where((e) => single || !warnings.containsKey(e))
+        .toSet();
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+        builder: (context, refresh) => ListenableBuilder(
+          listenable: Listenable.merge([
+            _services.contentPolicy,
+            _services.books.sourceRiskChanges,
+          ]),
+          builder: (context, _) {
+            final valid = entries.every(_services.books.sourceEntryAllowed);
+            final all = chosen.length == entries.length;
+            Widget row(BookSourceEntry entry) {
+              final title = Text(entry.source.name);
+              final detail = Text(
+                [entry.source.endpoint.host, ...warnings[entry]!].join('\n'),
+              );
+              return single
+                  ? ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: title,
+                      subtitle: detail,
+                    )
+                  : CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: title,
+                      subtitle: detail,
+                      value: chosen.contains(entry),
+                      onChanged: (v) => refresh(() {
+                        if (v == true) {
+                          chosen.add(entry);
+                        } else {
+                          chosen.remove(entry);
+                        }
+                      }),
+                    );
+            }
+
+            return AlertDialog(
+              title: Text(probe ? '检测前请确认' : '启用前请确认'),
+              content: !valid
+                  ? const Text('渠道权限已变化，请返回列表重新选择。')
+                  : SizedBox(
+                      width: 460,
+                      child: single
+                          ? SingleChildScrollView(child: row(items.single))
+                          : Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  '有 ${items.length} 个渠道需要确认，默认跳过。其他 ${entries.length - items.length} 个渠道会一起启用。',
+                                ),
+                                TextButton(
+                                  onPressed: () => refresh(() {
+                                    if (all) {
+                                      chosen.removeAll(items);
+                                    } else {
+                                      chosen.addAll(items);
+                                    }
+                                  }),
+                                  child: Text(all ? '跳过这些渠道' : '全选这些渠道'),
+                                ),
+                                Flexible(
+                                  child: ListView.builder(
+                                    shrinkWrap: true,
+                                    itemCount: items.length,
+                                    itemBuilder: (_, i) => row(items[i]),
+                                  ),
+                                ),
+                              ],
+                            ),
+                    ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialog, false),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  onPressed: !valid || chosen.isEmpty
+                      ? null
+                      : () => Navigator.pop(dialog, true),
+                  child: Text(
+                    probe
+                        ? '仅检测一次'
+                        : single
+                        ? '确认启用'
+                        : '启用 ${chosen.length} 个渠道',
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+    return approved == true && mounted ? chosen.toList() : const [];
+  }
+}
