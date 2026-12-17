@@ -1371,6 +1371,7 @@ final class LegadoBookClient {
       token,
       maxBytes: maxBytes,
       allowResources: allowRedirects,
+      chapterPage: chapterPage,
       contentScript: chapterPage ? source.legado!.rules['contentWebJs'] : null,
       allowed: allowed,
       requestGuard: requestGuard,

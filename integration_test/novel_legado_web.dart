@@ -22,6 +22,160 @@ BookSource _webSource() {
 
 void _webPages() {
   testWidgets(
+    'approved resource matches and injected scripts preserve offline text and request order',
+    (_) async {
+      final temp = await VerifiedTempDirectory.create('legado-resources-');
+      const host = 'catalogue.fixture.example';
+      const link = r"a@href##$##,{'webView':true}";
+      final source = parseBookSourceRecord({
+        'bookSourceName': '网页资源',
+        'bookSourceUrl': 'https://$host',
+        'searchUrl': '/search?q={{key}},{"webView":true}',
+        'ruleSearch': {'bookList': 'li', 'name': 'a@text', 'bookUrl': 'a@href'},
+        'ruleToc': {
+          'chapterList': 'li',
+          'chapterName': 'a@text',
+          'chapterUrl': link,
+        },
+        'ruleContent': {
+          'content': '@js:java.ajax(result)',
+          'sourceRegex':
+              r'(?i)https://catalogue\.fixture\.example/files/\d+\.txt',
+        },
+      });
+      try {
+        await HttpOverrides.runWithHttpOverrides(
+          () => withPublicationCatalogue(
+            (site) async {
+              final app = AppServices.scoped(
+                temp.directory,
+                AppDatabase.memory(),
+              );
+              try {
+                await app.settings.load();
+                await app.supervision.load();
+                final repo = app.books;
+                const kind = BookKind.text;
+                final token = CancellationToken();
+                await repo.importSources([source]);
+                await repo.setSourcesEnabled(
+                  kind,
+                  {source.id},
+                  true,
+                  reviewed: [(await repo.sourceEntry(kind, source.id))!],
+                );
+                final errors = <String>[];
+                final books = (await repo.find(
+                  kind,
+                  '秋风',
+                  token,
+                  sourceId: source.id,
+                  onSourceFailure: (_, error) => errors.add('$error'),
+                )).books;
+                expect(books, hasLength(1), reason: '$errors ${site.requests}');
+                final book = books.single;
+                final chapters = await repo.chapters(book, token);
+                expect(chapters, hasLength(3));
+                for (final chapter in chapters) {
+                  await repo.download(book, chapter, token);
+                }
+                final count = site.requests.length;
+                for (var i = 0; i < 3; i++) {
+                  expect(
+                    (await repo.offlineText(book, chapters[i], token)).body,
+                    '正文${i + 1}',
+                  );
+                }
+                expect(site.requests, hasLength(count));
+                expect(site.requests.map((uri) => uri.path), [
+                  '/search',
+                  '/list.js',
+                  '/book',
+                  '/one',
+                  '/files/1.txt',
+                  '/two',
+                  '/files/2.txt',
+                  '/three',
+                  '/helper.js',
+                  '/files/3.txt',
+                ]);
+              } finally {
+                await app.close();
+              }
+            },
+            respond: (req) async {
+              req.response.headers.contentType = ContentType.html;
+              req.response.write(switch (req.uri.path) {
+                '/search' =>
+                  '''<main></main><script>
+            setTimeout(()=>{
+              const x=document.createElement('script');
+              x.onload=()=>document.querySelector('main').innerHTML=window.rows;
+              x.src='/list.js';document.head.appendChild(x);
+            },30);
+          </script>''',
+                '/list.js' =>
+                  '''window.rows='<li><a href="/book">秋风</a></li>';''',
+                '/book' =>
+                  '<li><a href="/one">第一章</a></li><li><a href="/two">第二章</a></li><li><a href="/three">第三章</a></li>',
+                '/one' =>
+                  '''<a href="/files/0.txt">普通链接</a>
+            <img src="https://unconfirmed.example/files/0.txt">
+            <img src="/files/7.txt.bak"><img src="/files/1.txt">
+            <script src="/unused.js"></script>''',
+                '/two' =>
+                  '''<script>fetch('/files/2.txt')</script>
+            <script src="/unused.js"></script>''',
+                '/three' =>
+                  '''<script>document.write('<scr'+'ipt src="/helper.js"></scr'+'ipt>')</script>''',
+                '/helper.js' =>
+                  '''const image=new Image();image.src='/files/3.txt';''',
+                '/files/1.txt' => '正文1',
+                '/files/2.txt' => '正文2',
+                '/files/3.txt' => '正文3',
+                _ => 'unexpected',
+              });
+              await req.response.close();
+            },
+          ),
+          _LocalNetwork(),
+        );
+      } finally {
+        await temp.delete();
+      }
+    },
+  );
+
+  testWidgets('resource webJs fires once and can trigger a delayed request', (
+    _,
+  ) async {
+    final source = _webSource();
+    Future<LegadoPage> capture(String js) => runLegadoJob(
+      LegadoJob(
+        source,
+        source.endpoint,
+        LegadoOperation.renderPage,
+        input: '''<button id="read">加载</button><script>
+          let clicks=0;
+          document.querySelector('#read').addEventListener('click',event=>{
+            event.preventDefault();
+            clicks++;
+            setTimeout(()=>{if(clicks===1)fetch('/files/4.txt');},450);
+          });
+        </script>''',
+        web: LegadoWebOptions(js, 50, sourceRegex: r'.*/files/\d+\.txt'),
+      ),
+      CancellationToken(),
+    );
+    final result = await capture("document.querySelector('#read').click()");
+    expect(result.links, ['https://catalogue.fixture.example/files/4.txt']);
+    await expectLater(
+      capture("'/files/4.txt'"),
+      throwsA(isA<FormatException>()),
+    );
+  });
+
+  testWidgets(
     'scripted pages use isolated DOM, controlled timers and extraction',
     (_) async {
       final source = _webSource();
@@ -50,6 +204,15 @@ void _webPages() {
       const extract = "document.getElementById('box').textContent";
       expect(await render(extract, 0), '标题就绪完成');
       expect(await render(extract, 250), '标题就绪完成延迟');
+      expect(
+        await render("($extract).endsWith('延迟')?$extract:null", 0),
+        '标题就绪完成延迟',
+      );
+      expect(
+        await render("({chapter:1,title:document.title})", 0),
+        '{"chapter":1,"title":""}',
+      );
+      await expectLater(render('null', 0), throwsA(isA<FormatException>()));
       expect(
         await render(
           "[typeof sendMessage,typeof java,typeof process,document.cookie,location.hostname].join('|')",

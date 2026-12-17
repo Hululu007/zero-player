@@ -3,7 +3,10 @@ import 'dart:convert';
 /// Rendering options travel with saved requests but do not change the
 /// identity of an HTTP resource already present on a shelf or in a queue.
 final class LegadoWebOptions {
-  const LegadoWebOptions(this.script, this.delayMs);
+  const LegadoWebOptions(this.script, this.delayMs, {this.sourceRegex = ''});
+
+  // Set only by the reviewed chapter renderer, never by URL options.
+  final String sourceRegex;
   final String script;
   final int delayMs;
 

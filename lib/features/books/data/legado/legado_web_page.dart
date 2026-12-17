@@ -1,10 +1,12 @@
 import 'dart:convert';
+import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 
 import '../../domain/legado_web_options.dart';
 import 'legado_script_stub.dart'
     if (dart.library.ui) 'legado_script_flutter.dart'
     as engine;
+import 'legado_rules.dart' show legadoRegex;
 import 'legado_web_bridge.dart';
 import 'legado_web_dom.dart';
 
@@ -17,48 +19,29 @@ String renderLegadoPage(
   Map<String, String> resources,
 ) {
   final doc = html.parse(raw);
-  final bridge = LegadoPageDom(uri, doc, resources);
-  final scripts = <({int id, String code})>[];
-  var size = 0;
-  final deferred = <({int id, String code})>[];
-  for (final tag in doc.querySelectorAll('script')) {
-    final type = (tag.attributes['type'] ?? '')
-        .split(';')
-        .first
-        .trim()
-        .toLowerCase();
-    if (!const {
-      '',
-      'text/javascript',
-      'application/javascript',
-      'application/ecmascript',
-      'text/ecmascript',
-    }.contains(type)) {
-      continue;
-    }
-    final address = tag.attributes['src']?.trim() ?? '';
-    final text = address.isEmpty ? tag.text : bridge.resource(address) ?? '';
-    if (text.trim().isEmpty) continue;
-    size += text.length;
-    if (scripts.length + deferred.length >= 48 || size > 2 * 1024 * 1024) {
-      throw const FormatException('页面脚本超过限制');
-    }
-    final script = (id: bridge.handle(tag), code: text);
-    if (address.isNotEmpty && tag.attributes.containsKey('defer')) {
-      deferred.add(script);
-    } else {
-      scripts.add(script);
-    }
-  }
-  scripts.addAll(deferred);
+  final pattern = options.sourceRegex.trim();
+  if (pattern.length > 4096) throw const FormatException('章节资源匹配规则过长');
+  final bridge = LegadoPageDom(
+    uri,
+    doc,
+    resources,
+    pattern: pattern.isEmpty ? null : legadoRegex(pattern, whole: true),
+  );
+  final tags = doc.querySelectorAll(
+    pattern.isEmpty ? 'script' : LegadoPageDom.resourceSelector,
+  );
   final load = doc.body?.attributes['onload'];
-  if (load != null && load.isNotEmpty) {
-    scripts.add((
-      id: 0,
-      code: 'addEventListener("load",function(event){\n$load\n})',
-    ));
+  final extraction = options.script;
+  if (load == null &&
+      extraction.isEmpty &&
+      !tags.any((e) => e.localName == 'script')) {
+    if (pattern.isEmpty) return raw;
+    for (final tag in tags) {
+      bridge.observe(tag);
+    }
+    throw const FormatException('没有找到匹配的章节资源');
   }
-  if (scripts.isEmpty && options.script.isEmpty) return raw;
+  final scripts = _PageScripts(bridge, tags, load);
   final location = jsonEncode({
     'href': uri.toString(),
     'origin': uri.origin,
@@ -77,9 +60,10 @@ String renderLegadoPage(
   try {
     result = engine.evaluateLegadoPage(
       'const __zpLocation=$location;\n$legadoPageBridge',
-      scripts,
-      options.script,
+      scripts.steps,
+      extraction,
       delay + 100,
+      pattern.isNotEmpty,
       bridge.call,
       () => bridge.failure != null,
     );
@@ -88,8 +72,95 @@ String renderLegadoPage(
     rethrow;
   }
   if (bridge.failure case final Object error) throw error;
+  if (pattern.isNotEmpty) throw const FormatException('没有找到匹配的章节资源');
   if (result != null) return result;
   if (!bridge.changed) return raw;
   bridge.budget.checkNode(doc);
   return doc.documentElement?.outerHtml ?? raw;
+}
+
+typedef _Step = ({int id, String code, bool external});
+
+/// Resolve external scripts when their turn arrives. In particular, an
+/// earlier inline script can find the requested resource before later tags.
+/// A script inserted by a callback runs before the next timer is advanced.
+final class _PageScripts {
+  _PageScripts(this.bridge, this.initial, this.load);
+  final LegadoPageDom bridge;
+  final List<dom.Element> initial;
+  final String? load;
+  bool _first = true;
+  int _size = 0, _count = 0;
+
+  _Step? _step(dom.Element tag) {
+    if (!bridge.attached(tag)) return null;
+    if (tag.localName != 'script') {
+      bridge.observe(tag);
+      return null;
+    }
+    if (!bridge.started.add(tag)) return null;
+    final type = (tag.attributes['type'] ?? '')
+        .split(';')
+        .first
+        .trim()
+        .toLowerCase();
+    if (!const {
+      '',
+      'text/javascript',
+      'application/javascript',
+      'application/ecmascript',
+      'text/ecmascript',
+    }.contains(type)) {
+      return null;
+    }
+    final address = tag.attributes['src']?.trim() ?? '';
+    final code = address.isEmpty ? tag.text : bridge.resource(address) ?? '';
+    if (address.isEmpty && code.trim().isEmpty) return null;
+    _size += code.length;
+    if (++_count > 48 || _size > 2 * 1024 * 1024) {
+      throw const FormatException('页面脚本超过限制');
+    }
+    return (id: bridge.handle(tag), code: code, external: address.isNotEmpty);
+  }
+
+  Iterable<_Step> _inserted() sync* {
+    while (bridge.injected.isNotEmpty) {
+      final step = _step(bridge.injected.removeFirst());
+      if (step != null) yield step;
+    }
+  }
+
+  Iterable<_Step> steps() sync* {
+    try {
+      if (_first) {
+        _first = false;
+        final deferred = <_Step>[];
+        for (final tag in initial) {
+          final step = _step(tag);
+          if (step == null) continue;
+          if (step.external && tag.attributes.containsKey('defer')) {
+            deferred.add(step);
+          } else {
+            yield step;
+            yield* _inserted();
+          }
+        }
+        for (final step in deferred) {
+          yield step;
+          yield* _inserted();
+        }
+        if (load != null && load!.isNotEmpty) {
+          yield (
+            id: 0,
+            code: 'addEventListener("load",function(event){\n$load\n})',
+            external: false,
+          );
+        }
+      }
+      yield* _inserted();
+    } on Object catch (error) {
+      bridge.failure ??= error;
+      rethrow;
+    }
+  }
 }

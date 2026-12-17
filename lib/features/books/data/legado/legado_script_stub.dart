@@ -9,9 +9,10 @@ Future<String> legadoHanTable(bool traditional) async => '';
 
 String? evaluateLegadoPage(
   String setup,
-  List<({int id, String code})> scripts,
+  Iterable<({int id, String code, bool external})> Function() scripts,
   String extract,
   int delay,
+  bool watchResources,
   String Function(Object?) handle,
   bool Function() failed,
 ) => throw const FormatException('动态页面需要应用中的 QuickJS 引擎');

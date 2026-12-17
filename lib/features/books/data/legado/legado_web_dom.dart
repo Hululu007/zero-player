@@ -1,14 +1,21 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 
+import '../../domain/book.dart';
 import 'legado_script.dart';
 import 'legado_script_budget.dart';
+
+final class LegadoResourceMatch implements Exception {
+  const LegadoResourceMatch(this.url);
+  final String url;
+}
 
 /// Handles only a disposable HTML tree. No app state, credentials or platform
 /// objects are exposed to scripts. Handles are valid for this render only.
 final class LegadoPageDom {
-  LegadoPageDom(this.base, this.document, this.resources) {
+  LegadoPageDom(this.base, this.document, this.resources, {this.pattern}) {
     budget.checkNode(document);
     handle(document);
   }
@@ -17,6 +24,97 @@ final class LegadoPageDom {
   final Uri base;
   final dom.Document document;
   final Map<String, String> resources;
+  final RegExp? pattern;
+  final injected = Queue<dom.Element>();
+  final started = Set<dom.Element>.identity();
+  int _candidateCount = 0;
+
+  bool attached(dom.Node node) {
+    dom.Node? parent = node;
+    for (var i = 0; i <= LegadoScriptBudget.maxDepth && parent != null; i++) {
+      if (identical(parent, document)) return true;
+      parent = parent.parentNode;
+    }
+    return false;
+  }
+
+  void _match(Uri uri) {
+    final expression = pattern;
+    if (expression == null || uri.toString().length > 2048) return;
+    if (++_candidateCount > 4096) throw const FormatException('动态页面资源过多');
+    final url = uri.toString();
+    if (expression.matchAsPrefix(url) != null &&
+        legadoUserPage(base, base, url) == uri) {
+      throw LegadoResourceMatch(url);
+    }
+  }
+
+  // Passive elements are observed, never downloaded by this bridge.
+  void observe(dom.Element element) {
+    if (pattern == null) return;
+    final key = switch (element.localName) {
+      'img' ||
+      'video' ||
+      'audio' ||
+      'source' ||
+      'track' ||
+      'embed' ||
+      'iframe' => 'src',
+      'link'
+          when const {
+            'stylesheet',
+            'preload',
+            'modulepreload',
+            'icon',
+          }.contains(element.attributes['rel']?.toLowerCase()) =>
+        'href',
+      'object' => 'data',
+      _ => null,
+    };
+    if (key == null) return;
+    final address = element.attributes[key]?.trim();
+    if (address == null || address.isEmpty || address.length > 4096) return;
+    final Uri uri;
+    try {
+      uri = base.resolve(address).removeFragment();
+    } on FormatException {
+      return;
+    }
+    if (uri != base &&
+        uri.scheme == 'https' &&
+        uri.hasAuthority &&
+        uri.userInfo.isEmpty &&
+        uri.origin == base.origin) {
+      _match(uri);
+    }
+  }
+
+  void _added(dom.Node node, {required bool scripts}) {
+    if (node is! dom.Element || !attached(node)) return;
+    void consider(dom.Element tag) {
+      if (tag.localName == 'script' && scripts) {
+        if (!started.contains(tag) &&
+            ((tag.attributes['src'] ?? '').isNotEmpty || tag.text.isNotEmpty)) {
+          if (injected.length >= 48) throw const FormatException('动态脚本过多');
+          injected.add(tag);
+        }
+      } else {
+        observe(tag);
+      }
+    }
+
+    consider(node);
+    if (pattern != null || scripts) {
+      for (final tag in node.querySelectorAll(
+        pattern == null ? 'script' : resourceSelector,
+      )) {
+        consider(tag);
+      }
+    }
+  }
+
+  static const resourceSelector =
+      'script,img,video,audio,source,track,embed,iframe,link,object';
   final budget = LegadoScriptBudget();
   final _nodes = <dom.Node>[];
   final _handles = Map<dom.Node, int>.identity();
@@ -85,6 +183,7 @@ final class LegadoPageDom {
         canonical(uri) == canonical(base)) {
       return null;
     }
+    _match(uri);
     final key = uri.toString();
     // Ignore further optional scripts once the per-page limit is reached.
     if (resources.containsKey(key)) return resources[key];
@@ -163,11 +262,23 @@ final class LegadoPageDom {
           el?.attributes.remove(key);
         } else if (value is String) {
           el?.attributes[key] = value;
+          if (el != null &&
+              const {'src', 'href', 'rel', 'data'}.contains(key)) {
+            if (el.localName == 'img') {
+              observe(el);
+            } else if (el.localName == 'script') {
+              _added(el, scripts: true);
+            } else if (pattern != null && attached(el)) {
+              observe(el);
+            }
+          }
         }
       case 'putText':
         node.text = key;
+        if (el?.localName == 'script') _added(node, scripts: true);
       case 'putHtml':
         el?.innerHtml = key;
+        if (pattern != null) _added(node, scripts: false);
       case 'remove':
         if (node != document) node.remove();
       case 'insert':
@@ -176,6 +287,7 @@ final class LegadoPageDom {
         final before = value == null ? null : _node(value);
         if (before != null && before.parentNode != el) return false;
         _insert(el, child, before);
+        _added(child, scripts: true);
       case 'write':
         final target = el?.parentNode;
         final parent = target is dom.Element && target.localName != 'head'
@@ -189,6 +301,7 @@ final class LegadoPageDom {
         budget.checkNode(fragment);
         for (final item in fragment.nodes.toList()) {
           _insert(parent, item, parent == target ? el : null);
+          _added(item, scripts: true);
         }
       case 'adjacent':
         if (el == null || value is! String) return false;
@@ -208,6 +321,7 @@ final class LegadoPageDom {
         budget.checkNode(fragment);
         for (final item in fragment.nodes.toList()) {
           _insert(parent, item, before);
+          if (pattern != null) _added(item, scripts: false);
         }
       default:
         throw const FormatException('不支持该动态页面操作');

@@ -824,13 +824,13 @@ final class LegadoRules {
       if (patterns.length > 8) throw const FormatException('正则规则层数超过限制');
       var inputText = sourceText;
       for (final pattern in patterns.take(patterns.length - 1)) {
-        inputText = _regex(pattern)
+        inputText = legadoRegex(pattern)
             .allMatches(inputText)
             .take(listLimit)
             .map((match) => match[0]!)
             .join();
       }
-      final matches = _regex(
+      final matches = legadoRegex(
         patterns.last,
       ).allMatches(inputText).take(list ? listLimit : _fieldLimit);
       return list ? matches : matches.map((match) => match[0]);
@@ -1152,13 +1152,16 @@ String _javaCharacterClasses(String pattern) {
   return out.toString();
 }
 
-RegExp _regex(String expression) {
+RegExp legadoRegex(String expression, {bool whole = false}) {
   final flags = RegExp(r'^\(\?([ims]+)\)').firstMatch(expression);
   final enabled = flags?[1] ?? '';
   final body = flags == null ? expression : expression.substring(flags.end);
   final normalized = _javaCharacterClasses(body);
   return RegExp(
-    normalized,
+    whole
+        ? '(?:$normalized)'
+              r'(?![\s\S])'
+        : normalized,
     unicode: normalized.contains(r'\p{') || normalized.contains(r'\P{'),
     caseSensitive: !enabled.contains('i'),
     multiLine: enabled.contains('m'),
@@ -1172,7 +1175,7 @@ String _replace(
   String substitution,
   bool first,
 ) {
-  final pattern = _regex(expression);
+  final pattern = legadoRegex(expression);
   String replacement(Match match) =>
       substitution.replaceAllMapped(RegExp(r'\$\$|\$(\d{1,2})'), (group) {
         if (group[1] == null) return r'$';

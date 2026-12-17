@@ -22,7 +22,7 @@ const __zpPage = (()=>{
   };
   const off=function(name,fn){events.get(this)?.get(name)?.delete(fn);};
   const emit=(target,name)=>{
-    const event={type:name,target,currentTarget:target};
+    const event={type:name,target,currentTarget:target,preventDefault(){},stopPropagation(){}};
     const list=[...(events.get(target)?.get(name) ?? []),target['on'+name]];
     for (const fn of list) {
       if(typeof fn==='function') {try{fn.call(target,event);}catch(_){}}
@@ -66,6 +66,7 @@ const __zpPage = (()=>{
       insertBefore(child,ref){run('insert',ids.get(child),ids.get(ref));return child;},
       insertAdjacentHTML(position,html){run('adjacent',String(position).toLowerCase(),String(html));},
       remove(){run('remove');},
+      click(){emit(this,'click');},
       addEventListener:listen,removeEventListener:off,
       style:Object.create(null)
     };
@@ -149,6 +150,12 @@ const __zpPage = (()=>{
   Object.assign(globalThis,{
     window:globalThis, self:globalThis,top:globalThis,parent:globalThis,
     console:{log:noop,warn:noop,error:noop,info:noop,debug:noop},
+    Image:function(width,height){
+      const image=doc.createElement('img');
+      if(width!=null)image.setAttribute('width',width);
+      if(height!=null)image.setAttribute('height',height);
+      return image;
+    },
     document:doc,location:loc,navigator:Object.freeze({language:'zh-CN',userAgent:'Mozilla/5.0'}),
     setTimeout:later,clearTimeout:clear,setInterval:later,clearInterval:clear,
     requestAnimationFrame:fn=>later(fn,16,time+16),
@@ -161,6 +168,12 @@ const __zpPage = (()=>{
   });
   return Object.freeze({
     enter(id){active=id;},
+    leave(){active=null;},
+    loaded(id,success){
+      active=null;
+      const el=wrap(id);
+      if(el)emit(el,success?'load':'error');
+    },
     finish(){
       active=null;
       ready='interactive';emit(doc,'DOMContentLoaded');emit(globalThis,'DOMContentLoaded');
@@ -171,7 +184,7 @@ const __zpPage = (()=>{
       for(const [id,task] of timers){
         if(task.at<=limit && (!next||next.task.at>task.at))next={id,task};
       }
-      if(!next)return false;
+      if(!next){time=Math.max(limit,time);return false;}
       timers.delete(next.id);time=next.task.at;
       try{next.task.fn(...next.task.args);}catch(_){}
       return true;

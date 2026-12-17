@@ -86,6 +86,19 @@ BookSource importLegadoBook(Map raw, {bool stageSearchSites = false}) {
   final rules = _oldBookRules(raw)
     ..removeWhere((_, rule) => rule.isEmpty)
     ..addAll(modern);
+  // sourceRegex belongs to the chapter WebView only. In older exports the
+  // same field sometimes contains a CSS selector on a plain HTTP source.
+  final resource = _text(_map(raw['ruleContent'])['sourceRegex']);
+  if (kind == 'text' &&
+      resource.isNotEmpty &&
+      [
+        rules['chapterUrl'] ?? '',
+        rules['nextContent'] ?? '',
+        if ((rules['chapters'] ?? '').isEmpty) rules['searchLink'] ?? '',
+        _text(raw['jsLib']),
+      ].any(LegadoSource.declaresWebView)) {
+    chapterFields['sourceRegex'] = resource;
+  }
   final index = kind == 'text' && LegadoSource.hasFileIndex(rules);
   final webFile =
       file ||

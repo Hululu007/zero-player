@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart' show rootBundle;
@@ -77,9 +78,10 @@ QuickJsRuntime2 _newRuntime() {
 
 String? evaluateLegadoPage(
   String setup,
-  List<({int id, String code})> scripts,
+  Iterable<({int id, String code, bool external})> Function() scripts,
   String extract,
   int delay,
+  bool watchResources,
   String Function(Object?) handle,
   bool Function() failed,
 ) {
@@ -107,35 +109,84 @@ String? evaluateLegadoPage(
     if (runtime.evaluate(setup).isError) {
       throw const FormatException('动态页面初始化失败');
     }
-    for (final step in scripts) {
-      check();
-      if (runtime.evaluate('__zpPage.enter(${step.id})').isError) {
-        throw const FormatException('无法定位页面脚本');
+    void execute() {
+      for (final step in scripts()) {
+        check();
+        if (runtime.evaluate('__zpPage.enter(${step.id})').isError) {
+          throw const FormatException('无法定位页面脚本');
+        }
+        final ran = runtime.evaluate('${step.code}\n;void 0');
+        // A missing optional library may break an analytics script. Keep
+        // executing independent scripts, but never ignore a resource limit.
+        if (ran.isError &&
+            !RegExp(
+              '^(Reference|Type|Syntax)Error',
+            ).hasMatch(ran.stringResult)) {
+          throw const FormatException('动态页面脚本执行失败');
+        }
+        if (runtime.evaluate('__zpPage.leave()').isError) {
+          throw const FormatException('页面脚本未能结束');
+        }
+        drain();
+        if (step.external) {
+          final success = step.code.isNotEmpty && !ran.isError;
+          if (runtime
+              .evaluate('__zpPage.loaded(${step.id},$success)')
+              .isError) {
+            throw const FormatException('无法处理页面脚本加载事件');
+          }
+          drain();
+        }
       }
-      final ran = runtime.evaluate('${step.code}\n;void 0');
-      // A missing optional library may break an analytics script. Keep
-      // executing independent scripts, but never ignore a resource limit.
-      if (ran.isError &&
-          !RegExp('^(Reference|Type|Syntax)Error').hasMatch(ran.stringResult)) {
-        throw const FormatException('动态页面脚本执行失败');
-      }
-      drain();
     }
+
+    execute();
     if (runtime.evaluate('__zpPage.finish()').isError) {
       throw const FormatException('动态页面事件处理失败');
     }
     drain();
-    for (var i = 0; i < 128; i++) {
-      if (runtime.evaluateJson('__zpPage.advance($delay)') != true) break;
-      drain();
+    execute();
+    void advance(int limit) {
+      for (var i = 0; i < 128; i++) {
+        if (runtime.evaluateJson('__zpPage.advance($limit)') != true) break;
+        drain();
+        execute();
+      }
+      check();
+    }
+
+    advance(delay);
+    if (watchResources) {
+      // BackstageWebView loads this script once to start a request. A
+      // resource event, not the script's return value, completes the page.
+      if (extract.isNotEmpty) {
+        final ran = runtime.evaluate('$extract\n;void 0');
+        drain();
+        execute();
+        if (ran.isError) throw const FormatException('章节资源触发脚本执行失败');
+      }
+      advance(delay + 10000);
+      return null;
     }
     if (extract.isEmpty) return null;
-    final value = runtime.evaluateJson(extract);
-    check();
-    if (value is! String || value.trim().isEmpty) {
-      throw const FormatException('动态页面提取结果为空');
+    // Legado polls an expression that initially returns null while the page
+    // loads. Advance virtual time only. All retries share the same budgets.
+    var at = delay;
+    for (var retry = 0; retry <= 31; retry++) {
+      final value = runtime.evaluateJson(extract);
+      drain();
+      execute();
+      if (value != null) {
+        final text = value is String ? value : jsonEncode(value);
+        if (text.trim().isEmpty) break;
+        return text;
+      }
+      if (retry < 31) {
+        at += (retry + 1).clamp(1, 5) * 200;
+        advance(at);
+      }
     }
-    return value;
+    throw const FormatException('动态页面提取结果为空');
   } on FormatException {
     rethrow;
   } on Object {

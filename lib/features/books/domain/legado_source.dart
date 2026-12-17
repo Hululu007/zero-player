@@ -86,7 +86,7 @@ final class LegadoSource {
       categories = readCategories(data['explore']),
       enabledExplore = data['enabledExplore'] != false,
       bookUrlPattern = _string(data['bookUrlPattern'], 4096),
-      chapterFields = _strings(data['chapterFields'], 8, 64 * 1024),
+      chapterFields = _strings(data['chapterFields'], 9, 64 * 1024),
       rules = _strings(data['rules'], 48, 64 * 1024),
       headers = _strings(data['headers'], 8, 1024),
       headerScript = _publicHeaderScript(data['headerScript']) {
@@ -369,12 +369,19 @@ final class LegadoSource {
   late final bool callsWebView = _code.any(
     RegExp(r'\bjava\s*\.\s*webView\s*\(').hasMatch,
   );
+  static bool declaresWebView(String value) =>
+      _web.hasMatch(value.replaceAll(r'\"', '"').replaceAll(r"\'", "'"));
+
+  String get chapterResourcePattern => chapterFields['sourceRegex'] ?? '';
+
   late final bool requestsRendering =
       callsWebView ||
-      [search, ...explore, ...evaluationRules.values, library].any(
-        (value) =>
-            _web.hasMatch(value.replaceAll(r'\"', '"').replaceAll(r"\'", "'")),
-      );
+      [
+        search,
+        ...explore,
+        ...evaluationRules.values,
+        library,
+      ].any(declaresWebView);
 
   late final List<String> cautions = List.unmodifiable(_cautions());
   Iterable<String> _cautions() sync* {
@@ -396,6 +403,9 @@ final class LegadoSource {
     }
     if (usesFonts) {
       yield '脚本可读取内嵌或本站的 TrueType 字体，用字形匹配还原正文。单份最多 1 MiB，匹配结果可能有误';
+    }
+    if (requestsRendering && chapterResourcePattern.isNotEmpty) {
+      yield '章节网页可把符合规则的本站公开资源地址交给正文脚本';
     }
     if (usesZip) {
       yield '脚本可读取本站 ZIP 中的指定文件。压缩包最多 1 MiB，条目只在内存解压，不执行其中的文件';

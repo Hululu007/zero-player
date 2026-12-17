@@ -10,6 +10,7 @@ import '../../domain/book.dart';
 import '../../domain/legado_source.dart';
 import '../../domain/legado_web_options.dart';
 import 'legado_web_page.dart';
+import 'legado_web_dom.dart';
 import '../book_chapter_pages.dart';
 import '../book_html.dart';
 import '../book_resource_limits.dart';
@@ -292,9 +293,7 @@ final class _LegadoEvaluation {
   final LegadoRules evaluator;
 
   LegadoPage run() => switch (job.operation) {
-    LegadoOperation.renderPage => LegadoPage(
-      content: renderLegadoPage(job.uri, job.input, job.web!, job.documents),
-    ),
+    LegadoOperation.renderPage => _renderPage(),
     LegadoOperation.sourceHeaders => _sourceHeaders(),
     LegadoOperation.address => _address(),
     LegadoOperation.discovery => _explore(),
@@ -325,6 +324,17 @@ final class _LegadoEvaluation {
     LegadoOperation.audio => _audio(),
     LegadoOperation.images => _images(),
   };
+
+  LegadoPage _renderPage() {
+    try {
+      return LegadoPage(
+        content: renderLegadoPage(job.uri, job.input, job.web!, job.documents),
+      );
+    } on LegadoResourceMatch catch (match) {
+      // The outer client must revalidate a match before giving it to a rule.
+      return LegadoPage(links: [match.url]);
+    }
+  }
 
   LegadoPage _sourceHeaders() {
     final code = source.legado!.headerScript;

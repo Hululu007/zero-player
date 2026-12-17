@@ -24,6 +24,7 @@ Future<Document> renderLegadoDocument(
   required bool Function(BookSource, Uri) allowed,
   required BookRequestGuard? requestGuard,
   String? contentScript,
+  bool chapterPage = false,
 }) async {
   final base = input.uri;
   void check() {
@@ -39,8 +40,10 @@ Future<Document> renderLegadoDocument(
     return input;
   }
   var script = options.script.isEmpty ? contentScript ?? '' : options.script;
+  final pattern = chapterPage ? source.legado!.chapterResourcePattern : '';
   final raw = input.legadoText;
-  if (script.isEmpty &&
+  if (pattern.isEmpty &&
+      script.isEmpty &&
       !RegExp(r'<script\b|\bonload\s*=', caseSensitive: false).hasMatch(raw)) {
     return input;
   }
@@ -54,7 +57,7 @@ Future<Document> renderLegadoDocument(
     base,
     LegadoOperation.renderPage,
     input: raw,
-    web: LegadoWebOptions(script, options.delayMs),
+    web: LegadoWebOptions(script, options.delayMs, sourceRegex: pattern),
   );
   final resources = <String, String>{};
   var bytesLeft = 2 * 1024 * 1024;
@@ -63,6 +66,26 @@ Future<Document> renderLegadoDocument(
     try {
       final result = await runLegadoJob(task.withDocuments(resources), token);
       check();
+      if (result.links.isNotEmpty) {
+        final target = legadoUserPage(
+          source.endpoint,
+          base,
+          result.links.single,
+        );
+        if (pattern.isEmpty ||
+            !allowResources ||
+            target == null ||
+            !allowed(source, target)) {
+          throw const FormatException('章节资源地址未获确认');
+        }
+        requestGuard?.call(target, null);
+        check();
+        return Document(
+          base,
+          utf8.encode(target.toString()),
+          contentType: 'text/plain; charset=utf-8',
+        );
+      }
       if (result.content == raw) return input;
       final data = utf8.encode(result.content);
       if (data.length > maxBytes) throw const FormatException('动态页面超过大小限制');

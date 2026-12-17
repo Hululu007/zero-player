@@ -23,6 +23,74 @@ BookSource _source([
 });
 
 void main() {
+  test(
+    'sourceRegex applies only to chapter rendering and gets a new approval key',
+    () {
+      BookSource sample(String link) => parseBookSourceRecord({
+        'bookSourceName': '资源',
+        'bookSourceUrl': 'https://novels.example',
+        'searchUrl': '/s,{"webView":true}',
+        'ruleToc': {
+          'chapterList': 'li',
+          'chapterName': 'a@text',
+          'chapterUrl': link,
+        },
+        'ruleContent': {'sourceRegex': r'.*\.txt', 'content': '@js:result'},
+      });
+      final plain = sample('a@href');
+      expect(plain.legado!.chapterResourcePattern, isEmpty);
+      final active = sample(r"a@href##$##,{'webView':true}");
+      final saved = BookSource.fromJson(active.toJson());
+      expect(saved.legado!.chapterResourcePattern, r'.*\.txt');
+      expect(saved.legado!.cautions.join(), contains('资源地址'));
+      expect(bookScriptApprovalKey(saved), startsWith('chapter-resources-v1:'));
+      expect(
+        LegadoWebOptions.parse({
+          'webView': true,
+          'sourceRegex': 'untrusted',
+        })!.sourceRegex,
+        isEmpty,
+      );
+    },
+  );
+  test(
+    'page matching ignores links, other origins, credentials and partial addresses',
+    () {
+      final base = Uri.https('novels.example', '/chapter');
+      final page = LegadoPageDom(
+        base,
+        html.parse(''),
+        {},
+        pattern: RegExp(r'https://.*/files/.*$'),
+      );
+      for (final htmlText in [
+        '<a href="/files/a">link</a>',
+        '<img src="https://external.example/files/a">',
+        '<img src="https://a@novels.example/files/a">',
+        '<img src="/files/a?token=private">',
+        '<link rel="canonical" href="/files/a">',
+      ]) {
+        page.observe(html.parseFragment(htmlText).children.single);
+      }
+      expect(
+        () => page.observe(
+          html.parseFragment('<video src="files/a"></video>').children.single,
+        ),
+        throwsA(
+          isA<LegadoResourceMatch>().having(
+            (e) => e.url,
+            'match',
+            'https://novels.example/files/a',
+          ),
+        ),
+      );
+      expect(
+        () => page.resource('/files/a'),
+        throwsA(isA<LegadoResourceMatch>()),
+      );
+    },
+  );
+
   final source = _source();
   final base = source.endpoint;
   test(
