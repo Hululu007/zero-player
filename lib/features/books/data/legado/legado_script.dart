@@ -224,6 +224,8 @@ const java = (() => {
     ...(''' +
     legadoCodecBridge +
     r'''),
+    // Match the isolated page renderer without exposing a device identity.
+    getWebViewUA: () => 'Mozilla/5.0',
     ...(batch ? {cacheContent} : {}),
     refreshExplore: ()=>request('explore','refresh',null),
     saveExplore: value=>request('explore','save',value),

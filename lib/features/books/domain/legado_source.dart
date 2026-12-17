@@ -88,9 +88,33 @@ final class LegadoSource {
       bookUrlPattern = _string(data['bookUrlPattern'], 4096),
       chapterFields = _strings(data['chapterFields'], 8, 64 * 1024),
       rules = _strings(data['rules'], 48, 64 * 1024),
-      headers = _strings(data['headers'], 8, 1024);
+      headers = _strings(data['headers'], 8, 1024),
+      headerScript = _publicHeaderScript(data['headerScript']) {
+    skippedHeader =
+        data['skippedHeader'] == true ||
+        data['headerScript'] != null && headerScript.isEmpty;
+  }
 
-  final String search, library, comment, bookUrlPattern;
+  final String search, library, comment, bookUrlPattern, headerScript;
+  late final bool skippedHeader;
+
+  // Do not persist a login or device header program just to recover one
+  // public field. Evaluation also filters the result independently.
+  static final _privateHeader = RegExp(
+    r'passw|passwd|\bpwd\b|cookie|session|credential|authorization|secret|token|login|api[_-]?key|qimei|\bguid\b|device[_-]?id|\bsign(?:ature)?\b',
+    caseSensitive: false,
+  );
+
+  static String _publicHeaderScript(Object? value) {
+    if (value is! String ||
+        value.length > 64 * 1024 ||
+        value.contains('\x00') ||
+        _privateHeader.hasMatch(value)) {
+      return '';
+    }
+    return value.trim();
+  }
+
   final bool enabledExplore, requiresLogin, usesBrowser, directOnly;
   final Uri? loginPage;
   final String originalHost;
@@ -318,6 +342,11 @@ final class LegadoSource {
     if (directOnly) yield '只支持在搜索框粘贴本站作品链接';
     if (requiresLogin) yield '含登录配置，仅尝试公开内容，不会自动登录';
     final code = [search, ...explore, ...evaluationRules.values, library];
+    if (headerScript.isNotEmpty) {
+      yield '会在隔离环境中运行请求头脚本，仅允许设置本站的公开请求头，不读取登录状态。脚本出错时使用默认请求头';
+    } else if (skippedHeader) {
+      yield '已忽略可能涉及登录、签名、设备标识或格式异常的请求头脚本，部分页面可能无法加载';
+    }
     if (usesJavaValues) {
       yield '脚本使用旧版 Java 字符串和字节转换写法，仅支持内置函数，无法访问设备上的 Java 类';
     }
@@ -438,6 +467,8 @@ final class LegadoSource {
     if (chapterFields.isNotEmpty) 'chapterFields': chapterFields,
     'rules': rules,
     if (headers.isNotEmpty) 'headers': headers,
+    if (headerScript.isNotEmpty) 'headerScript': headerScript,
+    if (skippedHeader) 'skippedHeader': true,
   };
 
   static String _string(Object? value, int limit) {

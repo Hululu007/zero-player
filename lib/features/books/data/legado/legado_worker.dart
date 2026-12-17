@@ -29,6 +29,7 @@ import 'legado_subscription.dart';
 
 enum LegadoOperation {
   renderPage,
+  sourceHeaders,
   address,
   discovery,
   matchBookUrl,
@@ -120,6 +121,7 @@ final class LegadoPage {
     this.matches = false,
     this.lastVolume,
     this.separateToc = false,
+    this.headers = const {},
     this.variables = const {},
   });
   final List<Book> books;
@@ -135,6 +137,7 @@ final class LegadoPage {
   final bool matches;
   final String? lastVolume;
   final bool separateToc;
+  final Map<String, String> headers;
   final Map<String, String> variables;
 }
 
@@ -270,6 +273,7 @@ final class _LegadoEvaluation {
     LegadoOperation.renderPage => LegadoPage(
       content: renderLegadoPage(job.uri, job.input, job.web!, job.documents),
     ),
+    LegadoOperation.sourceHeaders => _sourceHeaders(),
     LegadoOperation.address => _address(),
     LegadoOperation.discovery => _explore(),
     LegadoOperation.matchBookUrl => _matchBookUrl(),
@@ -299,6 +303,19 @@ final class _LegadoEvaluation {
     LegadoOperation.audio => _audio(),
     LegadoOperation.images => _images(),
   };
+
+  LegadoPage _sourceHeaders() {
+    final code = source.legado!.headerScript;
+    if (code.isEmpty || source.kind != BookKind.text) return const LegadoPage();
+    final value = evaluator.script(code, '');
+    if (value is String && value.length > 65536 ||
+        value is Map && value.length > 128) {
+      return const LegadoPage();
+    }
+    final headers = Map.of(legadoHeaders(value, source.endpoint))
+      ..removeWhere((_, text) => RegExp(r'[^\x20-\x7e]').hasMatch(text));
+    return LegadoPage(headers: headers);
+  }
 
   LegadoPage _explore() {
     final raw = evaluator.elements(job.address, job.input);

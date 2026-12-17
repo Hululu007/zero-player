@@ -58,7 +58,7 @@ Object? decodeLegadoJson(String input) {
   } on FormatException {
     // Android's JSON reader also accepts quoted strings and unquoted keys.
     final tokens = RegExp(
-      r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|“(?:true|false)”|[A-Za-z_][\w-]*(?=\s*:)""",
+      r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|“(?:true|false)”|(?<![\w-])[A-Za-z_][\w-]*(?=\s*:)""",
     );
     final normalized = input.replaceAllMapped(tokens, (match) {
       final value = match[0]!;
@@ -136,8 +136,17 @@ Map<String, String> legadoHeaders(
   bool allowXmlHttpRequest = false,
 }) {
   if (raw is String) {
+    // A JS program is evaluated separately, never reparsed as loose JSON.
+    // Keep JSONC's optional leading comments.
+    if (raw.length > 64 * 1024) return const {};
+    final text = raw.trimLeft();
+    if (!text.startsWith('{') &&
+        !text.startsWith('//') &&
+        !text.startsWith('/*')) {
+      return const {};
+    }
     try {
-      raw = decodeLegadoJson(raw);
+      raw = decodeLegadoJson(text);
     } on FormatException {
       return const {};
     }
@@ -403,6 +412,13 @@ final class LegadoRequest {
   final LegadoWebOptions? web;
   final Map<String, String>? form;
   final Map<String, Object?>? json;
+
+  // URL options override the source defaults and are the only headers
+  // included in the saved request reference.
+  Map<String, String> withSourceHeaders(Map<String, String> defaults) =>
+      defaults.isEmpty
+      ? headers
+      : {...headers, ...defaults, ..._specificHeaders};
 
   late final String reference = _reference();
 

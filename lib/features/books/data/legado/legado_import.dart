@@ -7,6 +7,24 @@ import 'legado_css.dart';
 import 'legado_discovery.dart';
 import 'legado_request.dart';
 
+// Inline JS belongs to the source, not the URL options. Keep it inert
+// until the user reviews the exact source revision.
+Map<String, Object> _headerRule(Object? raw) {
+  if (raw is! String) return const {};
+  final rule = raw.trim();
+  if (rule.length < 4) return const {};
+  switch (rule.substring(0, 4).toLowerCase()) {
+    case '@js:':
+      return {'headerScript': rule.substring(4)};
+    case '<js>':
+      if (rule.length < 9 || !rule.toLowerCase().endsWith('</js>')) {
+        return {'skippedHeader': true};
+      }
+      return {'headerScript': rule.substring(4, rule.length - 5)};
+  }
+  return const {};
+}
+
 BookSource importLegadoBook(Map raw, {bool stageSearchSites = false}) {
   final verifiedManman =
       '${raw['bookSourceType']}' == '2' &&
@@ -114,6 +132,7 @@ BookSource importLegadoBook(Map raw, {bool stageSearchSites = false}) {
       if (kind == 'text' && chapterFields.isNotEmpty)
         'chapterFields': chapterFields,
       'headers': legadoHeaders(raw['header'], endpoint),
+      if (kind == 'text') ..._headerRule(raw['header']),
       'library': raw['jsLib'],
       'comment': _text(raw['bookSourceComment']),
     },
@@ -255,6 +274,7 @@ BookSource importLegadoFeed(Map raw) {
           'imageStyle': _text(content['imageStyle']).toUpperCase(),
         },
       'headers': legadoHeaders(raw['header'], endpoint),
+      if (kind == 'text') ..._headerRule(raw['header']),
       'library': raw['jsLib'],
       'rules': {
         'articles': articles,

@@ -41,6 +41,7 @@ part 'legado_chapter_pages.dart';
 part 'legado_web_file.dart';
 part 'legado_web_calls.dart';
 part 'legado_state.dart';
+part 'legado_headers.dart';
 
 final class LegadoBookClient {
   const LegadoBookClient(
@@ -1181,6 +1182,12 @@ final class LegadoBookClient {
         allowPage?.call(owner, request.uri) != true) {
       throw const RequestCancelled();
     }
+    final dynamicHeaders =
+        source.kind == BookKind.text &&
+            source.legado!.headerScript.isNotEmpty &&
+            request.uri.origin == source.endpoint.origin
+        ? await publicHeaders(source, request.uri, token, search: search)
+        : const <String, String>{};
     final document = await _requestDocument(
       source,
       request,
@@ -1197,6 +1204,7 @@ final class LegadoBookClient {
           : requestGuard,
       probe: probe,
       captureRedirect: inspectSearchPost,
+      dynamicHeaders: dynamicHeaders,
     );
     requireReadingSite(document.uri);
     if (probe != null) return document;
@@ -1271,12 +1279,15 @@ final class LegadoBookClient {
     BookRequestGuard? requestGuard,
     DocumentProbe? probe,
     bool captureRedirect = false,
+    required Map<String, String> dynamicHeaders,
   }) {
     final uri = source.requestTarget(request.uri, media: media);
     requestGuard?.call(uri, request.targetKey);
     final sameOrigin =
         HeaderPolicy.origin(source.endpoint) == HeaderPolicy.origin(uri);
-    final headers = sameOrigin ? request.headers : const <String, String>{};
+    final headers = sameOrigin
+        ? request.withSourceHeaders(dynamicHeaders)
+        : const <String, String>{};
     if (!sameOrigin && (request.json != null || request.form != null)) {
       throw const FormatException('Legado POST 仅支持来源同源地址');
     }

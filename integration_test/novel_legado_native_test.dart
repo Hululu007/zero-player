@@ -50,6 +50,7 @@ part 'novel_legado_cache.dart';
 part 'novel_legado_choices.dart';
 part 'novel_legado_selectors.dart';
 part 'novel_legado_paging.dart';
+part 'novel_legado_headers.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -179,6 +180,7 @@ void main() {
   _legadoChoices();
   _legadoSelectors();
   _legadoPaging();
+  _legadoHeaders();
   _scriptConnections();
   _scriptCodecs();
   testWidgets(
