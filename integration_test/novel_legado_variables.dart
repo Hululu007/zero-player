@@ -1,6 +1,79 @@
 part of 'novel_legado_native_test.dart';
 
+void _legadoDetailVariables() {
+  testWidgets(
+    'reviewed detail bodyJs passes the response edition into the book, TOC and offline chapter',
+    (_) async {
+      final source = parseBookSourceRecord({
+        'bookSourceName': '书籍版本',
+        'bookSourceUrl': 'https://$_directHost/',
+        'searchUrl': '/search',
+        'ruleSearch': {
+          'bookList': 'li',
+          'name': 'a@text',
+          'bookUrl':
+              r'''a@href##$##,{"bodyJs":"var data=JSON.parse(result);java.put('edition',data.edition);data.html"}''',
+        },
+        'ruleBookInfo': {
+          'name': 'h1@text',
+          'intro': "p@text@js:result+java.get('edition')",
+          'tocUrl': "@js:'/toc/'+java.get('edition')",
+        },
+        'ruleToc': {
+          'chapterList': 'li',
+          'chapterName': 'a@text',
+          'chapterUrl': 'a@href',
+        },
+        'ruleContent': {
+          'content': "article@text@js:result+java.get('edition')",
+        },
+      });
+      var edition = 0;
+      await _withDirectSource(
+        source,
+        (app, sent) async {
+          final repo = app.books;
+          final token = CancellationToken();
+          final hit = await _directHit(repo, source, token);
+          expect(hit.request, isNot(contains('JSON.parse')));
+          final book = await repo.details(hit, token);
+          expect(book.description, '版本1', reason: '$sent');
+          expect(book.variables['edition'], '1');
+          expect(hit.variables, isNot(contains('edition')));
+          final chapters = await repo.chapters(book, token);
+          expect(chapters.single.title, '第一章');
+          expect(sent, ['GET /search', 'GET /detail', 'GET /toc/1']);
+          final restored = Book.fromJson(book.toJson());
+          final next = await repo.chapters(restored, token, refresh: true);
+          expect(next.single.catalogVariables['edition'], '2');
+          expect(restored.variables['edition'], '1');
+          final chapter = BookChapter.fromJson(next.single.toJson());
+          await repo.download(restored, chapter, token);
+          expect(
+            (await repo.offlineText(restored, chapter, token)).body,
+            '正文版本2',
+          );
+          expect(sent.skip(3), ['GET /detail', 'GET /toc/2', 'GET /read']);
+        },
+        custom: (req, _) async {
+          req.response.write(switch (req.uri.path) {
+            '/search' => '<li><a href="/detail">春秋</a></li>',
+            '/detail' => jsonEncode({
+              'edition': (++edition).toString(),
+              'html': '<h1>春秋</h1><p>版本</p>',
+            }),
+            '/toc/1' || '/toc/2' => '<li><a href="/read">第一章</a></li>',
+            '/read' => '<article>正文版本</article>',
+            _ => '地址错误',
+          });
+        },
+      );
+    },
+  );
+}
+
 void _legadoPageVariables() {
+  _legadoDetailVariables();
   testWidgets(
     'catalog body scripts receive the previous page and publish only to the current catalog',
     (_) async {

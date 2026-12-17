@@ -249,6 +249,9 @@ extension _LegadoLookup on LegadoBookClient {
       return book;
     }
     final request = _stored(source, book.uri, book.request);
+    // bodyJs can unpack the detail page and bind its TOC identifier. Keep
+    // the filtered response variables local until the book passes review.
+    final bindings = <String, String>{};
     final Document document;
     try {
       final hit = searchPage?._take(source, book, request, requestGuard, token);
@@ -267,6 +270,7 @@ extension _LegadoLookup on LegadoBookClient {
             request,
             token,
             book: book,
+            bindings: bindings,
             requestGuard: requestGuard,
             webTarget: LegadoWebTarget.details,
             lookup: lookup,
@@ -313,6 +317,7 @@ extension _LegadoLookup on LegadoBookClient {
         LegadoOperation.details,
         input: document.legadoText,
         book: book,
+        variables: bindings,
         address: book.request,
       ),
       token,
