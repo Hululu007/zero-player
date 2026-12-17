@@ -29,6 +29,7 @@ part 'novel_legado_batch.dart';
 part 'novel_legado_connections.dart';
 part 'novel_legado_codecs.dart';
 part 'novel_legado_metadata.dart';
+part 'novel_legado_fields.dart';
 part 'novel_legado_web.dart';
 part 'novel_legado_search_site.dart';
 
@@ -145,6 +146,7 @@ void main() {
   _webPages();
   _batchDownloads();
   _metadataDownloads();
+  _fieldDownloads();
   testWidgets(
     'Legado inline media downloads and reopens in a private library',
     (_) => checkLegadoIllustrations(),

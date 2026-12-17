@@ -428,6 +428,7 @@ final class LegadoBookClient {
     final queue = <LegadoRequest>[first];
     var volume = '';
     var separateToc = false;
+    Uri? tocUri;
     var variables = book.variables;
     var variableSize = 0;
     var index = 0;
@@ -449,6 +450,7 @@ final class LegadoBookClient {
         final page = index + (separateToc ? 0 : 1);
         final html = document.text;
         if (index == 0 && !articles) onDetail?.call(document.uri, html);
+        if (page == 1 && !articles) tocUri = document.uri;
         final result = await _run(
           LegadoJob(
             source,
@@ -457,6 +459,7 @@ final class LegadoBookClient {
             input: html,
             page: page,
             address: separateToc ? queue[index].targetKey : '',
+            tocUri: tocUri,
             variables: variables,
             book: book,
             volume: volume,

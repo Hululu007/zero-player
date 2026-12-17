@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 /// Split rule operators outside selectors, quoted strings and templates.
 List<String> splitLegadoRule(String input, String operator) {
   final parts = <String>[];
@@ -30,3 +32,40 @@ List<String> splitLegadoRule(String input, String operator) {
 }
 
 final legadoScriptMarker = RegExp(r'<js>|@js:', caseSensitive: false);
+
+// A common template is a newline or a separator. Decode just literal
+// expressions here, leaving calls and other JS operators to the sandbox.
+final _stringLiteral = RegExp(
+  r"""(?:'(?:[^'\\\r\n]|\\.)*'|"(?:[^"\\\r\n]|\\.)*")\s*""",
+);
+
+String? legadoStringLiteral(String expression) {
+  var start = 0;
+  final output = StringBuffer();
+  while (start < expression.length) {
+    final part = _stringLiteral.matchAsPrefix(expression, start);
+    if (part == null) return null;
+    final text = part[0]!.trimRight();
+    final buffer = StringBuffer('"');
+    for (var i = 1; i < text.length - 1; i++) {
+      if (text[i] == r'\') {
+        final escaped = text[++i];
+        if (escaped != "'") buffer.write(r'\');
+        buffer.write(escaped);
+      } else {
+        if (text[i] == '"') buffer.write(r'\');
+        buffer.write(text[i]);
+      }
+    }
+    try {
+      output.write(jsonDecode((buffer..write('"')).toString()));
+    } on FormatException {
+      return null;
+    }
+    if (part.end == expression.length) return output.toString();
+    final plus = RegExp(r'\+\s*').matchAsPrefix(expression, part.end);
+    if (plus == null) return null;
+    start = plus.end;
+  }
+  return null;
+}

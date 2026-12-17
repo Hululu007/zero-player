@@ -58,6 +58,7 @@ final class LegadoJob {
     this.discovery = false,
     this.keepImages = false,
     this.book,
+    this.tocUri,
     this.chapter,
     this.chapters = const [],
     this.documents = const {},
@@ -71,6 +72,7 @@ final class LegadoJob {
   final int page;
   final bool discovery, keepImages;
   final Book? book;
+  final Uri? tocUri;
   final BookChapter? chapter;
   final List<BookChapter> chapters;
   final Map<String, String> documents, variables;
@@ -88,6 +90,7 @@ final class LegadoJob {
     discovery: discovery,
     keepImages: keepImages,
     book: book,
+    tocUri: tocUri,
     chapter: chapter,
     chapters: chapters,
     documents: values,
@@ -219,6 +222,7 @@ final class _LegadoEvaluation {
         key: job.query,
         page: job.page,
         book: job.book,
+        tocUri: job.tocUri,
         chapter: job.chapter,
         documents: job.documents,
         variables: job.variables,
@@ -379,13 +383,15 @@ final class _LegadoEvaluation {
     final result = <String, Book>{};
     for (final row in evaluator.rows(rows)) {
       final name = bookLabel(_field('${prefix}Title', row));
+      if (name.isEmpty) continue;
+      final fields = _bookFields(prefix, row, name);
       final linkRule = '${prefix}Link';
       final link = (rules[linkRule] ?? '').isEmpty
           ? job.address.isEmpty
                 ? '${job.uri}'
                 : job.address
           : _link(linkRule, row);
-      if (name.isEmpty || link.isEmpty) continue;
+      if (link.isEmpty) continue;
       // The search-only site cannot become a reading endpoint. Interpret
       // relative book links at the original source, validate all absolutes.
       final request = _request(
@@ -399,24 +405,16 @@ final class _LegadoEvaluation {
           source.id,
           source.kind,
           name,
-          bookLabel(
-            _optional(
-              '${prefix}Author',
-              row,
-            ).replaceFirst(RegExp(r'^作\s*者\s*[:：]\s*'), ''),
-          ),
+          fields.author,
           request.uri,
-          description: bookLabel(_optional('${prefix}Description', row), 600),
           request: request.reference,
-          cover: bookCoverAddress(
-            job.uri,
-            _optional('${prefix}Cover', row, single: true),
-          ),
-          category: bookLabel(_optional('${prefix}Category', row)),
-          wordCount: bookLabel(_optional('${prefix}WordCount', row)),
-          latestChapter: bookLabel(_optional('${prefix}Latest', row)),
-          updatedLabel: bookLabel(_optional('${prefix}Updated', row)),
-          rankLabel: bookLabel(_optional('${prefix}Rank', row)),
+          description: fields.description,
+          cover: fields.cover,
+          category: fields.category,
+          wordCount: fields.wordCount,
+          latestChapter: fields.latest,
+          updatedLabel: fields.updated,
+          rankLabel: fields.rank,
           variables: evaluator.snapshot(),
         ),
       );
@@ -429,37 +427,122 @@ final class _LegadoEvaluation {
     );
   }
 
+  // The book URL is evaluated last in Legado. For example, an author
+  // rule can bind an ID used by the kind rule, then by bookUrl or tocUrl.
+  ({
+    String author,
+    String category,
+    String wordCount,
+    String latest,
+    String description,
+    String cover,
+    String updated,
+    String rank,
+  })
+  _bookFields(String prefix, Object? row, String name) {
+    final info = prefix == 'info';
+    final canRename =
+        !info ||
+        job.book == null ||
+        source.legado!.chapterFields['infoCanRename'] == '1';
+    final fields = evaluator.bookFields;
+    String bind(String key, String value) {
+      if (value.isNotEmpty &&
+          (canRename ||
+              (key != 'name' && key != 'author') ||
+              fields[key]!.isEmpty)) {
+        fields[key] = value;
+      }
+      return value;
+    }
+
+    String label(String suffix, [int max = 160]) =>
+        bookLabel(_optional('$prefix$suffix', row), max);
+
+    bind('name', name);
+    final author = bind(
+      'author',
+      bookLabel(
+        _optional(
+          '${prefix}Author',
+          row,
+        ).replaceFirst(RegExp(r'^作\s*者\s*[:：]\s*'), ''),
+      ),
+    );
+    final category = bind('kind', label('Category'));
+    final wordCount = bind('wordCount', label('WordCount'));
+    final latest = bind('latestChapterTitle', label('Latest'));
+    final description = bind('intro', label('Description', info ? 4000 : 600));
+    final cover = bind(
+      'coverUrl',
+      bookCoverAddress(job.uri, _optional('${prefix}Cover', row, single: true)),
+    );
+    return (
+      author: author,
+      category: category,
+      wordCount: wordCount,
+      latest: latest,
+      description: description,
+      cover: cover,
+      updated: label('Updated'),
+      rank: info ? '' : label('Rank'),
+    );
+  }
+
   LegadoPage _detailBook() {
     final row = _details(evaluator.root);
     final title = bookLabel(_optional('infoTitle', row));
+    if (title.isEmpty && job.book == null && !source.legado!.directOnly) {
+      return const LegadoPage();
+    }
+    final fields = _bookFields('info', row, title);
     return LegadoPage(
       books: [
-        if (title.isNotEmpty || job.book != null || source.legado!.directOnly)
-          Book(
-            source.id,
-            source.kind,
-            title.isEmpty ? (job.book?.title ?? source.name) : title,
-            bookLabel(
-              _optional(
-                'infoAuthor',
-                row,
-              ).replaceFirst(RegExp(r'^作\s*者\s*[:：]\s*'), ''),
-            ),
-            source.requestTarget(job.uri),
-            request: job.address,
-            description: bookLabel(_optional('infoDescription', row), 4000),
-            cover: bookCoverAddress(
-              job.uri,
-              _optional('infoCover', row, single: true),
-            ),
-            category: bookLabel(_optional('infoCategory', row)),
-            wordCount: bookLabel(_optional('infoWordCount', row)),
-            latestChapter: bookLabel(_optional('infoLatest', row)),
-            updatedLabel: bookLabel(_optional('infoUpdated', row)),
-            variables: evaluator.snapshot(),
-          ),
+        Book(
+          source.id,
+          source.kind,
+          title.isEmpty ? (job.book?.title ?? source.name) : title,
+          fields.author,
+          source.requestTarget(job.uri),
+          request: job.address,
+          description: fields.description,
+          cover: fields.cover,
+          category: fields.category,
+          wordCount: fields.wordCount,
+          latestChapter: fields.latest,
+          updatedLabel: fields.updated,
+          variables: evaluator.snapshot(),
+        ),
       ],
     );
+  }
+
+  bool get _needsInfo {
+    final writes = RegExp(
+      r'@put:|\.\s*(?:put|putVariable|setVariable)\s*\(',
+      caseSensitive: false,
+    );
+    final readsBook = RegExp(
+      r'\bbook\s*\.|@get:\{bookName\}|\bget\s*\(\s*["\x27]bookName',
+    );
+    for (final entry in rules.entries) {
+      if (entry.key.startsWith('info') && entry.key != 'infoInit') {
+        if (writes.hasMatch(entry.value) ||
+            (!job.variables.containsKey('book.reverseToc') &&
+                RegExp(
+                  r'\bbook\s*\.\s*setReverseToc\s*\(',
+                ).hasMatch(entry.value))) {
+          return true;
+        }
+      } else if ((entry.key == 'toc' ||
+              entry.key == 'preUpdateJs' ||
+              entry.key.startsWith('chapter') ||
+              entry.key == 'nextToc') &&
+          readsBook.hasMatch(entry.value)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   LegadoPage _toc() {
@@ -469,17 +552,8 @@ final class _LegadoEvaluation {
       final info = _details(root);
       if (source.kind == BookKind.text) {
         // Direct downloads can enter the catalog without opening details.
-        for (final key in rules.keys.where(
-          (k) => k.startsWith('info') && k != 'infoInit',
-        )) {
-          final rule = rules[key]!;
-          if (rule.toLowerCase().contains('@put:') ||
-              rule.contains('.put(') ||
-              rule.contains('.setVariable(') ||
-              (!job.variables.containsKey('book.reverseToc') &&
-                  RegExp(r'\bbook\s*\.\s*setReverseToc\s*\(').hasMatch(rule))) {
-            _optional(key, info);
-          }
+        if (_needsInfo) {
+          _bookFields('info', info, bookLabel(_optional('infoTitle', info)));
         }
         final pre = rules['preUpdateJs'] ?? '';
         if (pre.isNotEmpty) {
@@ -531,23 +605,11 @@ final class _LegadoEvaluation {
     final result = <String, BookChapter>{};
     var volume = job.volume;
 
-    Iterable<({Object? row, String title, String volume})> chapterRows() sync* {
-      for (final row in evaluator.rows(rows)) {
-        final title = bookLabel(_field('chapterTitle', row));
-        if (title.isEmpty) continue;
-        if (const {
-          'true',
-          '1',
-          'yes',
-        }.contains(_optional('chapterVolume', row).toLowerCase())) {
-          volume = title;
-        } else {
-          yield (row: row, title: title, volume: volume);
-        }
-      }
-    }
-
-    for (final (:row, :title, volume: chapterVolume) in chapterRows()) {
+    for (final row in evaluator.rows(rows)) {
+      final title = bookLabel(_field('chapterTitle', row));
+      if (title.isEmpty) continue;
+      final fields = evaluator.chapterFields;
+      fields['title'] = title;
       final explicit = (rules['chapterUrl'] ?? '').isNotEmpty;
       final link = _link('chapterUrl', row);
       final request = _request(
@@ -565,7 +627,21 @@ final class _LegadoEvaluation {
             source.kind == BookKind.audio && (rules['content'] ?? '').isEmpty,
         comicChapter: source.kind == BookKind.comic,
       );
+      fields['url'] = request?.uri.toString() ?? '';
+      final updated = bookLabel(_optional('chapterUpdated', row));
+      fields['tag'] = updated;
+      if (const {
+        'true',
+        '1',
+        'yes',
+      }.contains(_optional('chapterVolume', row).toLowerCase())) {
+        volume = title;
+        continue;
+      }
       if (request == null) continue;
+      final vip = _flag('chapterVip', row);
+      fields['isVip'] = vip;
+      final paid = _flag('chapterPaid', row);
       if (source.kind == BookKind.text && !reverse) {
         result.remove(request.targetKey);
       }
@@ -575,10 +651,10 @@ final class _LegadoEvaluation {
           title,
           request.uri,
           request: request.reference,
-          volume: chapterVolume,
-          isVip: _flag('chapterVip', row),
-          isPaid: _flag('chapterPaid', row),
-          updatedLabel: bookLabel(_optional('chapterUpdated', row)),
+          volume: volume,
+          isVip: vip,
+          isPaid: paid,
+          updatedLabel: updated,
           variables: evaluator.snapshot(delta: true),
         ),
       );

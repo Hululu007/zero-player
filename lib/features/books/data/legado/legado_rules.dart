@@ -27,6 +27,7 @@ final class LegadoRules {
     this.page = 1,
     this.book,
     this.chapter,
+    this.tocUri,
     this.documents = const {},
     this.listLimit = 5000,
     this.chapterContent = false,
@@ -60,6 +61,38 @@ final class LegadoRules {
   final int page;
   final Book? book;
   final BookChapter? chapter;
+  final Uri? tocUri;
+
+  // Parsed fields are visible to later rules on this row only. Keep them
+  // separate from persisted @put variables and the incoming book.
+  late final bookFields = <String, String>{
+    'origin': source.endpoint.origin,
+    'name': book?.title ?? '',
+    'author': book?.author ?? '',
+    'bookUrl': book?.uri.toString() ?? '',
+    'tocUrl': (tocUri ?? book?.uri)?.toString() ?? '',
+    'kind': book?.category ?? '',
+    'intro': book?.description ?? '',
+    'coverUrl': book?.cover ?? '',
+    'wordCount': book?.wordCount ?? '',
+    'latestChapterTitle': book?.latestChapter ?? '',
+  };
+  late final chapterFields = <String, Object>{
+    'title': chapter?.title ?? '',
+    'url': chapter?.uri.toString() ?? '',
+    'index': chapter?.index ?? 0,
+    'isVip': chapter?.isVip ?? false,
+    'isPay': chapter?.isPaid ?? false,
+    'tag': chapter?.updatedLabel ?? '',
+  };
+  String get _title => chapterFields['title'] as String;
+
+  String _getVariable(String name) => switch (name) {
+    'bookName' when bookFields['name']!.isNotEmpty => bookFields['name']!,
+    'title' when _title.isNotEmpty => _title,
+    _ => _variables[name] ?? '',
+  };
+
   final Map<String, String> documents;
   String? sourceUpdate;
   final int listLimit;
@@ -85,15 +118,25 @@ final class LegadoRules {
   // but a missing field must not inherit the previous book's value.
   Iterable<Object?> rows(List<Object?> items) sync* {
     final initial = Map.of(_variables);
-    for (final item in items) {
+    final initialBook = Map.of(bookFields);
+    final initialChapter = Map.of(chapterFields);
+    void reset() {
       _variables
         ..clear()
         ..addAll(initial);
+      bookFields
+        ..clear()
+        ..addAll(initialBook);
+      chapterFields
+        ..clear()
+        ..addAll(initialChapter);
+    }
+
+    for (final item in items) {
+      reset();
       yield item;
     }
-    _variables
-      ..clear()
-      ..addAll(initial);
+    reset();
   }
 
   List<Object?> elements(String rule, Object? value) {
@@ -202,6 +245,10 @@ final class LegadoRules {
     final budget = LegadoScriptBudget();
     final nodes = LegadoScriptDom(budget);
     final original = row ?? value;
+    Object? encode(Object? data) =>
+        identical(data, root) || data is dom.Document
+        ? input
+        : nodes.encode(data);
     final output = runLegadoScript(
       code,
       library: source.legado!.library,
@@ -209,7 +256,7 @@ final class LegadoRules {
       context: {
         // Legado passes the response text into an initial JS block, even
         // for JSON. Only selected rows and intermediate values are objects.
-        'result': identical(value, root) ? input : nodes.encode(value),
+        'result': encode(value),
         '__zpBindings': Map.of(_variables),
         '__zpFields': fields,
         if (batch != null) '__zpBatch': true,
@@ -217,7 +264,8 @@ final class LegadoRules {
         'redirectUrl': uri.toString(),
         'key': key,
         'page': page,
-        'title': chapter?.title ?? '',
+        'title': _title,
+        'nextChapterUrl': null,
         'source': {
           'bookSourceUrl': source.endpoint.toString(),
           'sourceUrl': source.endpoint.toString(),
@@ -227,24 +275,11 @@ final class LegadoRules {
           'lastUpdateTime': source.updatedAt,
         },
         'book': {
-          'origin': source.endpoint.origin,
-          'name': book?.title ?? '',
-          'author': book?.author ?? '',
-          'bookUrl': book?.uri.toString() ?? '',
-          'durChapterTitle': chapter?.title ?? '',
-          'durChapterIndex': chapter?.index ?? 0,
-          'kind': book?.category ?? '',
-          'intro': book?.description ?? '',
-          'latestChapterTitle': book?.latestChapter ?? '',
+          ...bookFields,
+          'durChapterTitle': _title,
+          'durChapterIndex': chapterFields['index'],
         },
-        'chapter': {
-          'title': chapter?.title ?? '',
-          'url': chapter?.uri.toString() ?? '',
-          'index': chapter?.index ?? 0,
-          'isVip': chapter?.isVip ?? false,
-          'isPay': chapter?.isPaid ?? false,
-          'tag': chapter?.updatedLabel ?? '',
-        },
+        'chapter': chapterFields,
       },
       bindings: _variables,
       documents: documents,
@@ -273,10 +308,7 @@ final class LegadoRules {
           return han?.simplify(rule) ??
               (throw const FormatException('书源缺少繁简转换表'));
         }
-        if (method == 'src') return input;
-        if (method == 'row') {
-          return identical(original, root) ? input : nodes.encode(original);
-        }
+        if (method == 'src' || method == 'row') return encode(original);
         if (method == 'parse') return nodes.parse(rule);
         final target = data is Map && data['__zpCurrentRow'] == true
             ? original
@@ -326,7 +358,9 @@ final class LegadoRules {
     required bool list,
     int depth = 0,
     bool stringList = false,
+    Object? row,
   }) {
+    final original = row ?? value;
     var text = rule.trim();
     if (text.isEmpty) return const [];
     if (depth > 8) throw const FormatException('Legado 规则层数超过限制');
@@ -336,7 +370,15 @@ final class LegadoRules {
             !_put
                 .allMatches(text)
                 .any((m) => m.start < marker.start && m.end > marker.start))) {
-      return _withScript(text, marker, value, list, depth, stringList);
+      return _withScript(
+        text,
+        marker,
+        value,
+        list,
+        depth,
+        stringList,
+        original,
+      );
     }
     if (_put.hasMatch(text)) {
       text = text.replaceAllMapped(_put, (match) {
@@ -353,7 +395,7 @@ final class LegadoRules {
           }
           final values = _evaluate(
             entry.value,
-            value,
+            original,
             list: false,
             depth: depth + 1,
           );
@@ -371,15 +413,28 @@ final class LegadoRules {
         list: list,
         depth: depth + 1,
         stringList: stringList,
+        row: original,
       );
     }
     final parts = splitLegadoRule(text, '##');
     final expression = parts.first;
-    final selected = _select(expression, value, list: list, depth: depth);
+    final selected = _select(
+      expression,
+      value,
+      original,
+      list: list,
+      depth: depth,
+    );
     if (parts.length == 1 || parts[1].isEmpty) return selected;
-    final pattern = _replacementPart(parts[1], value, depth, pattern: true);
+    final pattern = _replacementPart(
+      parts[1],
+      value,
+      original,
+      depth,
+      pattern: true,
+    );
     final replacement = parts.length > 2
-        ? _replacementPart(parts[2], value, depth)
+        ? _replacementPart(parts[2], value, original, depth)
         : '';
     if (pattern.isEmpty) return selected;
     return selected
@@ -397,11 +452,18 @@ final class LegadoRules {
     bool list,
     int depth,
     bool stringList,
+    Object? row,
   ) {
     final selector = rule.substring(0, marker.start).trim();
     Object? selected = value;
     if (selector.isNotEmpty) {
-      final results = _evaluate(selector, value, list: list, depth: depth + 1);
+      final results = _evaluate(
+        selector,
+        value,
+        row: row,
+        list: list,
+        depth: depth + 1,
+      );
       if (stringList) {
         final budget = LegadoScriptBudget();
         selected = BookChapterPages.checkedNodes(
@@ -437,17 +499,25 @@ final class LegadoRules {
       marker.end,
       end == null ? rule.length : marker.end + end.start,
     );
-    final result = _embeddedScript(code, value, selected, depth);
+    final result = _embeddedScript(code, row, selected, depth);
     final rest = end == null ? '' : rule.substring(marker.end + end.end).trim();
     if (rest.isNotEmpty) {
-      return _evaluate(rest, result, list: list, depth: depth + 1);
+      return _evaluate(
+        rest,
+        result,
+        row: row,
+        list: list,
+        stringList: stringList,
+        depth: depth + 1,
+      );
     }
     return _values(result);
   }
 
   Iterable<Object?> _select(
     String rule,
-    Object? value, {
+    Object? value,
+    Object? row, {
     required bool list,
     required int depth,
   }) {
@@ -468,7 +538,7 @@ final class LegadoRules {
       final parts = splitLegadoRule(rule, operator);
       if (parts.length <= 1) continue;
       if (parts.length > 32) throw const FormatException('Legado 组合规则过多');
-      return _combined(parts, operator, value, list, depth);
+      return _combined(parts, operator, value, row, list, depth);
     }
     if (rule.startsWith(':')) {
       final sourceText = identical(value, root)
@@ -499,12 +569,8 @@ final class LegadoRules {
         }),
       ];
     }
-    if (_get.hasMatch(rule)) {
-      final template = _template(rule, value, depth);
-      return [template.replaceAllMapped(_get, (m) => _variables[m[1]] ?? '')];
-    }
-    if (rule.contains('{{') || rule.contains(r'{$')) {
-      return [_template(rule, value, depth)];
+    if (_get.hasMatch(rule) || rule.contains('{{') || rule.contains(r'{$')) {
+      return [_template(rule, value, row, depth)];
     }
     final lower = rule.toLowerCase();
     if (lower.startsWith('https://') || lower.startsWith('http://')) {
@@ -560,18 +626,20 @@ final class LegadoRules {
     List<String> parts,
     String operator,
     Object? value,
+    Object? row,
     bool list,
     int depth,
   ) sync* {
     final groups = <List<Object?>>[];
     for (final part in parts) {
-      final results = _evaluate(part, value, list: list, depth: depth + 1)
-          .where(
-            (item) =>
-                item != null && (item is! String || item.trim().isNotEmpty),
-          )
-          .take(list ? listLimit : _fieldLimit)
-          .toList();
+      final results =
+          _evaluate(part, value, row: row, list: list, depth: depth + 1)
+              .where(
+                (item) =>
+                    item != null && (item is! String || item.trim().isNotEmpty),
+              )
+              .take(list ? listLimit : _fieldLimit)
+              .toList();
       if (results.isEmpty) continue;
       if (operator == '||') {
         yield* results;
@@ -590,48 +658,80 @@ final class LegadoRules {
     }
   }
 
-  String _template(
-    String rule,
-    Object? value,
-    int depth,
-  ) => rule.replaceAllMapped(
-    RegExp(r'\{\{(.*?)\}\}|\{(\$[^{}]+)\}', dotAll: true),
-    (match) {
-      final field = (match[1] ?? match[2]!).trim();
-      if (field == 'baseUrl') return uri.toString();
-      if (field == 'key') return key;
-      if (field == 'page') return '$page';
-      if (field == 'book.name') return book?.title ?? '';
-      if (field == 'book.author') return book?.author ?? '';
-      if (field == 'book.bookUrl') return book?.uri.toString() ?? '';
-      if (const {
-        'chapter.title',
-        'book.durChapterTitle',
-        'title',
-      }.contains(field)) {
-        return chapter?.title ?? '';
-      }
-      if (field == 'chapter.url') return chapter?.uri.toString() ?? '';
-      if (field == 'chapter.index' || field == 'book.durChapterIndex') {
-        return '${chapter?.index ?? 0}';
-      }
-      if (field == 'source.bookSourceUrl' || field == 'book.origin') {
-        return source.endpoint.origin;
-      }
-      if (RegExp(
-        r'^(?:java\.|book\.|chapter\.|source\.|baseUrl\.|result\b|cache\.|key\.|page\b|Math\.|parseInt\(|parseFloat\(|String\(|Number\(|JSON\.|Date\.|encodeURI(?:Component)?\(|decodeURIComponent\(|\()',
-      ).hasMatch(field)) {
-        return _asText(script(field, value));
-      }
-      final results = _evaluate(field, value, list: false, depth: depth + 1);
-      return results.map((item) => _asText(item)).firstOrNull ?? '';
-    },
+  static final _tokens = RegExp(
+    r'\{\{(.*?)\}\}|\{(\$[^{}]+)\}|@get:\{([^{}]+)\}',
+    dotAll: true,
+    caseSensitive: false,
   );
+
+  String _template(String rule, Object? value, Object? row, int depth) {
+    var count = 0, length = 0;
+    return rule.replaceAllMapped(_tokens, (match) {
+      if (++count > 128) throw const FormatException('Legado 模板参数过多');
+      final text = match[3] != null
+          ? _getVariable(match[3]!)
+          : _parameter((match[1] ?? match[2]!).trim(), value, row, depth);
+      length += text.length;
+      if (length > BookChapterPages.maxLength) {
+        throw const FormatException('Legado 模板结果过长');
+      }
+      return text;
+    });
+  }
+
+  String _parameter(String field, Object? value, Object? row, int depth) {
+    if (field == 'baseUrl' || field == 'redirectUrl') return uri.toString();
+    if (field == 'key') return key;
+    if (field == 'page') return '$page';
+    if (field == 'book.durChapterTitle' || field == 'title') return _title;
+    if (field == 'book.durChapterIndex') {
+      return chapterFields['index'].toString();
+    }
+    if (field == 'source.bookSourceUrl') return source.endpoint.toString();
+    if (field.startsWith('book.')) {
+      final text = bookFields[field.substring(5)];
+      if (text != null) return text;
+    }
+    if (field.startsWith('chapter.')) {
+      final item = chapterFields[field.substring(8)];
+      if (item != null) return item.toString();
+    }
+    if (field == 'result') {
+      if (identical(value, root) || value is dom.Document) return input;
+      if (value is String) return value;
+      if (value is double &&
+          value.isFinite &&
+          value.truncateToDouble() == value) {
+        return value.toStringAsFixed(0);
+      }
+      if (value is Map || value is List) return jsonEncode(value);
+      return _asText(value);
+    }
+    final quoted = field.startsWith("'") || field.startsWith('"');
+    if (quoted && source.legado!.library.isEmpty) {
+      final literal = legadoStringLiteral(field);
+      if (literal != null) return literal;
+    }
+    if (quoted ||
+        RegExp(
+          r'^(?:java\.|book\.|chapter\.|source\.|baseUrl\.|result\b|title\b|src\b|cache\.|key\.|page\b|Math\.|parseInt\(|parseFloat\(|String\(|Number\(|JSON\.|Date\.|encodeURI(?:Component)?\(|decodeURIComponent\(|\()',
+        ).hasMatch(field)) {
+      final result = script(field, value, row: row);
+      return result is String ? result : _asText(result);
+    }
+    // Nested selectors always read the source row. The last script result
+    // remains available independently as {{result}}.
+    return _asText(
+      _evaluate(field, row, list: false, depth: depth + 1).firstOrNull,
+    );
+  }
+
   // Resolve tokens after splitting ##. Do not let punctuation in a book
   // title create a new regex, group reference or replacement delimiter.
   String _replacementPart(
     String part,
     Object? value,
+    Object? row,
     int depth, {
     bool pattern = false,
   }) {
@@ -645,8 +745,8 @@ final class LegadoRules {
     return part.replaceAllMapped(token, (m) {
       if (++count > 32) throw const FormatException('替换参数过多');
       final text = m[1] == null
-          ? _template(m[0]!, value, depth)
-          : _variables[m[1]] ?? '';
+          ? _template(m[0]!, value, row, depth)
+          : _getVariable(m[1]!);
       length += text.length;
       if (length > 65536) throw const FormatException('替换参数过长');
       return pattern ? RegExp.escape(text) : text.replaceAll(r'$', r'$$');
@@ -658,10 +758,16 @@ final class LegadoRules {
     final parts = splitLegadoRule(rule, '##');
     final offset = parts.first.isEmpty ? 1 : 0;
     if (parts.length <= offset || parts[offset].isEmpty) return input;
-    final pattern = _replacementPart(parts[offset], input, 0, pattern: true);
+    final pattern = _replacementPart(
+      parts[offset],
+      input,
+      input,
+      0,
+      pattern: true,
+    );
     if (pattern.isEmpty) return input;
     final replacement = parts.length > offset + 1
-        ? _replacementPart(parts[offset + 1], input, 0)
+        ? _replacementPart(parts[offset + 1], input, input, 0)
         : '';
     return plainBookText(
       dom.Text(
@@ -690,7 +796,7 @@ Iterable<Object?> _json(String rule, Object? value, int limit) {
   if (!path.startsWith(r'$')) {
     path = path.startsWith('[') ? '\$$path' : '\$.$path';
   }
-  path = path.replaceAll('.[', '[');
+  path = path == r'$.' ? r'$' : path.replaceAll('.[', '[');
   final target = value is String ? _parse(value) : value;
   if (target is dom.Node) return const [];
   return JsonPath(

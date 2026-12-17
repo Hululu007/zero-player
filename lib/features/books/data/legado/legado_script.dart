@@ -51,7 +51,7 @@ const java = (() => {
   let current = original;
   let raw;
   Object.defineProperty(globalThis, 'src', {
-    get: () => raw === undefined ? (raw = request('src','',null)) : raw,
+    get: () => raw === undefined ? (raw = revive(request('src','',null))) : raw,
     set: value => {raw=value;}, configurable:true
   });
   const dateText = (value, pattern = 'yyyy/MM/dd HH:mm', utc = false) => {
@@ -228,7 +228,11 @@ const java = (() => {
     md5Encode: value => request('md5', String(value)),
     put: (key, value) => (store[key] = value),
     get: (key,...args) => {
-      if (!args.length) return store[key] ?? '';
+      if (!args.length) {
+        if (key === 'bookName' && book.name) return book.name;
+        if (key === 'title' && chapter.title) return chapter.title;
+        return store[key] ?? '';
+      }
       return connection(key,'get',args[0]);
     },
     log: () => {}, toast: () => {}, longToast: () => {},
@@ -247,10 +251,18 @@ for(const target of [source,book,chapter]){
   target.getVariable ??= key => java.get(key ?? 'source.variable');
 }
 book.getBookUrl = () => book.bookUrl;
+book.getTocUrl = () => book.tocUrl;
+book.getKind = () => book.kind;
+book.getIntro = () => book.intro;
+book.getWordCount = () => book.wordCount;
+book.getCoverUrl = () => book.coverUrl;
+book.getLatestChapterTitle = () => book.latestChapterTitle;
 book.setReverseToc = value => java.put('book.reverseToc',value === true || value === 1 || value === 'true' ? '1' : '0');
 book.getReverseToc = () => java.get('book.reverseToc') === '1';
 chapter.getTitle = () => chapter.title;
 chapter.getUrl = () => chapter.url;
+chapter.getAbsoluteURL = () => chapter.url;
+chapter.getTag = () => chapter.tag;
 chapter.getIndex = () => chapter.index;
 book.getName = () => book.name;
 book.getAuthor = () => book.author;
