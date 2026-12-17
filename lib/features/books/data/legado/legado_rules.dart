@@ -776,6 +776,9 @@ final class LegadoRules {
       final rows = nodes.encode(elements(rule, target));
       return _jsonRows(bare, target) ? {'__zpJsonRows': rows} : rows;
     }
+    if (value is String && target is dom.Document) {
+      target = LegadoMarkup.attributeScope(target, value, rule);
+    }
     final asList = method == 'list' || method == 'listUrl';
     final selected = _evaluate(
       rule,
@@ -1073,7 +1076,9 @@ final class LegadoRules {
       '',
     );
     return selectLegadoCss(
-      node,
+      !list && _markup != null && target is String && node is dom.Document
+          ? LegadoMarkup.attributeScope(node, target, rule)
+          : node,
       selector,
       list: list,
       groupFields: source.kind == BookKind.text,

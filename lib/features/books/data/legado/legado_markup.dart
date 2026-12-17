@@ -42,6 +42,26 @@ final class LegadoMarkup {
     return doc;
   }
 
+  static final _startTag = RegExp(r'^\s*<([a-zA-Z][^\s/>]*)');
+
+  // Some list scripts return a single serialized element per row instead
+  // of a Jsoup handle. A bare attribute still refers to that element. Keep
+  // the original string for JS, regexes and templates. Never guess which
+  // link to use for a document, mixed content or a group of sibling rows.
+  static dom.Node attributeScope(dom.Document doc, String raw, String rule) {
+    final body = doc.body;
+    final item = body?.children.singleOrNull;
+    if (item == null ||
+        !item.attributes.containsKey(rule) ||
+        _startTag.firstMatch(raw)?[1]?.toLowerCase() != item.localName ||
+        body!.nodes.whereType<dom.Text>().any(
+          (t) => t.data.trim().isNotEmpty,
+        )) {
+      return doc;
+    }
+    return item;
+  }
+
   dom.Node scope(dom.Node item) {
     var root = item;
     while (root.parentNode != null) {

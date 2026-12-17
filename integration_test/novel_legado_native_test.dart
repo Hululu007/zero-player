@@ -66,10 +66,12 @@ part 'novel_legado_list_details.dart';
 part 'novel_legado_paging.dart';
 part 'novel_legado_headers.dart';
 part 'novel_legado_variables.dart';
+part 'novel_legado_fragments.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   _legadoPageVariables();
+  _legadoFragments();
   testWidgets('Legado row bindings and list-based next links run in QuickJS', (
     tester,
   ) async {
