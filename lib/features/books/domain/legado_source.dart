@@ -17,6 +17,7 @@ final class LegadoCategory {
 final class LegadoSource {
   LegadoSource.fromJson(Map data)
     : search = _string(data['search'], 64 * 1024),
+      concurrentRate = _rate(data['concurrentRate']),
       originalHost = _string(data['originalHost'], 253),
       requiresLogin = data['requiresLogin'] == true,
       usesBrowser = data['usesBrowser'] == true,
@@ -33,6 +34,28 @@ final class LegadoSource {
   final String search, library, comment, bookUrlPattern;
   final bool enabledExplore, requiresLogin, usesBrowser, directOnly;
   final String originalHost;
+  final ({int count, int milliseconds})? concurrentRate;
+
+  static ({int count, int milliseconds})? _rate(Object? raw) {
+    if (raw is! String && raw is! int) return null;
+    final value = '$raw'.trim();
+    if (value.length > 32) return null;
+    final parts = value.split('/');
+    if (parts.length > 2) return null;
+    final count = parts.length == 1
+        ? 1
+        : int.tryParse(parts.first.trim(), radix: 10);
+    final ms = int.tryParse(parts.last.trim(), radix: 10);
+    if (count == null ||
+        count <= 0 ||
+        count > 0x7fffffff ||
+        ms == null ||
+        ms <= 0 ||
+        ms > 0x7fffffff) {
+      return null;
+    }
+    return (count: count, milliseconds: ms);
+  }
 
   // Search scripts in some exports first inspect the response and then
   // return that same URL. A POST in another rule never grants this capability.
@@ -101,6 +124,9 @@ final class LegadoSource {
 
   late final List<String> cautions = List.unmodifiable(_cautions());
   Iterable<String> _cautions() sync* {
+    if (concurrentRate case final rate?) {
+      yield '每 ${rate.milliseconds} 毫秒最多请求 ${rate.count} 次，连续下载时可能需要等待';
+    }
     if (originalHost.isNotEmpty) yield '书源声明的是 $originalHost，本渠道仅访问搜索站点';
     if (directOnly) yield '只支持在搜索框粘贴本站作品链接';
     if (requiresLogin) yield '含登录配置，仅尝试公开内容，不会自动登录';
@@ -161,6 +187,10 @@ final class LegadoSource {
       categories.map((category) => category.address);
 
   Map<String, Object> toJson() => {
+    if (concurrentRate case final rate?)
+      'concurrentRate': rate.count == 1
+          ? '${rate.milliseconds}'
+          : '${rate.count}/${rate.milliseconds}',
     if (originalHost.isNotEmpty) 'originalHost': originalHost,
     if (requiresLogin) 'requiresLogin': true,
     if (usesBrowser) 'usesBrowser': true,

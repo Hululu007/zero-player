@@ -10,6 +10,7 @@ import '../book_request_guard.dart';
 import '../book_resource_limits.dart';
 import 'legado_content_batch.dart';
 import 'legado_request.dart';
+import 'legado_rate.dart';
 import 'kuwo_discovery.dart';
 import 'legado_rule_tokens.dart';
 import 'legado_script.dart';
@@ -325,6 +326,7 @@ final class LegadoBookClient {
       site,
       request,
       token,
+      search: session,
       allowRedirects:
           identical(site, source) &&
           (!discovery || allowDiscoveryNetworkExpansion),
@@ -1028,6 +1030,7 @@ final class LegadoBookClient {
           request,
           token,
           requestGuard: requestGuard,
+          search: session,
           allowRedirects: identical(site, job.source),
         );
         final response = session == null
@@ -1046,8 +1049,18 @@ final class LegadoBookClient {
     bool allowRedirects = true,
     bool media = false,
     bool chapterPage = false,
+    LegadoSearchSession? search,
     BookRequestGuard? requestGuard,
   }) async {
+    final owner = search?.source ?? source;
+    if (owner.legado?.concurrentRate != null) {
+      await waitForLegadoRate(network, owner, token);
+      token.check();
+      if (search != null &&
+          (!identical(owner, source) || owner.needsSearchReview)) {
+        search.authorize?.call(source);
+      }
+    }
     final document = await _requestDocument(
       source,
       request,

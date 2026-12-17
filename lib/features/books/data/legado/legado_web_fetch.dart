@@ -6,6 +6,7 @@ import '../../domain/book.dart';
 import '../../domain/legado_web_options.dart';
 import '../book_request_guard.dart';
 import 'legado_script.dart';
+import 'legado_rate.dart';
 import 'legado_web_dom.dart';
 import 'legado_worker.dart';
 
@@ -85,6 +86,11 @@ Future<Document> renderLegadoDocument(
         continue;
       }
       final safe = source.requestTarget(target);
+      if (source.legado?.concurrentRate != null) {
+        await waitForLegadoRate(network, source, token);
+        check();
+        if (!allowed(source, safe)) throw const RequestCancelled();
+      }
       requestGuard?.call(safe, null);
       try {
         final fetched = await network.get(

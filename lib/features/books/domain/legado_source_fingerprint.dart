@@ -14,6 +14,7 @@ String legadoSourceFingerprint(LegadoSource source) => sha256
           _canonical(
             source.toJson()
               ..remove('chapterFields')
+              ..remove('concurrentRate')
               ..remove('requiresLogin')
               ..remove('usesBrowser'),
           ),

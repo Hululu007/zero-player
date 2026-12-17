@@ -84,6 +84,7 @@ BookSource importLegadoBook(Map raw) {
         : _sourceKey(key, declared, endpoint),
     'updatedAt': int.tryParse('${raw['lastUpdateTime']}') ?? 0,
     'legado': {
+      if (kind == 'text') 'concurrentRate': raw['concurrentRate'],
       'search': search,
       'explore': explore.map((category) => category.toJson()).toList(),
       'enabledExplore': raw['enabledExplore'] != false,
@@ -182,6 +183,7 @@ BookSource importLegadoFeed(Map raw) {
     'group': raw['sourceGroup'],
     'mediaHosts': raw['mediaHosts'],
     'legado': {
+      if (kind == 'text') 'concurrentRate': raw['concurrentRate'],
       'search': address,
       if (kind == 'text' &&
           (_text(raw['loginUrl']).isNotEmpty ||
