@@ -1,10 +1,12 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:enough_convert/gbk.dart';
 
 import '../../../../core/network/document_encoding.dart';
 import '../../../sources/data/jsonc_decoder.dart';
 import '../../domain/book.dart';
+import '../../domain/legado_source.dart';
 import '../../domain/legado_web_options.dart';
 import 'legado_encoding.dart';
 
@@ -221,6 +223,68 @@ String legadoEscape(String input) {
   return out.toString();
 }
 
+// Match whole script literals to the immutable source, never to addresses
+// supplied by a response or a stored request alone. Resolve templates in
+// request data only. Substituting a site field into JS would turn it into code.
+final _scripts = Expando<Map<String, Set<String>>>();
+
+Map<String, Set<String>> _declaredScripts(LegadoSource spec) {
+  final scripts = <String, Set<String>>{'js': {}, 'bodyJs': {}};
+  for (final raw in spec.urlRules.where(LegadoSource.declaresUrlScript)) {
+    final start = raw.indexOf(_optionsStart);
+    if (start < 0) continue;
+    try {
+      final options = _requestObject(raw.substring(start + 1), 1);
+      if (options is! Map) continue;
+      for (final entry in scripts.entries) {
+        final script = options[entry.key];
+        if (script is String &&
+            script.trim().isNotEmpty &&
+            script.length <= 16384 &&
+            !script.contains('\x00') &&
+            !script.contains('{{')) {
+          entry.value.add(script);
+        }
+      }
+    } on FormatException {
+      // A dynamically assembled options object declares no script.
+    }
+  }
+  return scripts;
+}
+
+bool declaredLegadoUrlScript(BookSource source, String name, Object? code) {
+  final spec = source.legado;
+  if (code is! String ||
+      source.kind != BookKind.text ||
+      spec == null ||
+      !spec.usesUrlScripts) {
+    return false;
+  }
+  final scripts = _scripts[spec] ??= _declaredScripts(spec);
+  return scripts[name]?.contains(code) == true;
+}
+
+// Book and chapter records retain a compact reference, never program text.
+String _bodyId(String code) => sha256.convert(utf8.encode(code)).toString();
+
+String _responseScript(BookSource source, Map options) {
+  final raw = options['bodyJs'];
+  if (declaredLegadoUrlScript(source, 'bodyJs', raw)) return raw as String;
+  final id = options['_zpBodyId'];
+  if (id == null) return '';
+  final spec = source.legado;
+  if (source.kind == BookKind.text && spec != null && spec.usesUrlScripts) {
+    final scripts = _scripts[spec] ??= _declaredScripts(spec);
+    for (final script in scripts['bodyJs']!) {
+      if (_bodyId(script) == id) return script;
+    }
+  }
+  throw const FormatException('响应脚本已更新，请刷新目录');
+}
+
+typedef LegadoUrlRewrite = String? Function(String code, String address);
+
 final class LegadoRequest {
   LegadoRequest._(
     this.uri,
@@ -231,6 +295,7 @@ final class LegadoRequest {
     this.form,
     this.json, {
     this.zip = false,
+    this.bodyScript = '',
   });
 
   factory LegadoRequest.chapter(BookSource source, String value) {
@@ -258,6 +323,7 @@ final class LegadoRequest {
     bool media = false,
     Uri Function(Uri target)? resolveGbkSearchPath,
     String Function(String)? evaluate,
+    LegadoUrlRewrite? rewrite,
   }) {
     rule = _requestSyntax(rule);
     final start = rule.indexOf(_optionsStart);
@@ -318,7 +384,7 @@ final class LegadoRequest {
     if (address.trim().isEmpty || address.startsWith('#')) {
       throw const FormatException('Legado 请求地址为空');
     }
-    final uri =
+    var uri =
         resolveGbkSearchPath != null &&
             encoding == gbk &&
             method == 'GET' &&
@@ -326,6 +392,27 @@ final class LegadoRequest {
             web == null
         ? resolveGbkSearchPath(base.resolve(address.trim()))
         : source.resolve(base, address, media: media);
+    final canApply = !media && !zip && uri.origin == source.endpoint.origin;
+    final js = options['js'];
+    if (canApply && declaredLegadoUrlScript(source, 'js', js)) {
+      if (rewrite == null) throw const FormatException('请求地址脚本需要先在书源中执行');
+      final url = rewrite(js as String, uri.toString());
+      if (url != null) {
+        if (url.trim().isEmpty ||
+            url.length > 4096 ||
+            url.contains(_optionsStart)) {
+          throw const FormatException('请求地址脚本返回的地址无效');
+        }
+        final next = source.resolve(base, url);
+        if (uri.origin != next.origin) {
+          throw const FormatException('请求地址脚本不能更改站点');
+        }
+        uri = next;
+      }
+    }
+    final bodyScript = canApply && web == null
+        ? _responseScript(source, options)
+        : '';
     final specificHeaders = legadoHeaders(
       options['headers'] ?? options['header'],
       source.endpoint,
@@ -345,6 +432,7 @@ final class LegadoRequest {
         null,
         null,
         zip: zip,
+        bodyScript: bodyScript,
       );
     }
     if (method != 'POST') throw const FormatException('Legado 仅支持 GET 和 POST');
@@ -365,6 +453,7 @@ final class LegadoRequest {
         null,
         rendered,
         zip: zip,
+        bodyScript: bodyScript,
       );
     }
     if (body is! String && body != null) {
@@ -412,6 +501,7 @@ final class LegadoRequest {
       form,
       null,
       zip: zip,
+      bodyScript: bodyScript,
     );
   }
 
@@ -421,6 +511,7 @@ final class LegadoRequest {
   final Encoding encoding;
   final LegadoWebOptions? web;
   final bool zip;
+  final String bodyScript;
   final Map<String, String>? form;
   final Map<String, Object?>? json;
 
@@ -439,6 +530,7 @@ final class LegadoRequest {
 
   String _reference() {
     if (!zip &&
+        bodyScript.isEmpty &&
         _specificHeaders.isEmpty &&
         form == null &&
         json == null &&
@@ -447,7 +539,7 @@ final class LegadoRequest {
     }
     final data = form;
     final body = data == null ? json : encodeDocumentForm(data, encoding);
-    return '$uri,${jsonEncode({if (zip) 'type': 'zip', if (_specificHeaders.isNotEmpty) 'headers': _specificHeaders, if (body != null) 'method': 'POST', 'body': ?body, if (data != null && encoding != utf8) 'charset': encoding.name, ...?web?.toJson()})}';
+    return '$uri,${jsonEncode({if (zip) 'type': 'zip', if (bodyScript.isNotEmpty) '_zpBodyId': _bodyId(bodyScript), if (_specificHeaders.isNotEmpty) 'headers': _specificHeaders, if (body != null) 'method': 'POST', 'body': ?body, if (data != null && encoding != utf8) 'charset': encoding.name, ...?web?.toJson()})}';
   }
 }
 

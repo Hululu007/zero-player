@@ -368,7 +368,8 @@ final class BookSource {
 
   bool get hasLegadoHelpers =>
       kind == BookKind.text &&
-      (legado?.headerScript.isNotEmpty == true ||
+      (legado?.usesUrlScripts == true ||
+          legado?.headerScript.isNotEmpty == true ||
           hasLegadoSupplement ||
           hasLegadoDownloads ||
           legado?.separateReading == true ||

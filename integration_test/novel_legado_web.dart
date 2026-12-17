@@ -20,7 +20,103 @@ BookSource _webSource() {
   });
 }
 
-void _webPages() {
+void _webRequestOptions() {
+  testWidgets(
+    'reviewed request and response scripts persist when downloading chapters',
+    (_) async {
+      final temp = await VerifiedTempDirectory.create('legado-url-');
+      const host = 'catalogue.fixture.example';
+      final source = parseBookSourceRecord({
+        'bookSourceName': '请求与响应',
+        'bookSourceUrl': 'https://$host',
+        'searchUrl':
+            '''/first?q={{key}},{"js":"java.put('query',key); result.replace('/first','/find') + '&p=' + page","bodyJs":"result.replace('TITLE',java.get('query'))"}''',
+        'ruleSearch': {'bookList': 'li', 'name': 'a@text', 'bookUrl': 'a@href'},
+        'ruleToc': {
+          'chapterList': 'li',
+          'chapterName': 'a@text',
+          'chapterUrl':
+              r'''a@href##$##,{"js":"result + '/full'","bodyJs":"java.put('label',chapter.title);JSON.parse(result).html"}''',
+        },
+        'ruleContent': {'content': "p@text@js:java.get('label')+' '+result"},
+      });
+      try {
+        await HttpOverrides.runWithHttpOverrides(
+          () => withPublicationCatalogue(
+            (site) async {
+              final app = AppServices.scoped(
+                temp.directory,
+                AppDatabase.memory(),
+              );
+              try {
+                await app.settings.load();
+                await app.supervision.load();
+                final repo = app.books;
+                const kind = BookKind.text;
+                final token = CancellationToken();
+                await repo.importSources([source]);
+                await repo.setSourcesEnabled(kind, {source.id}, true);
+                await repo.find(kind, '秋风', token, sourceId: source.id);
+                expect(site.requests, isEmpty);
+                await repo.setSourcesEnabled(kind, {source.id}, false);
+                await repo.setSourcesEnabled(
+                  kind,
+                  {source.id},
+                  true,
+                  reviewed: [(await repo.sourceEntry(kind, source.id))!],
+                );
+                final errors = <String>[];
+                final books = (await repo.find(
+                  kind,
+                  '秋风',
+                  token,
+                  sourceId: source.id,
+                  onSourceFailure: (_, error) => errors.add('$error'),
+                )).books;
+                expect(books, hasLength(1), reason: '$errors ${site.requests}');
+                expect(books.single.title, '秋风');
+                expect(site.requests.single.queryParameters, {
+                  'q': '秋风',
+                  'p': '1',
+                });
+                final chapters = await repo.chapters(books.single, token);
+                expect(chapters, hasLength(1));
+                final chapter = chapters.single;
+                expect(chapter.uri.path, '/one/full');
+                expect(chapter.request, isNot(contains('JSON.parse')));
+                await repo.download(books.single, chapter, token);
+                expect(
+                  (await repo.offlineText(books.single, chapter, token)).body,
+                  '第一章 正文',
+                );
+                expect(site.requests.map((uri) => uri.path), [
+                  '/find',
+                  '/book',
+                  '/one/full',
+                ]);
+              } finally {
+                await app.close();
+              }
+            },
+            respond: (req) async {
+              req.response.headers.contentType = ContentType.html;
+              req.response.write(switch (req.uri.path) {
+                '/find' => '<li><a href="/book">TITLE</a></li>',
+                '/book' => '<li><a href="/one">第一章</a></li>',
+                '/one/full' => '{"html":"<p>正文</p>"}',
+                _ => 'unexpected',
+              });
+              await req.response.close();
+            },
+          ),
+          _LocalNetwork(),
+        );
+      } finally {
+        await temp.delete();
+      }
+    },
+  );
+
   testWidgets(
     'approved resource matches and injected scripts preserve offline text and request order',
     (_) async {
@@ -174,7 +270,10 @@ void _webPages() {
       throwsA(isA<FormatException>()),
     );
   });
+}
 
+void _webPages() {
+  _webRequestOptions();
   testWidgets(
     'scripted pages use isolated DOM, controlled timers and extraction',
     (_) async {

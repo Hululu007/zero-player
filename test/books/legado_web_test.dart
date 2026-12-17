@@ -24,6 +24,81 @@ BookSource _source([
 
 void main() {
   test(
+    'URL options may only select complete, declared scripts, never code from a page',
+    () {
+      BookSource make(String body) => parseBookSourceRecord({
+        'bookSourceName': '请求地址',
+        'bookSourceUrl': 'https://novels.example',
+        'searchUrl':
+            "/s?q={{key}},${jsonEncode({'js': "result + '&p=1'", 'bodyJs': body})}",
+        'ruleToc': {
+          'chapterList': 'li',
+          'chapterName': 'a@text',
+          'chapterUrl': 'a@href',
+        },
+        'ruleContent': {'content': 'p@text'},
+      });
+      const script = "result.replace('x','y')";
+      final source = make(script);
+      expect(source.needsScriptReview, isTrue);
+      expect(source.legado!.cautions.join(), contains('调整本站地址'));
+      expect(bookScriptApprovalKey(source), startsWith('url-scripts-v1:'));
+      final base = source.endpoint;
+      final raw = source.legado!.search;
+      final request = LegadoRequest.parse(
+        source,
+        base,
+        raw,
+        key: 'x',
+        rewrite: (code, url) {
+          expect(code, "result + '&p=1'");
+          expect(url, 'https://novels.example/s?q=x');
+          return '$url&p=1';
+        },
+      );
+      expect(request.bodyScript, script);
+      expect(request.reference, isNot(contains('replace')));
+      expect(request.uri.query, 'q=x&p=1');
+      expect(
+        LegadoRequest.parse(source, base, request.reference).bodyScript,
+        script,
+      );
+      expect(
+        () => LegadoRequest.parse(make('result'), base, request.reference),
+        throwsFormatException,
+      );
+      for (final bad in [
+        '//unconfirmed.example/s',
+        '/ok,{"method":"POST"}',
+        '',
+      ]) {
+        expect(
+          () =>
+              LegadoRequest.parse(source, base, raw, rewrite: (_, url) => bad),
+          throwsFormatException,
+        );
+      }
+      final injected = LegadoRequest.parse(
+        source,
+        base,
+        '/s,{"js":"untrusted()","bodyJs":"untrusted()"}',
+        rewrite: (_, url) => throw StateError('unexpected script'),
+      );
+      expect(injected.uri.path, '/s');
+      expect(injected.reference, isEmpty);
+      expect(injected.bodyScript, isEmpty);
+      expect(
+        declaredLegadoUrlScript(
+          make("result + '{{key}}'"),
+          'bodyJs',
+          "result + '{{key}}'",
+        ),
+        isFalse,
+      );
+    },
+  );
+
+  test(
     'sourceRegex applies only to chapter rendering and gets a new approval key',
     () {
       BookSource sample(String link) => parseBookSourceRecord({

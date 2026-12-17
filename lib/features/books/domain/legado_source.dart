@@ -374,6 +374,31 @@ final class LegadoSource {
 
   String get chapterResourcePattern => chapterFields['sourceRegex'] ?? '';
 
+  Iterable<String> get urlRules sync* {
+    yield search;
+    yield* explore;
+    for (final key in const [
+      'searchLink',
+      'exploreLink',
+      'toc',
+      'chapterUrl',
+      'nextToc',
+      'nextContent',
+      'nextExplore',
+      'nextArticles',
+      'articleLink',
+    ]) {
+      final rule = rules[key];
+      if (rule != null) yield rule;
+    }
+  }
+
+  static final _urlScript = RegExp(
+    r"""[,{]\s*["']?(?:js|bodyJs)["']?\s*:\s*["']""",
+  );
+  static bool declaresUrlScript(String rule) => _urlScript.hasMatch(rule);
+  late final bool usesUrlScripts = urlRules.any(declaresUrlScript);
+
   late final bool requestsRendering =
       callsWebView ||
       [
@@ -400,6 +425,9 @@ final class LegadoSource {
       yield '会在隔离环境中运行请求头脚本，仅允许设置本站的公开请求头，不读取登录状态。脚本出错时使用默认请求头';
     } else if (skippedHeader) {
       yield '已忽略可能涉及登录、签名、设备标识或格式异常的请求头脚本，部分页面可能无法加载';
+    }
+    if (usesUrlScripts) {
+      yield '书源脚本可在请求前调整本站地址，或在解析前处理返回的文字。地址仍受站点限制';
     }
     if (usesFonts) {
       yield '脚本可读取内嵌或本站的 TrueType 字体，用字形匹配还原正文。单份最多 1 MiB，匹配结果可能有误';

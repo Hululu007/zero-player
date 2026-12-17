@@ -33,6 +33,7 @@ import 'legado_fonts.dart';
 enum LegadoOperation {
   renderPage,
   sourceHeaders,
+  responseBody,
   address,
   discovery,
   matchBookUrl,
@@ -295,6 +296,7 @@ final class _LegadoEvaluation {
   LegadoPage run() => switch (job.operation) {
     LegadoOperation.renderPage => _renderPage(),
     LegadoOperation.sourceHeaders => _sourceHeaders(),
+    LegadoOperation.responseBody => _responseBody(),
     LegadoOperation.address => _address(),
     LegadoOperation.discovery => _explore(),
     LegadoOperation.matchBookUrl => _matchBookUrl(),
@@ -388,6 +390,30 @@ final class _LegadoEvaluation {
     );
   }
 
+  LegadoPage _responseBody() {
+    if (!declaredLegadoUrlScript(source, 'bodyJs', job.address)) {
+      throw const FormatException('响应脚本未在书源中声明');
+    }
+    final value = evaluator.script(job.address, job.input);
+    if (value == null) throw const FormatException('响应脚本未返回内容');
+    return LegadoPage(
+      content: value is String ? value : jsonEncode(value),
+      variables: evaluator.snapshot(),
+    );
+  }
+
+  String? _rewrite(String code, String address) {
+    final value = evaluator.script(code, address);
+    if (value == null) return null;
+    if (value is! String) throw const FormatException('请求脚本没有返回地址');
+    return value;
+  }
+
+  bool _urlScript(String value) =>
+      source.kind == BookKind.text &&
+      source.legado!.usesUrlScripts &&
+      LegadoSource.declaresUrlScript(value);
+
   LegadoPage _address() {
     var address = job.address;
     Object? result = address;
@@ -416,7 +442,7 @@ final class _LegadoEvaluation {
     for (final item in values.take(80)) {
       final value = item is Map ? item['url'] : item;
       if (value is! String || value.isEmpty) continue;
-      if (!needsLegadoExpression(value)) {
+      if (!needsLegadoExpression(value) && !_urlScript(value)) {
         links.add(value);
         continue;
       }
@@ -440,10 +466,13 @@ final class _LegadoEvaluation {
       final request =
           source.declaredLegadoSearch != null &&
               job.address == source.legado!.search
-          ? LegadoSearchSession(
-              source,
-              null,
-            ).parse(value, job.query, job.page, evaluate: evaluate)
+          ? LegadoSearchSession(source, null).parse(
+              value,
+              job.query,
+              job.page,
+              evaluate: evaluate,
+              rewrite: _rewrite,
+            )
           : LegadoRequest.parse(
               source,
               job.uri,
@@ -451,6 +480,7 @@ final class _LegadoEvaluation {
               key: job.query,
               page: job.page,
               evaluate: evaluate,
+              rewrite: _rewrite,
             );
       links.add(request.targetKey);
     }
@@ -752,7 +782,7 @@ final class _LegadoEvaluation {
     }
     final tocRequest = toc.isEmpty
         ? null
-        : LegadoRequest.parse(source, job.uri, toc);
+        : LegadoRequest.parse(source, job.uri, toc, rewrite: _rewrite);
     if (tocRequest != null &&
         (tocRequest.uri != job.uri ||
             (tocRequest.reference.isNotEmpty &&
@@ -1163,6 +1193,25 @@ final class _LegadoEvaluation {
   }
 
   List<String> _links(String name, Object? value) {
+    final links = _rawLinks(name, value);
+    if (source.kind != BookKind.text || !source.legado!.usesUrlScripts) {
+      return links;
+    }
+    return [
+      for (final link in links)
+        _urlScript(link)
+            ? LegadoRequest.parse(
+                source,
+                job.uri,
+                link,
+                page: job.page + 1,
+                rewrite: _rewrite,
+              ).targetKey
+            : link,
+    ];
+  }
+
+  List<String> _rawLinks(String name, Object? value) {
     final rule = rules[name] ?? '';
     if (rule.isEmpty) return const [];
     final document = value is dom.Document
@@ -1212,6 +1261,7 @@ final class _LegadoEvaluation {
         source,
         base ?? job.uri,
         value,
+        rewrite: _rewrite,
         key: job.query,
         page: job.page,
         media:

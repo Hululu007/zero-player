@@ -44,6 +44,7 @@ part 'legado_web_file.dart';
 part 'legado_web_calls.dart';
 part 'legado_state.dart';
 part 'legado_headers.dart';
+part 'legado_http.dart';
 
 final class LegadoBookClient {
   const LegadoBookClient(
@@ -355,7 +356,7 @@ final class LegadoBookClient {
     String query = '',
     required int page,
     required bool discovery,
-    Map<String, String> variables = const {},
+    required Map<String, String> variables,
     LegadoSearchSession? session,
     bool allowDiscoveryNetworkExpansion = true,
   }) async {
@@ -364,6 +365,9 @@ final class LegadoBookClient {
       request,
       token,
       search: session,
+      query: query,
+      page: page,
+      bindings: variables,
       allowRedirects:
           identical(site, source) &&
           (!discovery || allowDiscoveryNetworkExpansion),
@@ -474,11 +478,14 @@ final class LegadoBookClient {
       // Only pages with known addresses may be fetched in parallel. Parse
       // them in order so the volume inherited from a previous page is stable.
       final documents = await Future.wait([
-        for (final next in queue.skip(index).take(pageConcurrency.clamp(1, 8)))
+        for (final (offset, next)
+            in queue.skip(index).take(pageConcurrency.clamp(1, 8)).indexed)
           _fetch(
             source,
             next,
             token,
+            page: index + offset + (separateToc ? 0 : 1),
+            book: book,
             maxBytes: articles ? 2 * 1024 * 1024 : bookChapterCatalogPageBytes,
             requestGuard: requestGuard,
           ),
@@ -665,6 +672,7 @@ final class LegadoBookClient {
       source,
       request,
       token,
+      book: book,
       requestGuard: requestGuard,
     );
     final result = await _run(
@@ -917,7 +925,10 @@ final class LegadoBookClient {
       try {
         final result =
             legadoScriptMarker.hasMatch(address) ||
-                needsLegadoExpression(address)
+                needsLegadoExpression(address) ||
+                source.kind == BookKind.text &&
+                    source.legado!.usesUrlScripts &&
+                    LegadoSource.declaresUrlScript(address)
             ? await _run(
                 LegadoJob(
                   source,
@@ -992,6 +1003,15 @@ final class LegadoBookClient {
         chapter: job.chapter,
       );
     }
+    void checkUrlScripts() {
+      if (job.source.kind == BookKind.text &&
+          job.source.legado!.usesUrlScripts &&
+          allowPage?.call(job.source, job.source.endpoint) != true) {
+        throw const FormatException('请在书源管理中确认请求和响应脚本');
+      }
+    }
+
+    checkUrlScripts();
     final state = await _LegadoState.open(
       this,
       job,
@@ -1020,6 +1040,7 @@ final class LegadoBookClient {
         final allowed = cipherApproved();
         final zip = zipApproved();
         final fonts = fontsApproved();
+        checkUrlScripts();
         final page = await runLegadoJob(
           job.withDocuments(documents),
           token,
@@ -1031,6 +1052,7 @@ final class LegadoBookClient {
           cache: state.frame,
           onCacheUpdate: (value) => state.result = value,
         );
+        checkUrlScripts();
         if (fonts && !fontsApproved()) throw const RequestCancelled();
         if (zip && !zipApproved()) throw const RequestCancelled();
         if (allowed && !cipherApproved()) throw const RequestCancelled();
@@ -1227,6 +1249,11 @@ final class LegadoBookClient {
     bool allowRedirects = true,
     bool media = false,
     bool chapterPage = false,
+    String query = '',
+    int page = 1,
+    Book? book,
+    BookChapter? chapter,
+    Map<String, String>? bindings,
     LegadoSearchSession? search,
     bool inspectSearchPost = false,
     bool checkBatch = false,
@@ -1260,6 +1287,9 @@ final class LegadoBookClient {
       }
     }
 
+    if (request.bodyScript.isNotEmpty) {
+      _requireResponseScript(source, owner, request.uri);
+    }
     requireReadingSite(request.uri);
     requireBinary(request.uri);
     if (owner.legado?.concurrentRate != null) {
@@ -1355,6 +1385,21 @@ final class LegadoBookClient {
       }
       return result;
     }
+    if (request.bodyScript.isNotEmpty) {
+      return _responseBody(
+        source,
+        owner,
+        request,
+        document,
+        token,
+        maxBytes,
+        query: query,
+        page: page,
+        book: book,
+        chapter: chapter,
+        bindings: bindings,
+      );
+    }
     final web = request.web;
     final allowed = allowPage;
     if (media ||
@@ -1375,66 +1420,6 @@ final class LegadoBookClient {
       contentScript: chapterPage ? source.legado!.rules['contentWebJs'] : null,
       allowed: allowed,
       requestGuard: requestGuard,
-    );
-  }
-
-  Future<Document> _requestDocument(
-    BookSource source,
-    LegadoRequest request,
-    CancellationToken token, {
-    int maxBytes = 2 * 1024 * 1024,
-    bool allowRedirects = true,
-    bool media = false,
-    BookRequestGuard? requestGuard,
-    DocumentProbe? probe,
-    bool captureRedirect = false,
-    required Map<String, String> dynamicHeaders,
-  }) {
-    final uri = source.requestTarget(request.uri, media: media);
-    requestGuard?.call(uri, request.targetKey);
-    final sameOrigin =
-        HeaderPolicy.origin(source.endpoint) == HeaderPolicy.origin(uri);
-    final headers = sameOrigin
-        ? request.withSourceHeaders(dynamicHeaders)
-        : const <String, String>{};
-    if (!sameOrigin && (request.json != null || request.form != null)) {
-      throw const FormatException('Legado POST 仅支持来源同源地址');
-    }
-    if (request.json case final Map<String, Object?> body) {
-      return network.postJson(
-        uri,
-        body,
-        headers: headers,
-        captureRedirect: captureRedirect,
-        maxBytes: maxBytes,
-        cancellation: token,
-      );
-    }
-    if (request.form case final Map<String, String> body) {
-      return network.postForm(
-        uri,
-        body,
-        headers: headers,
-        captureRedirect: captureRedirect,
-        maxBytes: maxBytes,
-        cancellation: token,
-        encoding: request.encoding,
-      );
-    }
-    return network.get(
-      uri,
-      probe: probe,
-      headers: headers,
-      maxBytes: maxBytes,
-      networkTimeout: const Duration(seconds: 12),
-      cancellation: token,
-      validateTarget: (target) {
-        source.requestTarget(target, media: media);
-        requestGuard?.call(target, null);
-      },
-      mapRedirect: allowRedirects
-          ? null
-          : (_) => throw const FormatException('当前书源请求不允许重定向'),
     );
   }
 }

@@ -45,6 +45,7 @@ final class LegadoSearchSession {
     String query,
     int page, {
     String Function(String)? evaluate,
+    LegadoUrlRewrite? rewrite,
   }) {
     final base = source.endpoint;
     final target = base.resolve(legadoAddressPart(rule));
@@ -75,6 +76,7 @@ final class LegadoSearchSession {
       key: query,
       page: page,
       evaluate: evaluate,
+      rewrite: rewrite,
       resolveGbkSearchPath: template.any((part) => part.contains('{{key}}'))
           ? (uri) {
               final checked = GbkSearchPath(uri, '/${expected.join('/')}');

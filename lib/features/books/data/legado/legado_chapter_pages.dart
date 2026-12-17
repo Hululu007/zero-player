@@ -43,7 +43,7 @@ extension _LegadoChapterPages on LegadoBookClient {
     var indexed = false;
     var deferredCleanup = false;
     late final Document firstPage;
-    var variables = chapter.variables;
+    var variables = Map.of(chapter.variables);
     Future<LegadoPage> evaluate(
       LegadoOperation operation,
       Uri uri,
@@ -71,7 +71,7 @@ extension _LegadoChapterPages on LegadoBookClient {
       requestGuard: requestGuard,
     );
     void append(LegadoPage result) {
-      variables = result.variables;
+      variables = Map.of(result.variables);
       illustrations.addAll(result.illustrations);
       if (illustrations.length > BookResourceLimits.chapterImages) {
         throw const FormatException('章节插图数量超过限制');
@@ -79,7 +79,11 @@ extension _LegadoChapterPages on LegadoBookClient {
       if (result.content.isNotEmpty) pages.append(result.content);
     }
 
-    Future<Document> load(LegadoRequest request, {bool continuation = true}) {
+    Future<Document> load(
+      LegadoRequest request, {
+      bool continuation = true,
+      int pageNumber = 1,
+    }) {
       Future<Document> fetch() => separate
           ? _fetchChapter(source, request.uri, token, requestGuard)
           : _fetch(
@@ -88,6 +92,10 @@ extension _LegadoChapterPages on LegadoBookClient {
               token,
               requestGuard: requestGuard,
               chapterPage: true,
+              book: book,
+              chapter: chapter,
+              page: pageNumber,
+              bindings: variables,
             );
       return continuation && request.form == null && request.json == null
           ? retryBookPage(token, fetch)
@@ -119,7 +127,8 @@ extension _LegadoChapterPages on LegadoBookClient {
         }
       }
       final document =
-          ready.remove(next) ?? await load(next, continuation: page > 1);
+          ready.remove(next) ??
+          await load(next, continuation: page > 1, pageNumber: page);
       token.check();
       pages.received(next.uri, document);
       if (document.contentType?.toLowerCase().startsWith('image/') == true) {
