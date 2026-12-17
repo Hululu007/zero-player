@@ -196,6 +196,7 @@ void main() {
     expect(await lookup(), isFalse);
     await open('允许找回书籍地址…');
     expect(find.textContaining('404 或 410'), findsOneWidget);
+    expect(find.textContaining('可能找错书'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(await lookup(), isFalse);

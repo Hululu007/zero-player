@@ -108,10 +108,12 @@ final class BookClient {
     this.scriptMemory,
     this.siteCookies,
     this.readingApproval,
+    this.bookLocation,
   });
   final LegadoSourceMemory? Function(BookSource, Book?)? scriptMemory;
   final LegadoCookiesFor? siteCookies;
   final LegadoReadingApproval? readingApproval;
+  final Uri? Function(BookSource, Book)? bookLocation;
   final bool Function(BookSource, Uri)? allowLegadoPage, allowLegadoChapter;
   final BookParallelism Function()? parallelismProvider;
   BookParallelism get _limits =>
@@ -168,6 +170,7 @@ final class BookClient {
     scriptMemory: scriptMemory,
     siteCookies: siteCookies,
     readingApproval: readingApproval,
+    bookLocation: bookLocation,
   );
   ShuYinAudioClient get _shuyin => ShuYinAudioClient(network);
   BookanAudioClient get _bookan => BookanAudioClient(network);

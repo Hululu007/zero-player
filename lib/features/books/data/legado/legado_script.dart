@@ -377,7 +377,14 @@ const java = (() => {
     setContent: value => {current=value;return java;},
     getContent: () => current === original ? revive(request('row','',null)) : current,
     getSource: () => source,
-    // The caller already fetched a fresh details page for preUpdateJs.
+    reGetBook: () => {
+      const hit = request('reGetBook','',null);
+      if (hit) {
+        Object.assign(book,hit.fields);
+        Object.assign(store,hit.variables);
+      }
+    },
+    // The caller refreshes the detail page when opening the catalog.
     refreshTocUrl: () => '',
     timeFormat: dateText,
     timeFormatUTC: (value,pattern,offset=0) =>
@@ -544,6 +551,13 @@ Object? _result(
 ) {
   if ((method == 'ajax' || method == 'response') && value.contains('\x00')) {
     throw const FormatException('脚本地址不能包含控制字符');
+  }
+  if (method == 'reGetBook') {
+    final hit = documents['\x00lookup'];
+    if (hit == null) throw const FormatException('只能在目录更新脚本中找回书籍地址');
+    if (hit == 'off') return null;
+    if (hit == 'pending') throw const LegadoNeedsDocument('', 'reGetBook');
+    return jsonDecode(hit);
   }
   if (method == 'browser' || method == 'awaitBrowser') {
     if (request.length != 3 ||

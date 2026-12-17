@@ -23,7 +23,10 @@ BookSource _lookupSource({String? pre}) => parseBookSourceRecord({
     'chapterName': 'a@text',
     'chapterUrl': r'''a@href@js:result+"/" + java.get("edition")''',
   },
-  'ruleContent': {'content': 'article@text'},
+  'ruleContent': {
+    'content':
+        r'''article@text@js:result+" "+book.getBookUrl()+" "+java.get("edition")''',
+  },
 });
 
 Book _outdated(BookSource source) => Book(
@@ -51,10 +54,12 @@ final class _LookupSite {
         '<li><a href="/other">春秋</a><i>司马甲</i></li>'
         '<li><a href="/almost">春秋外传</a><i>司马乙</i></li>',
       );
-      if (!wrongAuthor)
+      if (!wrongAuthor) {
         res.write('<li><a href="/new" data-id="7">春秋</a><i>司马乙</i></li>');
-      if (duplicate)
+      }
+      if (duplicate) {
         res.write('<li><a href="/again" data-id="8">春秋</a><i>司马乙</i></li>');
+      }
     } else if (path == '/new' || path == '/old') {
       res.write('<h1>春秋</h1><i>${conflict ? "作者冲突" : "司马乙"}</i><p>修订版</p>');
     } else if (path == '/new/toc' || path == '/old/toc') {
@@ -76,6 +81,107 @@ final class _LookupSite {
 }
 
 void _legadoBookLookup() {
+  testWidgets(
+    'an exact POST result opens the recovered detail and catalog without submitting the form twice',
+    (_) async {
+      final source = _directSource(
+        r'''/exact,{"method":"POST","body":"q={{key}}"}''',
+      );
+      final book = Book(
+        source.id,
+        BookKind.text,
+        '春秋',
+        '',
+        source.endpoint.resolve('/old'),
+      );
+      await _withDirectSource(
+        source,
+        (app, sent) async {
+          final repo = app.books;
+          final token = CancellationToken();
+          await repo.setLegadoBookLookup(
+            (await repo.sourceEntry(BookKind.text, source.id))!,
+            true,
+          );
+          final detail = await repo.details(book, token);
+          expect(detail.id, book.id);
+          expect(detail.description, '新版');
+          final chapter = (await repo.chapters(detail, token)).single;
+          expect(chapter.uri.path, '/chapter/1');
+          expect(sent, ['GET /old', 'POST /exact']);
+        },
+        custom: (req, index) async {
+          if (req.method == 'POST' && req.uri.path == '/exact') {
+            await req.drain<void>();
+            req.response.write(
+              '<h1>春秋</h1><p>新版</p><li><a href="/chapter/1">第一章</a></li>',
+            );
+          } else {
+            req.response.statusCode = 404;
+          }
+        },
+      );
+    },
+  );
+
+  testWidgets(
+    'preUpdateJs reGetBook resolves before the first request, once and only in an approved active branch',
+    (_) async {
+      final source = _lookupSource(
+        pre: r'''
+      if (java.get("note")==="旧注") {
+        java.reGetBook();
+        java.put("after", book.getBookUrl()+"|"+book.getTocUrl()+"|"+book.getIntro()+"|"+java.get("edition"));
+        java.reGetBook();
+      }
+    ''',
+      );
+      final book = _outdated(source);
+      final site = _LookupSite()..failure = 200;
+      await _withDirectSource(source, (app, sent) async {
+        final repo = app.books;
+        final token = CancellationToken();
+        Future<List<BookChapter>> catalog(Book value) =>
+            repo.chapters(value, token, refresh: true);
+        final old = await catalog(book);
+        expect(old.first.uri.path, '/chapter/1/1');
+        expect(sent, ['GET /old', 'GET /old/toc']);
+        sent.clear();
+        await repo.setLegadoBookLookup(
+          (await repo.sourceEntry(BookKind.text, source.id))!,
+          true,
+        );
+        final bypass = Book.fromJson({
+          ...book.toJson(),
+          'variables': {'edition': '2'},
+        });
+        final other = await catalog(bypass);
+        expect(other.first.uri.path, '/chapter/1/2');
+        expect(sent, ['GET /old', 'GET /old/toc']);
+        sent.clear();
+        final parts = await catalog(book);
+        expect(parts.first.uri.path, '/chapter/1/7');
+        expect(sent, ['GET /find', 'GET /new', 'GET /new/toc']);
+        final url = source.endpoint.resolve('/new');
+        expect(parts.first.variables['after'], '$url|$url/toc|修订版|7');
+        expect(
+          await repo.readText(book, parts.first, token),
+          contains('/new 7'),
+        );
+        sent.clear();
+        site.failure = 404;
+        final updated = await repo.details(book, token);
+        final recovered = await repo.chapters(updated, token);
+        expect(recovered.first.uri.path, '/chapter/1/7');
+        expect(sent, ['GET /old', 'GET /find', 'GET /new', 'GET /new/toc']);
+        sent.clear();
+        site.duplicate = true;
+        await expectLater(catalog(book), throwsFormatException);
+        expect(sent, ['GET /find']);
+      }, custom: site.respond);
+    },
+  );
+
   testWidgets(
     'missing book recovery is opt-in, matches the exact author and keeps the shelf and downloaded chapters',
     (_) async {
@@ -156,7 +262,7 @@ void _legadoBookLookup() {
         for (final (i, chapter) in parts.indexed) {
           expect(
             (await repo.offlineText(book, chapter, token)).body,
-            contains('春秋修订版第${i + 1}章'),
+            allOf(contains('春秋修订版第${i + 1}章'), contains('/new 7')),
           );
         }
         expect(sent, ['GET /old']);

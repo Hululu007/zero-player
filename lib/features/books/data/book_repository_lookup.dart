@@ -1,6 +1,17 @@
 part of 'books_repository.dart';
 
 extension _BookRepositoryLookup on BooksRepository {
+  Uri? _bookLocation(BookSource source, Book book) {
+    if (_sourceAccess.entry(source.id)?.bookLookup != true ||
+        !_canPassDetails(source, book) ||
+        !_sitePermission(source, book, BookSiteOption.bookLookup)()) {
+      return null;
+    }
+    final uri = _memoryFor(source).location(book);
+    if (uri == null || _restrictedBookTarget(source, uri, null)) return null;
+    return uri;
+  }
+
   // The title comes from the saved book, never from a script argument.
   // Keep this opt-in independent of ordinary searches and one-shot probes.
   LegadoBookLookup? _bookLookup(
@@ -33,12 +44,14 @@ extension _BookRepositoryLookup on BooksRepository {
       guard(target.uri, target.request);
     }
 
-    Future<Book> search() async {
+    Future<(Book, LegadoDetailPage?)> search() async {
       check(book);
+      LegadoDetailPage? direct;
       final results = await _booksWithDiscoveryPolicy(
         source,
         book.title,
         token,
+        onSearchPage: (_, page) => direct = page,
       );
       check(book);
       final exact = {
@@ -53,7 +66,7 @@ extension _BookRepositoryLookup on BooksRepository {
       if (exact.length != 1) throw const FormatException('找到多个同名同作者的作品，已保留原目录');
       final hit = exact.values.single;
       check(hit);
-      return hit;
+      return (hit, direct);
     }
 
     return LegadoBookLookup(search, check);

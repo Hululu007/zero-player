@@ -318,6 +318,7 @@ final class BooksRepository {
     scriptMemory: _legadoMemory,
     siteCookies: _legadoCookies,
     readingApproval: _readingQueryApproval,
+    bookLocation: _bookLocation,
     onTextDownload: (source, book, links) {
       _directText.remove(book.id);
       if (links.isEmpty || store.vault.isPrivate(book.id)) return;

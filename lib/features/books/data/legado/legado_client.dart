@@ -60,12 +60,14 @@ final class LegadoBookClient {
     this.scriptMemory,
     this.siteCookies,
     this.readingApproval,
+    this.bookLocation,
   });
   final LegadoSourceMemory? Function(BookSource, Book?)? scriptMemory;
   final bool Function(BookSource, Uri)? allowPage, allowChapter;
   final DocumentClient network;
   final LegadoCookiesFor? siteCookies;
   final LegadoReadingApproval? readingApproval;
+  final Uri? Function(BookSource, Book)? bookLocation;
 
   Future<List<LegadoCategory>> categories(
     BookSource source,
@@ -564,6 +566,7 @@ final class LegadoBookClient {
           token,
           detailQueries: index == 0 ? queries : null,
           located: opening.located,
+          resolvedToc: index == 0 ? opening.resolvedToc : null,
           requestGuard: requestGuard,
         );
         variables = result.variables;
@@ -705,6 +708,11 @@ final class LegadoBookClient {
         tocUri != null &&
         allowPage?.call(source, tocUri) == true) {
       scriptMemory?.call(source, book)?.directory(book, tocUri);
+    }
+    if (lookup != null) {
+      final located = opening.located;
+      lookup._check(located ?? book);
+      lookup._located = located;
     }
     if (catalogPages != null && catalogPages._pages.isNotEmpty) {
       onCatalogPages?.call(catalogPages);
@@ -1012,6 +1020,10 @@ final class LegadoBookClient {
     CancellationToken token, {
     _DetailQueries? detailQueries,
     Book? located,
+    Uri? chapterBookUri,
+    Future<Map<String, Object>> Function()? reGetBook,
+    bool resolveToc = false,
+    String? resolvedToc,
     LegadoSearchSession? session,
     bool allowDiscoveryNetworkExpansion = true,
     BookRequestGuard? requestGuard,
@@ -1063,6 +1075,11 @@ final class LegadoBookClient {
         ? siteCookies?.call(job.source, job.book)
         : null;
     final documents = <String, String>{
+      if (job.operation == LegadoOperation.preUpdate)
+        '\x00lookup': reGetBook == null ? 'off' : 'pending',
+      if (resolveToc) '\x00resolveToc': '',
+      '\x00resolvedToc': ?resolvedToc,
+      if (chapterBookUri != null) '\x00located': chapterBookUri.toString(),
       if (located != null) ...{
         '\x00located': located.uri.toString(),
         '\x00locatedRequest': located.request,
@@ -1121,6 +1138,15 @@ final class LegadoBookClient {
         await state.publish();
         return page;
       } on LegadoNeedsDocument catch (pending) {
+        if (pending.mode == 'reGetBook' &&
+            reGetBook != null &&
+            documents['\x00lookup'] == 'pending') {
+          token.check();
+          documents['\x00lookup'] = jsonEncode(await reGetBook());
+          token.check();
+          attempt--;
+          continue;
+        }
         if (pending.mode == 'cookieReset' &&
             cookieScope != null &&
             documents['\x00cookieReset'] == 'ready') {

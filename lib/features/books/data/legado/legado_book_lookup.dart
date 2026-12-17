@@ -1,12 +1,19 @@
 part of 'legado_client.dart';
 
 /// A repository grants this capability for one opening, tied to one title
-/// and one source revision. Only a failure of the book request can trigger it.
+/// and one source revision. Only a missing book page or an actual
+/// preUpdateJs bridge call can trigger a search.
 final class LegadoBookLookup {
   LegadoBookLookup(this._find, this._check);
-  final Future<Book> Function() _find;
+  final Future<(Book, LegadoDetailPage?)> Function() _find;
   final void Function(Book) _check;
   RemoteFailure? _failure;
+  Book? _located;
+
+  Book? confirmedLocation(Book original) {
+    _check(_located ?? original);
+    return _located;
+  }
 
   Future<Document> _watch(Future<Document> request) async {
     try {
@@ -29,6 +36,7 @@ typedef _CatalogOpening = ({
   _DetailQueries? queries,
   Map<String, String> variables,
   Book? located,
+  String? resolvedToc,
 });
 
 extension _LegadoLookup on LegadoBookClient {
@@ -41,7 +49,7 @@ extension _LegadoLookup on LegadoBookClient {
     required bool failed,
   }) async {
     lookup._check(original);
-    final hit = await lookup._find();
+    final (hit, direct) = await lookup._find();
     lookup._check(hit);
     if (hit.title != original.title ||
         hit.author != original.author ||
@@ -54,12 +62,24 @@ extension _LegadoLookup on LegadoBookClient {
       ...hit.toJson(),
       'variables': {...original.variables, ...hit.variables},
     });
+    // Exact matches can be the search response itself. Validate the
+    // single-use handoff against the actual hit before merging variables.
+    final document = direct?._take(
+      source,
+      hit,
+      _stored(source, hit.uri, hit.request),
+      guard,
+      token,
+    );
     LegadoDetailPage? page;
     final updated = await _details(
       source,
       candidate,
       token,
       requestGuard: guard,
+      searchPage: document == null
+          ? null
+          : LegadoDetailPage._(source, candidate, document),
       verifyIdentity: true,
       onPage: (p) => page = p,
     );
@@ -76,64 +96,36 @@ extension _LegadoLookup on LegadoBookClient {
     LegadoBookLookup? lookup,
     LegadoDetailPage? page,
   ) async {
+    _CatalogOpening? moved;
     final prior = page?._located;
     if (prior != null && lookup != null && identical(page?._book, book)) {
       lookup._check(prior);
       final request = _stored(source, prior.uri, prior.request);
       final document = page?._take(source, book, request, guard, token);
       if (document != null) {
-        return (
+        moved = (
           request: request,
           document: document,
           queries: page?._queries,
           variables: prior.variables,
           located: prior,
+          resolvedToc: page?._resolvedToc,
         );
       }
     }
-    final previous = prior == null
-        ? page?._take(source, book, first, guard, token)
-        : null;
-    if (previous != null || lookup == null || guard == null) {
-      return (
-        request: first,
-        document: previous,
-        queries: previous != null ? page?._queries : null,
-        variables: book.variables,
-        located: null,
-      );
-    }
-    try {
-      final document = await _fetch(
-        source,
-        first,
-        token,
-        page: 1,
-        book: book,
-        maxBytes: bookChapterCatalogPageBytes,
-        requestGuard: guard,
-        lookup: lookup,
-      );
-      return (
-        request: first,
-        document: document,
-        queries: null,
-        variables: book.variables,
-        located: null,
-      );
-    } on RemoteFailure catch (error) {
-      if (!lookup._missing(error)) rethrow;
-      final recovered = await _findBook(
+
+    Future<_CatalogOpening> recover({required bool failed}) async {
+      final result = await _findBook(
         source,
         book,
-        lookup,
+        lookup!,
         token,
-        guard,
-        failed: true,
+        guard!,
+        failed: failed,
       );
-      final remote = recovered.book;
+      final remote = result.book;
       final request = _stored(source, remote.uri, remote.request);
-      final document = recovered.page?._take(
+      final document = result.page?._take(
         source,
         remote,
         request,
@@ -143,11 +135,102 @@ extension _LegadoLookup on LegadoBookClient {
       return (
         request: request,
         document: document,
-        queries: recovered.page?._queries,
+        queries: result.page?._queries,
         variables: remote.variables,
         located: remote,
+        resolvedToc: document == null ? null : result.page?._resolvedToc,
       );
     }
+
+    var variables = moved?.variables ?? book.variables;
+    if (source.kind == BookKind.text &&
+        source.format == BookFormat.html &&
+        source.legado!.rechecksBook) {
+      // Only an actual bridge call inside the executed branch may send the
+      // title. A prior recovery from details satisfies that call as well.
+      final pre = await _run(
+        LegadoJob(
+          source,
+          book.uri,
+          LegadoOperation.preUpdate,
+          book: book,
+          variables: variables,
+        ),
+        token,
+        requestGuard: guard,
+        located: moved?.located,
+        reGetBook: lookup == null || guard == null
+            ? null
+            : () async {
+                final found = moved ??= await recover(failed: false);
+                lookup._check(found.located!);
+                return _lookupFields(found);
+              },
+      );
+      variables = pre.variables;
+    }
+    if (moved case final active?) {
+      return (
+        request: active.request,
+        document: active.document,
+        queries: active.queries,
+        variables: variables,
+        located: active.located,
+        resolvedToc: active.resolvedToc,
+      );
+    }
+    final previous = prior == null
+        ? page?._take(source, book, first, guard, token)
+        : null;
+    Document? document = previous;
+    if (document == null && lookup != null && guard != null) {
+      try {
+        document = await _fetch(
+          source,
+          first,
+          token,
+          page: 1,
+          book: book,
+          maxBytes: bookChapterCatalogPageBytes,
+          requestGuard: guard,
+          lookup: lookup,
+        );
+      } on RemoteFailure catch (error) {
+        if (!lookup._missing(error)) rethrow;
+        return recover(failed: true);
+      }
+    }
+    return (
+      request: first,
+      document: document,
+      queries: previous != null ? page?._queries : null,
+      variables: variables,
+      located: null,
+      resolvedToc: null,
+    );
+  }
+
+  Map<String, Object> _lookupFields(_CatalogOpening found) {
+    final remote = found.located!;
+    final address = legadoAddressPart(found.resolvedToc ?? '');
+    final toc = address.isEmpty ? remote.uri : remote.uri.resolve(address);
+    return {
+      'fields': {
+        'bookUrl': remote.uri.toString(),
+        'tocUrl':
+            toc.scheme == 'https' &&
+                toc.origin == remote.uri.origin &&
+                toc.userInfo.isEmpty
+            ? toc.toString()
+            : remote.uri.toString(),
+        'intro': remote.description,
+        'coverUrl': remote.cover,
+        'wordCount': remote.wordCount,
+        'latestChapterTitle': remote.latestChapter,
+        'kind': remote.legadoKind,
+      },
+      'variables': remote.variables,
+    };
   }
 
   Future<Book> _details(
@@ -162,7 +245,7 @@ extension _LegadoLookup on LegadoBookClient {
   }) async {
     final rules = source.legado!.rules;
     if (!rules.keys.any((key) => key.startsWith('info'))) {
-      if (searchPage != null && _canShareDetails(source)) {
+      if (searchPage != null && (verifyIdentity || _canShareDetails(source))) {
         onPage?.call(searchPage);
       }
       return book;
@@ -201,6 +284,7 @@ extension _LegadoLookup on LegadoBookClient {
             page._document,
             page._queries,
             recovered.book,
+            page._resolvedToc,
           ),
         );
       }
@@ -226,6 +310,7 @@ extension _LegadoLookup on LegadoBookClient {
       token,
       requestGuard: requestGuard,
       detailQueries: queries,
+      resolveToc: verifyIdentity && source.legado!.rechecksBook,
     );
     final details = result.books.firstOrNull;
     if (verifyIdentity &&
@@ -254,7 +339,16 @@ extension _LegadoLookup on LegadoBookClient {
         document.bytes.isNotEmpty &&
         document.bytes.length <= 2 * 1024 * 1024 &&
         request.reference == book.request) {
-      onPage(LegadoDetailPage._(source, updated, document, queries));
+      onPage(
+        LegadoDetailPage._(
+          source,
+          updated,
+          document,
+          queries,
+          null,
+          result.links.firstOrNull,
+        ),
+      );
     }
     return updated;
   }

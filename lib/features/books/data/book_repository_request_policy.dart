@@ -300,12 +300,13 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
     _bookPages.catalog.take(book);
     LegadoCatalogPages? catalog;
     final detailPage = _bookPages.detail.take(token, downloadGuard.lease());
+    final lookup = _bookLookup(source, book, active, guard);
     final raw = await client.chapters(
       source,
       book,
       active,
       requestGuard: guard,
-      lookup: _bookLookup(source, book, active, guard),
+      lookup: lookup,
       onCatalogPages: _canPassDetails(source, book)
           ? (page) => catalog = page
           : null,
@@ -326,6 +327,10 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
     active.check();
     if (source.legado?.readsNavigation == true) {
       client.scriptMemory?.call(source, book)?.visible(book, chapters);
+    }
+    if (lookup != null && chapters.isNotEmpty) {
+      final located = lookup.confirmedLocation(book);
+      _memoryFor(source).rememberLocation(book, located);
     }
     if (catalog != null &&
         chapters.length == raw.length &&

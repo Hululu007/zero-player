@@ -40,6 +40,7 @@ enum LegadoOperation {
   details,
   downloads,
   books,
+  preUpdate,
   toc,
   formatToc,
   contentBatch,
@@ -303,6 +304,7 @@ final class _LegadoEvaluation {
     LegadoOperation.details => _detailBook(),
     LegadoOperation.downloads => _downloads(),
     LegadoOperation.books => _books(),
+    LegadoOperation.preUpdate => _preUpdate(),
     LegadoOperation.toc => _toc(),
     LegadoOperation.formatToc => LegadoPage(
       chapters: formatLegadoTitles(job.chapters, rules['formatJs'] ?? ''),
@@ -775,7 +777,9 @@ final class _LegadoEvaluation {
       return const LegadoPage();
     }
     final fields = _bookFields('info', row, title);
+    final resolveToc = job.documents.containsKey('\x00resolveToc');
     return LegadoPage(
+      links: [if (resolveToc) _link('toc', row, fallback: false)],
       books: [
         Book(
           source.id,
@@ -872,23 +876,34 @@ final class _LegadoEvaluation {
     return link;
   }
 
+  void _runPreUpdate(Object? root) {
+    final pre = rules['preUpdateJs'] ?? '';
+    if (pre.isEmpty) return;
+    if (legadoScriptMarker.hasMatch(pre)) {
+      evaluator.field(pre, root);
+    } else {
+      evaluator.script(pre, root);
+    }
+  }
+
+  LegadoPage _preUpdate() {
+    _runPreUpdate(evaluator.root);
+    return LegadoPage(variables: evaluator.snapshot());
+  }
+
   LegadoPage _toc() {
     final root = evaluator.root;
-    var toc = '';
-    if (job.page == 1 && job.address.isEmpty) {
+    final resolved = job.documents['\x00resolvedToc'];
+    var toc = resolved ?? '';
+    if (resolved == null && job.page == 1 && job.address.isEmpty) {
       final info = _details(root);
       if (source.kind == BookKind.text) {
         // Direct downloads can enter the catalog without opening details.
         if (_needsInfo) {
           _bookFields('info', info, bookLabel(_optional('infoTitle', info)));
         }
-        final pre = rules['preUpdateJs'] ?? '';
-        if (pre.isNotEmpty) {
-          if (legadoScriptMarker.hasMatch(pre)) {
-            evaluator.field(pre, root);
-          } else {
-            evaluator.script(pre, root);
-          }
+        if (source.format != BookFormat.html || !source.legado!.rechecksBook) {
+          _runPreUpdate(root);
         }
       }
       toc = _link('toc', info, fallback: false);

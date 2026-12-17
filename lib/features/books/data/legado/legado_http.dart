@@ -11,6 +11,7 @@ final class LegadoDetailPage {
     this._document, [
     this._queries,
     this._located,
+    this._resolvedToc,
   ]) : _fingerprint = bookDownloadSourceFingerprint(source);
 
   final String _fingerprint;
@@ -18,6 +19,7 @@ final class LegadoDetailPage {
   final Document _document;
   final _DetailQueries? _queries;
   final Book? _located;
+  final String? _resolvedToc;
   final _age = Stopwatch()..start();
   bool _used = false;
 

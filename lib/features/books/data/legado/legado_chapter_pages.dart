@@ -31,6 +31,9 @@ extension _LegadoChapterPages on LegadoBookClient {
         ? address
         : null;
 
+    final location = book != null && source.supportsLegadoLookup
+        ? bookLocation?.call(source, book)
+        : null;
     final separate = source.legado!.chapterSite != null;
     if (separate && chapter.request.isNotEmpty) {
       throw const FormatException('独立正文站不支持附加请求参数');
@@ -69,6 +72,7 @@ extension _LegadoChapterPages on LegadoBookClient {
         chapter: chapter,
       ),
       token,
+      chapterBookUri: location,
       requestGuard: requestGuard,
     );
     void append(LegadoPage result) {

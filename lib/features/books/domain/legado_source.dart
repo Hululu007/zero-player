@@ -328,6 +328,15 @@ final class LegadoSource {
             search,
             library,
           ].any(RegExp(r'\b(?:java|cache)\s*\.\s*put\s*\(').hasMatch);
+  // Only these pre-update scripts need to run before opening the book page.
+  // A matching name by itself never starts a search.
+  late final bool rechecksBook =
+      (evaluationRules['preUpdateJs'] ?? '').isNotEmpty &&
+      [
+        evaluationRules['preUpdateJs']!,
+        library,
+      ].any(RegExp(r'\breGetBook\b').hasMatch);
+
   late final bool readsNavigation =
       [
         library,

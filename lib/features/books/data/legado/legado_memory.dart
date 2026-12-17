@@ -80,6 +80,27 @@ final class LegadoSourceMemory {
   String value = '';
   final _queries = <String, _Query>{};
   final _directories = <String, Uri>{};
+  final _locations = <String, Uri>{};
+  Uri? location(Book book) => _locations[book.id];
+
+  // A relocated book keeps its shelf ID. Expose only its public same-site
+  // path to chapter rules, scoped to this source and permission generation.
+  void rememberLocation(Book book, Book? located) {
+    _locations.remove(book.id);
+    if (located == null || located.request.isNotEmpty) return;
+    final uri = located.uri;
+    if (uri.scheme != 'https' ||
+        uri.origin != book.uri.origin ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        uri.userInfo.isNotEmpty ||
+        uri.path.length > 2048) {
+      return;
+    }
+    if (_locations.length >= 32) _locations.remove(_locations.keys.first);
+    _locations[book.id] = uri;
+  }
+
   final _next = <String, Map<String, Uri>>{};
 
   // Store only reviewed public paths, never a request body or a signed URL.
