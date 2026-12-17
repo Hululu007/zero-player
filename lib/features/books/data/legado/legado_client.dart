@@ -10,6 +10,7 @@ import 'legado_cookies.dart';
 import '../../domain/book.dart';
 import '../../domain/book_search.dart';
 import '../../domain/legado_source.dart';
+import '../../domain/legado_reading_queries.dart';
 import '../../domain/legado_web_options.dart';
 import '../book_chapter_pages.dart';
 import '../book_mixed_content.dart';
@@ -46,6 +47,7 @@ part 'legado_web_calls.dart';
 part 'legado_state.dart';
 part 'legado_headers.dart';
 part 'legado_http.dart';
+part 'legado_reading_requests.dart';
 
 typedef LegadoCookiesFor = LegadoCookieRequest? Function(BookSource, Book?);
 
@@ -56,11 +58,13 @@ final class LegadoBookClient {
     this.allowChapter,
     this.scriptMemory,
     this.siteCookies,
+    this.readingApproval,
   });
   final LegadoSourceMemory? Function(BookSource, Book?)? scriptMemory;
   final bool Function(BookSource, Uri)? allowPage, allowChapter;
   final DocumentClient network;
   final LegadoCookiesFor? siteCookies;
+  final LegadoReadingApproval? readingApproval;
 
   Future<List<LegadoCategory>> categories(
     BookSource source,
@@ -1067,6 +1071,7 @@ final class LegadoBookClient {
     };
     final rendered = <Uri, Document>{};
     final batch = LegadoAjaxBatch();
+    final reading = _ReadingRequests(this, job, requestGuard);
     final replayIds = <String>[];
     bool fontsApproved() =>
         job.source.kind == BookKind.text &&
@@ -1192,6 +1197,7 @@ final class LegadoBookClient {
             token,
             catalogStep: step,
             listDetails: pending.mode == 'list',
+            allowReadingQuery: reading.accepts,
             approved: pending.mode == 'list'
                 ? (target) => _allowListDetail(job.source, target)
                 : step
@@ -1201,92 +1207,32 @@ final class LegadoBookClient {
                       allowPage?.call(job.source, target) == true
                 : approved,
             guard: requestGuard,
-            fetch: (request, budget, active) => _fetch(
-              job.source,
-              request,
-              active,
-              maxBytes: budget,
-              book: job.book,
-              requestGuard: requestGuard,
-              allowRedirects: false,
-              checkBatch: true,
-            ),
+            fetch: (request, budget, active) =>
+                request.form != null || request.json != null
+                ? reading.submit(request, budget, active)
+                : _fetch(
+                    job.source,
+                    request,
+                    active,
+                    maxBytes: budget,
+                    book: job.book,
+                    requestGuard: requestGuard,
+                    allowRedirects: false,
+                    checkBatch: true,
+                  ),
           );
           continue;
         }
-        final request =
-            session?.parse(pending.address, job.query, job.page) ??
-            LegadoRequest.parse(
-              job.source,
-              job.uri,
-              pending.address,
-              key: job.query,
-              page: job.page,
-            );
-        if (pending.mode == 'post') {
-          await _inspectSearchPost(
-            job,
-            pending,
-            request,
-            session,
-            token,
-            approved,
-            documents,
-          );
-          continue;
-        }
-        final probe = switch (pending.mode) {
-          'head' => DocumentProbe.head,
-          'get' when approved(request.uri) => DocumentProbe.get,
-          _ => null,
-        };
-        if (probe != null && !approved(request.uri)) {
-          throw const FormatException('请在书源管理中确认脚本读取本站响应信息');
-        }
-        if ((session == null ||
-                pending.mode == 'head' ||
-                pending.mode == 'get') &&
-            (request.form != null || request.json != null)) {
-          throw const FormatException('Legado 脚本辅助请求不支持提交表单');
-        }
-        Future<Document> fetch(BookSource site) => _fetch(
-          site,
-          request,
+        await _resolveScriptDocument(
+          job,
+          pending,
           token,
-          requestGuard: requestGuard,
-          search: session,
-          book: job.book,
-          probe: probe,
-          formRedirect:
-              pending.mode == 'connect' &&
-                  session != null &&
-                  identical(site, job.source) &&
-                  job.source.legado!.scriptedSearchPost &&
-                  approved(request.uri)
-              ? approved
-              : null,
-          allowRedirects:
-              job.operation != LegadoOperation.downloads &&
-              identical(site, job.source),
+          documents,
+          session,
+          requestGuard,
+          approved,
+          reading,
         );
-        final response = session == null
-            ? await fetch(job.source)
-            : await session.load(request, fetch, helper: true, probe: probe);
-        token.check();
-        documents[pending.key] = response.legadoText;
-        if (approved(request.uri) && approved(response.uri)) {
-          documents[pending.metadata] = legadoResponseMetadata(
-            job.source,
-            response,
-            (target) {
-              if (!approved(target)) return false;
-              requestGuard?.call(target, null);
-              return true;
-            },
-          );
-        } else if (probe != null) {
-          throw const RequestCancelled();
-        }
       }
     }
   }

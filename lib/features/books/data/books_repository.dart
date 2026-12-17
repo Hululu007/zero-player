@@ -316,6 +316,7 @@ final class BooksRepository {
         !_restrictedBookTarget(source, uri, null),
     scriptMemory: _legadoMemory,
     siteCookies: _legadoCookies,
+    readingApproval: _readingQueryApproval,
     onTextDownload: (source, book, links) {
       _directText.remove(book.id);
       if (links.isEmpty || store.vault.isPrivate(book.id)) return;

@@ -4,7 +4,8 @@ part of 'book_store.dart';
 /// source JSON, even if the upstream record asks for the feature.
 enum BookSiteOption {
   cookies('approvedSiteCookies'),
-  searchRedirect('approvedSearchRedirect');
+  searchRedirect('approvedSearchRedirect'),
+  readingQueries('approvedReadingQueries');
 
   const BookSiteOption(this.key);
   final String key;
@@ -12,11 +13,13 @@ enum BookSiteOption {
   bool supported(BookSource source) => switch (this) {
     cookies => source.supportsLegadoCookies,
     searchRedirect => source.supportsLegadoSearchRedirect,
+    readingQueries => source.readingQueries.isNotEmpty,
   };
 
   bool granted(BookSourceEntry entry) => switch (this) {
     cookies => entry.siteCookies,
     searchRedirect => entry.searchRedirect,
+    readingQueries => entry.readingQueries,
   };
 
   bool approved(BookSource source, Map state) =>

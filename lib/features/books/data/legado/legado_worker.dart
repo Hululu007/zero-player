@@ -1246,6 +1246,10 @@ final class _LegadoEvaluation {
     try {
       return _field(name, value, long: long, single: single);
     } on LegadoNeedsDocument catch (pending) {
+      if (name.startsWith('info') &&
+          job.documents.containsKey(pending.skipped)) {
+        return '';
+      }
       if (!_requestRow(pending)) rethrow;
       return '';
     } on FormatException {

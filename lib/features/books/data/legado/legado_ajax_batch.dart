@@ -24,6 +24,7 @@ final class LegadoAjaxBatch {
     CancellationToken token, {
     bool catalogStep = false,
     bool listDetails = false,
+    bool Function(LegadoRequest)? allowReadingQuery,
     required bool Function(Uri) approved,
     required BookRequestGuard? guard,
     required Future<Document> Function(LegadoRequest, int, CancellationToken)
@@ -58,15 +59,16 @@ final class LegadoAjaxBatch {
           page: job.page,
         );
         if (request.web != null ||
-            request.json != null ||
-            request.form != null ||
+            (request.json != null || request.form != null) &&
+                (!(catalogStep || listDetails) ||
+                    allowReadingQuery?.call(request) != true) ||
             listDetails &&
                 (request.zip ||
                     request.bodyScript.isNotEmpty ||
                     request.uri.origin != job.source.endpoint.origin ||
                     !request.uri.isScheme('https')) ||
             !approved(request.uri)) {
-          throw const FormatException('请确认书源权限，批量请求仅支持本站 GET');
+          throw const FormatException('请确认书源权限，批量请求只允许本站 GET 或已确认的阅读查询');
         }
       } on FormatException {
         if (!listDetails) rethrow;

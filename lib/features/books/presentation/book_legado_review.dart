@@ -23,12 +23,55 @@ extension _LegadoSourceReview on _BookSourcesPageState {
         value: 'cookies',
         child: Text(entry.siteCookies ? '关闭并清除临时 Cookie' : '允许临时 Cookie…'),
       ),
+    if (entry.enabled && entry.source.readingQueries.isNotEmpty)
+      PopupMenuItem(
+        value: 'readingQueries',
+        child: Text(entry.readingQueries ? '关闭书目和正文查询' : '允许书目和正文查询…'),
+      ),
     if (entry.enabled && entry.source.supportsLegadoSearchRedirect)
       PopupMenuItem(
         value: 'searchRedirect',
         child: Text(entry.searchRedirect ? '关闭搜索结果跳转' : '允许搜索结果跳转…'),
       ),
   ];
+
+  Future<void> _configureReadingQueries(BookSourceEntry entry) async {
+    final source = entry.source;
+    if (!entry.readingQueries) {
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          scrollable: true,
+          title: const Text('允许脚本查询书目和正文？'),
+          content: Text(
+            '${source.name}（${source.endpoint.origin}）\n\n'
+            '搜索、查目录、阅读或下载时，脚本可以用 POST 向下列地址提交书籍编号、章节编号和页码等数字。'
+            '网站可以据此了解你在看哪本书。整本下载时可能逐章提交。\n\n'
+            '${source.readingQueries.paths.join('\n')}\n\n'
+            '查询不会携带 Cookie，也不会跟随跳转。仅对当前规则生效，随时可以关闭。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('允许本站查询'),
+            ),
+          ],
+        ),
+      );
+      if (accepted != true || !mounted) return;
+    }
+    await _run(() async {
+      await _services.books.setLegadoReadingQueries(
+        entry,
+        !entry.readingQueries,
+      );
+      _notice(entry.readingQueries ? '已关闭书目和正文查询' : '已允许查询本站书目和正文');
+    }, protected: true);
+  }
 
   Future<void> _configureSearchRedirect(BookSourceEntry entry) async {
     final source = entry.source;

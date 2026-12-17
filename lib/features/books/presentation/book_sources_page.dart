@@ -1338,6 +1338,8 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
             await _openLoginPage(source);
           case 'cookies':
             await _configureCookies(entry);
+          case 'readingQueries':
+            await _configureReadingQueries(entry);
           case 'searchRedirect':
             await _configureSearchRedirect(entry);
           case 'membership':

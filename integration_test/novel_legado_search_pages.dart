@@ -25,6 +25,7 @@ Future<void> _withDirectSource(
   BookSource source,
   Future<void> Function(AppServices app, List<String> sent) run, {
   Future<void> Function(HttpRequest request, int index)? custom,
+  Uri? subscription,
 }) async {
   final temp = await VerifiedTempDirectory.create('legado-search-detail-');
   final sent = <String>[];
@@ -37,7 +38,7 @@ Future<void> _withDirectSource(
             await app.settings.load();
             await app.supervision.load();
             final repo = app.books;
-            await repo.importSources([source]);
+            await repo.importSources([source], subscription: subscription);
             const kind = BookKind.text;
             final entry = (await repo.sourceEntry(kind, source.id))!;
             await repo.setSourcesEnabled(

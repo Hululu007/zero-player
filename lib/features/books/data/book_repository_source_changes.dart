@@ -9,6 +9,11 @@ extension BookSourceCookies on BooksRepository {
     bool enabled,
   ) => _setSiteOption(BookSiteOption.searchRedirect, reviewed, enabled);
 
+  Future<void> setLegadoReadingQueries(
+    BookSourceEntry reviewed,
+    bool enabled,
+  ) => _setSiteOption(BookSiteOption.readingQueries, reviewed, enabled);
+
   Future<void> _setSiteOption(
     BookSiteOption option,
     BookSourceEntry reviewed,

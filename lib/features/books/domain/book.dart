@@ -8,6 +8,7 @@ import 'fanfanu_legacy_source_fix.dart';
 import 'jhsssd_legacy_source_fix.dart';
 import 'jingzhi_legacy_source_fix.dart';
 import 'legado_source.dart';
+import 'legado_reading_queries.dart';
 import 'legado_web_options.dart';
 import 'legado_source_fixes.dart';
 import 'kuwo_legacy_source_fix.dart';
@@ -354,6 +355,10 @@ final class BookSource {
       // cacheContent returns only the body, without the source document.
       !hasLegadoSupplement &&
       (legado?.rules['contentBatch'] ?? '').isNotEmpty;
+
+  late final readingQueries = supportsLegadoCookies
+      ? LegadoReadingQueries.fromRules(endpoint, legado!)
+      : LegadoReadingQueries.none;
 
   bool get supportsLegadoCookies =>
       kind == BookKind.text &&

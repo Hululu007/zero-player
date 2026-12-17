@@ -329,17 +329,21 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
     return _memoryFor(source);
   }
 
-  LegadoCookieRequest? _legadoCookies(BookSource source, Book? book) {
+  bool Function() _sitePermission(
+    BookSource source,
+    Book? book,
+    BookSiteOption option,
+  ) {
     final stamp = _sourceAccess.generation;
     final policyStamp = _bookPolicy.generation;
     final configuration = sourceConfigurationRevision;
     bool current() {
       final entry = _sourceAccess.entry(source.id);
       return entry != null &&
-          entry.siteCookies &&
+          option.granted(entry) &&
           entry.enabled &&
           (!source.needsScriptReview || entry.rulesReviewed) &&
-          source.supportsLegadoCookies &&
+          option.supported(source) &&
           !closing &&
           _sourceAccess.ready &&
           !sourceConfigurationChanging &&
@@ -356,6 +360,24 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
               bookDownloadSourceFingerprint(source);
     }
 
+    return current;
+  }
+
+  bool Function(Uri)? _readingQueryApproval(BookSource source, Book? book) {
+    final current = _sitePermission(
+      source,
+      book,
+      BookSiteOption.readingQueries,
+    );
+    if (!current()) return null;
+    return (uri) =>
+        current() &&
+        uri.origin == source.endpoint.origin &&
+        !_restrictedBookTarget(source, uri, null);
+  }
+
+  LegadoCookieRequest? _legadoCookies(BookSource source, Book? book) {
+    final current = _sitePermission(source, book, BookSiteOption.cookies);
     if (!current()) return null;
     return _memoryFor(source).cookies(source.endpoint).request(current);
   }

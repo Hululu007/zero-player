@@ -19,7 +19,11 @@ BookSource _source({bool hint = true}) => parseBookSourceRecord({
   'searchUrl': '/s,{"method":"POST","body":"q={{key}}"}',
   'approvedSearchRedirect': true,
   'ruleSearch': {'bookList': 'li', 'name': 'a@text', 'bookUrl': 'a@href'},
-  'ruleContent': {'content': 'article@text'},
+  'approvedReadingQueries': true,
+  'ruleContent': {
+    'content':
+        r'''@js:java.ajax('/api/reader_js.php,{"method":"POST","body":"bid=7"}')''',
+  },
 });
 
 void main() {
@@ -175,11 +179,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(await redirect(), isTrue);
     expect(await permitted(), isTrue);
+    Future<bool> queries() async =>
+        (await app.books.sourceEntry(BookKind.text, source.id))!.readingQueries;
+    expect(await queries(), isFalse);
+    await open('允许书目和正文查询…');
+    expect(find.textContaining('/api/reader_js.php'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(await queries(), isFalse);
+    await open('允许书目和正文查询…');
+    await tester.tap(find.text('允许本站查询'));
+    await tester.pumpAndSettle();
+    expect(await queries(), isTrue);
     await open('关闭并清除临时 Cookie');
     expect(await permitted(), isFalse);
     expect(await redirect(), isTrue);
     await open('关闭搜索结果跳转');
     expect(await redirect(), isFalse);
+    expect(await queries(), isTrue);
+    await open('关闭书目和正文查询');
+    expect(await queries(), isFalse);
     await tester.pumpWidget(const SizedBox());
   });
 }

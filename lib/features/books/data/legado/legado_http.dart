@@ -311,6 +311,93 @@ extension _LegadoHttp on LegadoBookClient {
     return result;
   }
 
+  Future<void> _resolveScriptDocument(
+    LegadoJob job,
+    LegadoNeedsDocument pending,
+    CancellationToken token,
+    Map<String, String> documents,
+    LegadoSearchSession? session,
+    BookRequestGuard? requestGuard,
+    bool Function(Uri) approved,
+    _ReadingRequests reading,
+  ) async {
+    final request =
+        session?.parse(pending.address, job.query, job.page) ??
+        LegadoRequest.parse(
+          job.source,
+          job.uri,
+          pending.address,
+          key: job.query,
+          page: job.page,
+        );
+    if (session == null && (request.form != null || request.json != null)) {
+      await reading.resolve(pending, request, documents, token);
+      return;
+    }
+    if (pending.mode == 'post') {
+      await _inspectSearchPost(
+        job,
+        pending,
+        request,
+        session,
+        token,
+        approved,
+        documents,
+      );
+      return;
+    }
+    final probe = switch (pending.mode) {
+      'head' => DocumentProbe.head,
+      'get' when approved(request.uri) => DocumentProbe.get,
+      _ => null,
+    };
+    if (probe != null && !approved(request.uri)) {
+      throw const FormatException('请在书源管理中确认脚本读取本站响应信息');
+    }
+    if ((pending.mode == 'head' || pending.mode == 'get') &&
+        (request.form != null || request.json != null)) {
+      throw const FormatException('Legado 脚本辅助请求不支持提交表单');
+    }
+    Future<Document> fetch(BookSource site) => _fetch(
+      site,
+      request,
+      token,
+      requestGuard: requestGuard,
+      search: session,
+      book: job.book,
+      probe: probe,
+      formRedirect:
+          pending.mode == 'connect' &&
+              session != null &&
+              identical(site, job.source) &&
+              job.source.legado!.scriptedSearchPost &&
+              approved(request.uri)
+          ? approved
+          : null,
+      allowRedirects:
+          job.operation != LegadoOperation.downloads &&
+          identical(site, job.source),
+    );
+    final response = session == null
+        ? await fetch(job.source)
+        : await session.load(request, fetch, helper: true, probe: probe);
+    token.check();
+    documents[pending.key] = response.legadoText;
+    if (approved(request.uri) && approved(response.uri)) {
+      documents[pending.metadata] = legadoResponseMetadata(
+        job.source,
+        response,
+        (target) {
+          if (!approved(target)) return false;
+          requestGuard?.call(target, null);
+          return true;
+        },
+      );
+    } else if (probe != null) {
+      throw const RequestCancelled();
+    }
+  }
+
   Future<Document> _requestDocument(
     BookSource source,
     LegadoRequest request,
