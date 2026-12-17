@@ -272,7 +272,163 @@ void _webRequestOptions() {
   });
 }
 
+void _webAsyncPages() {
+  Future<String> render(
+    String html, {
+    Map<String, String> documents = const {},
+    String extract = "out.join('|')",
+  }) async {
+    final source = _webSource();
+    final page = await runLegadoJob(
+      LegadoJob(
+        source,
+        source.endpoint,
+        LegadoOperation.renderPage,
+        input: html,
+        documents: documents,
+        web: LegadoWebOptions(extract, 0),
+      ),
+      CancellationToken(),
+    );
+    return page.content;
+  }
+
+  testWidgets(
+    'web page runs deferred scripts, ready events and virtual tasks in order',
+    (_) async {
+      expect(
+        await render(
+          '''<main><button>加载</button></main>
+    <script>
+      const out=[document.readyState],start=Date.now();
+      document.onreadystatechange=()=>out.push(document.readyState);
+      document.addEventListener('DOMContentLoaded',()=>{
+        out.push('dom');
+        queueMicrotask(()=>out.push('micro'));
+      });
+      addEventListener('DOMContentLoaded',e=>out.push(e.target===document?'bubble':'wrong'));
+      const btn=document.querySelector('button');
+      document.addEventListener('click',e=>out.push(e.target.closest('main').tagName),{once:true});
+      const handler=e=>{e.preventDefault();out.push(e.detail);};
+      btn.addEventListener('ready',handler);
+      window.onload=()=>{
+        out.push('load');
+        btn.click();btn.click();
+        out.push(btn.dispatchEvent(new CustomEvent('ready',{cancelable:true,detail:'detail'})));
+      };
+      cancelAnimationFrame(requestAnimationFrame(()=>out.push('cancelled')));
+      requestAnimationFrame(t=>out.push(t));
+      let i=0;
+      const timer=setInterval(()=>{
+        out.push(++i);
+        if(i===3){
+          clearInterval(timer);out.push(performance.now(),Date.now()-start,new Date().getTime()-performance.timeOrigin);
+        }
+      },10);
+    </script><script defer src="/defer.js"></script>''',
+          documents: const {
+            'https://catalogue.fixture.example/defer.js':
+                "out.push('defer-'+document.readyState)",
+          },
+        ),
+        'loading|interactive|defer-interactive|dom|bubble|micro|complete|load|MAIN|detail|false|1|16|2|3|30|30|30',
+      );
+    },
+  );
+
+  testWidgets(
+    'DOM observers batch subtree changes and support disconnect and takeRecords',
+    (_) async {
+      expect(
+        await render('''<main><p data-x="0">甲</p></main>
+      <script>
+        const out=[],p=document.querySelector('p');
+        const observer=new MutationObserver((records,self)=>{
+          for(const r of records)out.push(r.type+':'+(r.oldValue??r.addedNodes[0]?.textContent??r.removedNodes[0].textContent));
+          self.disconnect();
+          p.remove();
+        });
+        observer.observe(document.body,{subtree:true,attributeOldValue:true,attributeFilter:['data-x'],childList:true,characterDataOldValue:true});
+        p.dataset.x='1';out.push(observer.takeRecords()[0].attributeName);
+        p.dataset.y='other';p.dataset.x='2';p.firstChild.nodeValue='乙';
+        p.insertAdjacentHTML('beforeend','<b>丙</b>');
+        p.querySelector('b').remove();
+        out.push(p.isConnected);
+        queueMicrotask(()=>out.push(p.isConnected));
+      </script>'''),
+        'data-x|true|attributes:1|characterData:甲|childList:丙|childList:丙|false',
+      );
+    },
+  );
+
+  testWidgets(
+    'page GET supports response clones, abort, sync and async XHR without other requests',
+    (_) async {
+      expect(
+        await render(
+          '''<script>
+      const out=[],x=new XMLHttpRequest(),aborted=new XMLHttpRequest();
+      const aborter=new AbortController();
+      fetch('/must-not-load',{signal:aborter.signal}).catch(e=>out.push(e.name));
+      aborter.abort();
+      aborted.open('GET','/must-not-load');
+      aborted.onabort=()=>out.push('cancel');
+      aborted.send();aborted.abort();
+      const url=new URL('/q',document.baseURI);
+      url.searchParams.set('q',atob(btoa('abc')));
+      const sync=new XMLHttpRequest();
+      sync.open('GET',url,false);sync.responseType='json';sync.send();
+      out.push(sync.response.name);
+      fetch(new Request(url)).then(async res=>{
+        const a=await res.clone().json();
+        const b=await res.arrayBuffer();
+        out.push(res.status,res.url,a.name,JSON.parse(new TextDecoder().decode(b)).name);
+      });
+      x.onreadystatechange=()=>out.push(x.readyState);
+      x.open('GET',url);x.responseType='json';
+      x.send();
+      x.onload=()=>out.push(x.response.name);
+      x.onloadend=()=>out.push('done');
+    </script>''',
+          documents: const {
+            'https://catalogue.fixture.example/q?q=abc': '{"name":"文字"}',
+          },
+        ),
+        'cancel|文字|1|AbortError|200|https://catalogue.fixture.example/q?q=abc|文字|文字|2|3|4|文字|done',
+      );
+    },
+  );
+
+  testWidgets(
+    'web page blocks foreign resources and writes and bounds repeated polling',
+    (_) async {
+      expect(
+        await render('''<script>
+      const out=[];
+      fetch('/must-not-load',{method:'POST',body:'abc'}).catch(()=>out.push('blocked'));
+      fetch('https://other.example/q').catch(()=>out.push('foreign'));
+      const x=new XMLHttpRequest();
+      try{x.open('POST','/must-not-load');}catch(_){out.push('denied');}
+      x.open('GET','http://catalogue.fixture.example/q');x.send();x.onerror=()=>out.push('http');
+    </script>'''),
+        'denied|blocked|foreign|http',
+      );
+      await expectLater(
+        render('<script>setInterval(()=>{},0)</script>', extract: 'null'),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            contains('定时任务'),
+          ),
+        ),
+      );
+    },
+  );
+}
+
 void _webPages() {
+  _webAsyncPages();
   _webRequestOptions();
   testWidgets(
     'scripted pages use isolated DOM, controlled timers and extraction',
@@ -423,7 +579,13 @@ void _webPages() {
                     '/c2',
                   ]),
                 );
-                expect(paths.where((p) => p == '/text'), hasLength(1));
+                expect(
+                  site.requests
+                      .skip(start)
+                      .singleWhere((uri) => uri.path == '/text')
+                      .queryParameters['t'],
+                  matches(r'^\d{13}$'),
+                );
                 expect(paths.where((p) => p == '/c1'), hasLength(1));
                 expect(
                   site.requests.where((u) => u.path == '/denied'),
@@ -441,7 +603,14 @@ void _webPages() {
               switch (request.uri.path) {
                 case '/find':
                   r.write('''<body><ul><script>
-              document.write('<li><a href="/book">春天</a></li>');
+              document.write('<li></li>');
+              let ticks=0;
+              const timer=setInterval(()=>{
+                if(++ticks===3){
+                  clearInterval(timer);
+                  document.querySelector('li').innerHTML='<a href="/book">春天</a>';
+                }
+              },100);
               </script></ul></body>''');
                 case '/book':
                   r.write(
@@ -454,11 +623,18 @@ void _webPages() {
                     'javascript',
                     charset: 'utf-8',
                   );
-                  r.write('''fetch('/catalog').then(r=>r.json()).then(row=>{
-              const el=document.createElement('li');
-              el.innerHTML='<a href="'+row.link+'">'+row.title+'</a>';
-              document.querySelector('ul').appendChild(el);
-            });''');
+                  r.write('''const list=document.querySelector('ul');
+              new MutationObserver((records,observer)=>{
+                observer.disconnect();
+                const row=JSON.parse(list.dataset.chapter);
+                const el=document.createElement('li');
+                el.innerHTML='<a href="'+row.link+'">'+row.title+'</a>';
+                list.appendChild(el);
+              }).observe(list,{attributes:true});
+              if(document.readyState==='interactive'){
+                const request=new Request(new URL('/catalog',document.baseURI));
+                fetch(request).then(r=>r.text()).then(data=>list.dataset.chapter=data);
+              }''');
                 case '/catalog':
                   r.headers.contentType = ContentType.json;
                   r.write('{"link":"/c1","title":"第一章"}');
@@ -466,8 +642,8 @@ void _webPages() {
                   r.write(
                     '''<p>提取范围之外</p><main><p></p><a href="/c2">下一页</a></main>
               <script>const x=new XMLHttpRequest();
-              x.open('GET','/text'); x.onload=()=>document.querySelector('main p').innerText=x.responseText;
-              x.send();</script>''',
+              x.open('GET','/text?t='+Date.now());x.send();
+              x.onload=()=>document.querySelector('main p').innerText=x.responseText;</script>''',
                   );
                 case '/text':
                   r.write('第一页春风越过山岗，沿着岸边的小路吹进远处的田野。');

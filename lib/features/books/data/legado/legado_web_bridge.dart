@@ -1,6 +1,11 @@
+import 'legado_web_events.dart';
+import 'legado_web_mutations.dart';
+import 'legado_web_requests.dart';
+
 // The only native channel in a page is a small, typed DOM bridge. In
 // particular this environment does not install the rule author's java API.
-const legadoPageBridge = r'''
+const legadoPageBridge =
+    r'''
 const __zpPage = (()=>{
   const send = globalThis.sendMessage, stringify=JSON.stringify, parse=JSON.parse;
   delete globalThis.sendMessage;
@@ -13,32 +18,34 @@ const __zpPage = (()=>{
   };
   const cache=new Map(), ids=new WeakMap(), events=new WeakMap();
   let active=null, ready='loading';
-  const listen=function(name,fn) {
-    if(typeof fn!=='function')return;
-    if(!events.has(this))events.set(this,new Map());
-    const map=events.get(this);
-    if(!map.has(name))map.set(name,new Set());
-    map.get(name).add(fn);
-  };
-  const off=function(name,fn){events.get(this)?.get(name)?.delete(fn);};
-  const emit=(target,name)=>{
-    const event={type:name,target,currentTarget:target,preventDefault(){},stopPropagation(){}};
-    const list=[...(events.get(target)?.get(name) ?? []),target['on'+name]];
-    for (const fn of list) {
-      if(typeof fn==='function') {try{fn.call(target,event);}catch(_){}}
-    }
-  };
+'''
+    '$legadoPageEvents$legadoPageMutations'
+    r'''
   const asList=xs=>Object.assign(xs,{item(i){return this[i]??null;}});
   const wrap=id=>{
     if (id==null) return null;
     if (cache.has(id)) return cache.get(id);
-    const run=(action,a,b)=>call(action,id,a,b);
+    const run=(action,a,b)=>change(el,action,a,b);
     const el={
       get nodeType(){return run('type');},get tagName(){return run('tag');},
       get nodeName(){return this.tagName??(id===0?'#document':'#text');},
       get parentNode(){return wrap(run('parent'));},
       get parentElement(){return this.parentNode?.nodeType===1?this.parentNode:null;},
-      get ownerDocument(){return document;},
+      get ownerDocument(){return id===0?null:document;},
+      get isConnected(){return run('attached');},
+      get childElementCount(){return this.children.length;},
+      get nodeValue(){return this.nodeType===3?this.textContent:null;},
+      set nodeValue(v){if(this.nodeType===3)this.textContent=v;},
+      get data(){return this.nodeValue;},set data(v){this.nodeValue=v;},
+      contains(node){
+        for(let n=node;ids.has(n);n=n.parentNode)if(n===this)return true;
+        return false;
+      },
+      matches(selector){return run('matches',String(selector));},
+      closest(selector){
+        for(let n=this;n;n=n.parentElement)if(n.matches(selector))return n;
+        return null;
+      },
       get nextElementSibling(){return wrap(run('next'));},
       get previousElementSibling(){return wrap(run('previous'));},
       get children(){return asList(run('children',false).map(wrap));},
@@ -66,8 +73,8 @@ const __zpPage = (()=>{
       insertBefore(child,ref){run('insert',ids.get(child),ids.get(ref));return child;},
       insertAdjacentHTML(position,html){run('adjacent',String(position).toLowerCase(),String(html));},
       remove(){run('remove');},
-      click(){emit(this,'click');},
-      addEventListener:listen,removeEventListener:off,
+      click(){emit(this,'click',true);},
+      addEventListener:listen,removeEventListener:off,dispatchEvent:dispatch,
       style:Object.create(null)
     };
     ids.set(el,id);
@@ -103,8 +110,8 @@ const __zpPage = (()=>{
     getElementById:id=>wrap(call('id',0,String(id))),
     createElement:tag=>wrap(call('element',0,String(tag))),
     createTextNode:v=>wrap(call('textNode',0,String(v))),
-    write:(...args)=>call('write',active??0,args.join('')),
-    writeln:(...args)=>call('write',active??0,args.join('')+'\n'),
+    write:(...args)=>change(wrap(active??0),'write',args.join('')),
+    writeln:(...args)=>change(wrap(active??0),'write',args.join('')+'\n'),
     location:loc,URL:loc.href,baseURI:loc.href,referrer:'',defaultView:globalThis
   });
   Object.defineProperties(doc,{
@@ -118,35 +125,18 @@ const __zpPage = (()=>{
     cookie:{get:()=>'',set:()=>{}}
   });
 
-  const response=url=>{
-    const body=call('load',0,String(url));
-    if(!body)throw Error('Resource unavailable');
-    return body;
-  };
-  class XHR {
-    readyState=0;status=0;responseText='';responseType='';
-    addEventListener=listen;removeEventListener=off;
-    open(method,url){if(String(method).toUpperCase()!=='GET')throw Error('GET only');this.url=url;this.readyState=1;}
-    send(body){
-      if(this.readyState!==1||body!=null)throw Error('Invalid request');
-      try{
-        this.responseText=response(this.url);
-        this.response=this.responseType==='json'?parse(this.responseText):this.responseText;
-        this.status=200;
-      }catch(_){this.status=0;}
-      this.readyState=4;emit(this,'readystatechange');emit(this,this.status?'load':'error');emit(this,'loadend');
-    }
-    setRequestHeader(){}
-  }
-  const timers=new Map();
-  let time=0,sequence=0;
-  const later=(fn,delay,...args)=>{
-    if(typeof fn!=='function'||sequence>=128)return 0;
-    timers.set(++sequence,{fn,args,at:time+Math.max(0,Number(delay)||0)});
-    return sequence;
-  };
-  const clear=id=>timers.delete(id);
-  const noop=()=>{};
+'''
+    '$legadoPageRequests'
+    r'''
+  const NativeDate=Date,now=()=>__zpEpoch+time;
+  Date.now=now;
+  globalThis.Date=new Proxy(NativeDate,{
+    apply:()=>new NativeDate(now()).toString(),
+    construct:(target,args,ctor)=>Reflect.construct(target,args.length?args:[now()],ctor)
+  });
+  Object.defineProperties(performance,{
+    now:{value:()=>time},timeOrigin:{value:__zpEpoch}
+  });
   Object.assign(globalThis,{
     window:globalThis, self:globalThis,top:globalThis,parent:globalThis,
     console:{log:noop,warn:noop,error:noop,info:noop,debug:noop},
@@ -157,38 +147,25 @@ const __zpPage = (()=>{
       return image;
     },
     document:doc,location:loc,navigator:Object.freeze({language:'zh-CN',userAgent:'Mozilla/5.0'}),
-    setTimeout:later,clearTimeout:clear,setInterval:later,clearInterval:clear,
-    requestAnimationFrame:fn=>later(fn,16,time+16),
-    addEventListener:listen,removeEventListener:off,XMLHttpRequest:XHR,
-    fetch:async (url,opts={})=>{
-      if(String(opts?.method??'GET').toUpperCase()!=='GET' || opts?.body!=null)throw Error('GET only');
-      const data=response(url);
-      return {ok:true,status:200,url:call('resolve',0,String(url)),text:async()=>data,json:async()=>parse(data)};
-    },
+    reportError:noop,queueMicrotask:microtask,MutationObserver:PageObserver,
+    setTimeout:later,clearTimeout:clear,setInterval:every,clearInterval:clear,
+    requestAnimationFrame:fn=>later(fn,16,time+16),cancelAnimationFrame:clear,
+    addEventListener:listen.bind(globalThis),removeEventListener:off.bind(globalThis),
+    dispatchEvent:dispatch.bind(globalThis),XMLHttpRequest:XHR,
+    fetch:pageFetch,Request:PageRequest
   });
   return Object.freeze({
-    enter(id){active=id;},
+    enter(id){active=id||null;},
     leave(){active=null;},
     loaded(id,success){
       active=null;
       const el=wrap(id);
       if(el)emit(el,success?'load':'error');
     },
-    finish(){
-      active=null;
-      ready='interactive';emit(doc,'DOMContentLoaded');emit(globalThis,'DOMContentLoaded');
-      ready='complete';emit(doc,'readystatechange');emit(globalThis,'load');
-    },
-    advance(limit){
-      let next;
-      for(const [id,task] of timers){
-        if(task.at<=limit && (!next||next.task.at>task.at))next={id,task};
-      }
-      if(!next){time=Math.max(limit,time);return false;}
-      timers.delete(next.id);time=next.task.at;
-      try{next.task.fn(...next.task.args);}catch(_){}
-      return true;
-    }
+    interactive(){ready='interactive';emit(doc,'readystatechange');},
+    finish(){active=null;emit(doc,'DOMContentLoaded',true);},
+    complete(){ready='complete';emit(doc,'readystatechange');emit(globalThis,'load');},
+    advance
   });
 })();
 ''';

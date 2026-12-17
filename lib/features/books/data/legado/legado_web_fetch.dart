@@ -57,6 +57,9 @@ Future<Document> renderLegadoDocument(
     base,
     LegadoOperation.renderPage,
     input: raw,
+    // Cache-busting query parameters must agree when pending resources
+    // cause the same HTML and scripts to run again in a new isolate.
+    renderEpochMs: DateTime.now().millisecondsSinceEpoch,
     web: LegadoWebOptions(script, options.delayMs, sourceRegex: pattern),
   );
   final resources = <String, String>{};

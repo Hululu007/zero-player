@@ -61,6 +61,7 @@ final class LegadoJob {
     this.input = '',
     this.cleanupText,
     this.web,
+    this.renderEpochMs,
     this.address = '',
     this.query = '',
     this.page = 1,
@@ -80,6 +81,7 @@ final class LegadoJob {
   final Uri uri;
   final LegadoOperation operation;
   final LegadoWebOptions? web;
+  final int? renderEpochMs;
   final String input, address, query, volume;
   final String? cleanupText;
   final int page;
@@ -97,6 +99,7 @@ final class LegadoJob {
     input: input,
     cleanupText: cleanupText,
     web: web,
+    renderEpochMs: renderEpochMs,
     address: address,
     query: query,
     page: page,
@@ -332,7 +335,13 @@ final class _LegadoEvaluation {
   LegadoPage _renderPage() {
     try {
       return LegadoPage(
-        content: renderLegadoPage(job.uri, job.input, job.web!, job.documents),
+        content: renderLegadoPage(
+          job.uri,
+          job.input,
+          job.web!,
+          job.documents,
+          epochMs: job.renderEpochMs,
+        ),
       );
     } on LegadoResourceMatch catch (match) {
       // The outer client must revalidate a match before giving it to a rule.

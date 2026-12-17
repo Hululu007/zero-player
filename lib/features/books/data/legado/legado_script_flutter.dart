@@ -60,14 +60,26 @@ bool _install(QuickJsRuntime2 runtime, String bridge) {
   }
 }
 
-QuickJsRuntime2 _newRuntime() {
+QuickJsRuntime2 _newRuntime({bool page = false}) {
   try {
     return QuickJsRuntime2(
       timeout: 160,
       memoryLimit: 24 * 1024 * 1024,
-      stackSize: 256 * 1024,
+      // A timer callback constructing a Request enters the URL parser
+      // several JS frames deeper than an ordinary rule.
+      stackSize: (page ? 512 : 256) * 1024,
       autoExecutePendingJobs: false,
-      webApis: const JsWebApis.none(),
+      // Data types only. Host fetch is never installed. Resource access
+      // goes through the same reviewed document client on each replay.
+      webApis: page
+          ? const JsWebApis(
+              modules: {
+                JsWebModule.encoding,
+                JsWebModule.blob,
+                JsWebModule.http,
+              },
+            )
+          : const JsWebApis.none(),
     );
   } on Object {
     // A missing runtime may invalidate a required rule. Optional fields
@@ -85,7 +97,9 @@ String? evaluateLegadoPage(
   String Function(Object?) handle,
   bool Function() failed,
 ) {
-  final runtime = _newRuntime();
+  final runtime = _newRuntime(page: true);
+  final logging = FlutterQjsLogger.enabled;
+  FlutterQjsLogger.enabled = false;
   final elapsed = Stopwatch()..start();
   var jobs = 0;
   void check() {
@@ -141,14 +155,20 @@ String? evaluateLegadoPage(
     }
 
     execute();
-    if (runtime.evaluate('__zpPage.finish()').isError) {
-      throw const FormatException('动态页面事件处理失败');
+    for (final phase in ['finish', 'complete']) {
+      if (runtime.evaluate('__zpPage.$phase()').isError) {
+        throw const FormatException('动态页面事件处理失败');
+      }
+      drain();
+      execute();
     }
-    drain();
-    execute();
+    // A repeating interval shares one task budget across extraction retries.
+    var tasks = 0;
     void advance(int limit) {
-      for (var i = 0; i < 128; i++) {
-        if (runtime.evaluateJson('__zpPage.advance($limit)') != true) break;
+      while (runtime.evaluateJson('__zpPage.advance($limit,${tasks < 128})') ==
+          true) {
+        if (tasks >= 128) throw const FormatException('动态页面定时任务超过限制');
+        tasks++;
         drain();
         execute();
       }
@@ -192,6 +212,7 @@ String? evaluateLegadoPage(
   } on Object {
     throw const FormatException('动态页面脚本无法执行');
   } finally {
+    FlutterQjsLogger.enabled = logging;
     runtime.dispose();
   }
 }

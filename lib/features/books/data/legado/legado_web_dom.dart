@@ -203,6 +203,23 @@ final class LegadoPageDom {
         } on FormatException {
           return key;
         }
+      case 'attached':
+        return attached(node);
+      case 'matches':
+        if (el == null || key.isEmpty || key.length > 512) return false;
+        final parent = el.parentNode;
+        try {
+          if (parent is dom.Element) {
+            return parent.querySelectorAll(key).contains(el);
+          }
+          if (parent is dom.Document) {
+            return parent.querySelectorAll(key).contains(el);
+          }
+          final fragment = dom.DocumentFragment()..append(el.clone(false));
+          return fragment.querySelector(key) != null;
+        } on FormatException {
+          return false;
+        }
       case 'find':
         if (key.isEmpty || key.length > 512) return const <int>[];
         try {
@@ -280,7 +297,11 @@ final class LegadoPageDom {
         el?.innerHtml = key;
         if (pattern != null) _added(node, scripts: false);
       case 'remove':
-        if (node != document) node.remove();
+        // html's Node.remove delegates to ListProxy.remove, which keeps
+        // parentNode. removeAt also detaches the parent reference.
+        final siblings = node.parentNode?.nodes;
+        final index = siblings?.indexOf(node) ?? -1;
+        if (index >= 0) siblings!.removeAt(index);
       case 'insert':
         final child = _node(arg);
         if (el == null || child == document) return false;

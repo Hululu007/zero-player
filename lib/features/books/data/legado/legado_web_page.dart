@@ -16,8 +16,9 @@ String renderLegadoPage(
   Uri uri,
   String raw,
   LegadoWebOptions options,
-  Map<String, String> resources,
-) {
+  Map<String, String> resources, {
+  int? epochMs,
+}) {
   final doc = html.parse(raw);
   final pattern = options.sourceRegex.trim();
   if (pattern.length > 4096) throw const FormatException('章节资源匹配规则过长');
@@ -59,7 +60,7 @@ String renderLegadoPage(
   String? result;
   try {
     result = engine.evaluateLegadoPage(
-      'const __zpLocation=$location;\n$legadoPageBridge',
+      'const __zpEpoch=${epochMs ?? DateTime.now().millisecondsSinceEpoch}, __zpLocation=$location;\n$legadoPageBridge',
       scripts.steps,
       extraction,
       delay + 100,
@@ -145,6 +146,8 @@ final class _PageScripts {
             yield* _inserted();
           }
         }
+        yield (id: 0, code: '__zpPage.interactive()', external: false);
+        yield* _inserted();
         for (final step in deferred) {
           yield step;
           yield* _inserted();
