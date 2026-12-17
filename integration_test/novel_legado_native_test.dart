@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -13,6 +15,7 @@ import 'package:zero_player/features/books/data/legado/legado_worker.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 import 'package:zero_player/features/books/presentation/book_sources_page.dart';
 
+import '../test_support/publication_catalogue_fixture.dart';
 import '../test_support/verified_temp_directory.dart';
 
 void main() {
@@ -124,6 +127,7 @@ void main() {
     },
   );
   _scriptCases();
+  _reviewedSearch();
   testWidgets(
     'online voice converts a non-PCM16 WAV through the bundled audio decoder',
     (tester) async {
@@ -389,4 +393,151 @@ void _scriptCases() {
       throwsFormatException,
     );
   });
+}
+
+class _LocalNetwork extends HttpOverrides {}
+
+void _reviewedSearch() {
+  testWidgets(
+    'reviewed mobile search sends one query and keeps chapters on the original site',
+    (_) async {
+      final temp = await VerifiedTempDirectory.create('legado-form-');
+      try {
+        final posted = <String>[];
+        await HttpOverrides.runWithHttpOverrides(
+          () => withPublicationCatalogue(
+            (server) async {
+              final services = AppServices.scoped(
+                temp.directory,
+                AppDatabase.memory(),
+              );
+              try {
+                await services.settings.load();
+                await services.supervision.load();
+                final repo = services.books;
+                final token = CancellationToken();
+                final source = parseBookSourceRecord({
+                  'bookSourceName': '双站查询示例',
+                  'bookSourceUrl': 'https://www.fixture.example',
+                  'searchUrl':
+                      r'''@js:url="https://m.fixture.example/search.php,{'method':'POST','body':'keyword={{key}}&page={{page}}'}";
+              var data=JSON.parse(java.ajax(url));
+              java.put("query",data.q);
+              result=url;''',
+                  'ruleSearch': {
+                    'bookList': r'$.items',
+                    'name': r'$.title',
+                    'bookUrl': r'$.url##m\.##www.',
+                    'author': '@get:{query}',
+                  },
+                  'ruleToc': {
+                    'chapterList': 'a',
+                    'chapterName': 'text',
+                    'chapterUrl': 'href',
+                  },
+                  'ruleContent': {'content': 'p@text'},
+                });
+                expect(source.alternateLegadoSearch?.host, 'm.fixture.example');
+                expect(source.needsSearchReview, isTrue);
+                expect(
+                  () => source.resolve(
+                    source.endpoint,
+                    'https://m.fixture.example/search.php',
+                  ),
+                  throwsFormatException,
+                );
+                await repo.importSources([source]);
+                Future<List<Book>> find() async => (await repo.find(
+                  BookKind.text,
+                  '春&秋',
+                  token,
+                  sourceId: source.id,
+                  searchPages: {source.id: 2},
+                  onSourceFailure: (_, error) =>
+                      debugPrint('Reviewed search fixture: $error'),
+                )).books;
+                await repo.saveSource(source, {'enabled': true});
+                expect(await find(), isEmpty);
+                expect(posted, isEmpty);
+                await repo.setSourcesEnabled(BookKind.text, {source.id}, false);
+                final before = (await repo.sources(
+                  BookKind.text,
+                )).singleWhere((s) => s.source.id == source.id);
+                await repo.setSourcesEnabled(
+                  BookKind.text,
+                  {source.id},
+                  true,
+                  reviewed: [before],
+                );
+                final after = (await repo.sources(
+                  BookKind.text,
+                )).singleWhere((s) => s.source.id == source.id);
+                expect(after.searchReviewed, isTrue);
+                final found = await find();
+                expect(posted, hasLength(1));
+                expect(Uri.splitQueryString(posted.single), {
+                  'keyword': '春&秋',
+                  'page': '2',
+                });
+                final book = found.single;
+                expect(book.uri.host, 'www.fixture.example');
+                expect(book.author, '春&秋');
+                final chapter = (await repo.chapters(book, token)).single;
+                await repo.download(book, chapter, token);
+                expect(
+                  (await repo.offlineText(book, chapter, token)).body,
+                  '正文',
+                );
+                expect(server.requests.map((uri) => uri.host), [
+                  'm.fixture.example',
+                  'www.fixture.example',
+                  'www.fixture.example',
+                ]);
+                await repo.setSourcesEnabled(BookKind.text, {source.id}, false);
+                final disabled = (await repo.sources(
+                  BookKind.text,
+                )).singleWhere((s) => s.source.id == source.id);
+                expect(disabled.searchReviewed, isFalse);
+              } finally {
+                await services.close();
+              }
+            },
+            host: 'www.fixture.example',
+            extraHosts: {'m.fixture.example'},
+            respond: (req) async {
+              final res = req.response;
+              if (req.uri.path == '/search.php') {
+                final body = await utf8.decoder.bind(req).join();
+                posted.add(body);
+                res.headers.contentType = ContentType.json;
+                res.write(
+                  jsonEncode({
+                    'q': Uri.splitQueryString(body)['keyword'],
+                    'items': [
+                      {'title': '春&秋', 'url': 'https://m.fixture.example/1'},
+                    ],
+                  }),
+                );
+              } else {
+                res.headers.contentType = ContentType(
+                  'text',
+                  'html',
+                  charset: 'utf-8',
+                );
+                res.write(
+                  req.uri.path == '/1'
+                      ? '<a href="/chapter">第一章</a>'
+                      : '<p>正文</p>',
+                );
+              }
+              await res.close();
+            },
+          ),
+          _LocalNetwork(),
+        );
+      } finally {
+        await temp.delete();
+      }
+    },
+  );
 }

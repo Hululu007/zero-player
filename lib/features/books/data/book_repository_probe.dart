@@ -4,8 +4,9 @@ extension _BookRepositoryProbe on BooksRepository {
   Future<void> _probe(
     BookSource source,
     String query,
-    CancellationToken cancellation,
-  ) async {
+    CancellationToken cancellation, {
+    BookSourceEntry? reviewedSearch,
+  }) async {
     policy.supervision.require(SensitiveOperation.channels);
     await ensureSourceRiskLoaded();
     if (!sourceAllowed(source) ||
@@ -32,6 +33,7 @@ extension _BookRepositoryProbe on BooksRepository {
           query,
           token,
           bookAddress: _bookAddress(query),
+          reviewedSearch: reviewedSearch,
           allowDisabled: true,
         );
         final book = books.where(bookAllowed).firstOrNull;

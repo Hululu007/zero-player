@@ -34,6 +34,31 @@ final class LegadoSource {
   final bool enabledExplore, requiresLogin, usesBrowser, directOnly;
   final String originalHost;
 
+  // Search scripts in some exports first inspect the response and then
+  // return that same URL. A POST in another rule never grants this capability.
+  late final bool scriptedSearchPost =
+      _script.hasMatch(search) &&
+      (_post.hasMatch(search) || _scriptPost.hasMatch(search));
+  static final _scriptPost = RegExp(r'\bjava\s*\.\s*post\s*\(');
+  static final _literalSearch = RegExp(
+    r"""^(?:@js:|<js>)\s*(?:(?:var|let|const)\s+)?url\s*=\s*["'](https?://[a-z0-9.-]+/[\w./-]+)(?:[,?'"])""",
+    caseSensitive: false,
+  );
+
+  /// An alternate search endpoint must be a literal www/mobile counterpart
+  /// with a fixed path. This never extends the allowed book or media hosts.
+  Uri? alternateSearch(Uri site) {
+    final literal = _literalSearch.firstMatch(search)?[1];
+    if (literal == null || originalHost.isNotEmpty) return null;
+    final url = Uri.tryParse(literal);
+    if (url == null || url.path == '/' || url.host == site.host) return null;
+    final pair = RegExp(r'^(www|m)\.([a-z0-9-]+\..+)$').firstMatch(site.host);
+    if (pair == null) return null;
+    final other = pair[1] == 'www' ? 'm' : 'www';
+    if (url.host != '$other.${pair[2]}') return null;
+    return url.replace(scheme: 'https', port: 443);
+  }
+
   late final List<String> cautions = List.unmodifiable(_cautions());
   Iterable<String> _cautions() sync* {
     if (originalHost.isNotEmpty) yield '书源声明的是 $originalHost，本渠道仅访问搜索站点';
@@ -47,7 +72,11 @@ final class LegadoSource {
         code.any(_script.hasMatch)) {
       yield '在隔离环境执行书源脚本，可能请求本站的其他页面';
     }
-    if (code.any(_post.hasMatch)) yield '会向本站提交查询或表单数据';
+    if (scriptedSearchPost) {
+      yield '搜索脚本可以向搜索站点提交查询表单或 JSON 数据';
+    } else if (code.any(_post.hasMatch)) {
+      yield '会向本站提交查询或表单数据';
+    }
   }
 
   static final _script = RegExp(

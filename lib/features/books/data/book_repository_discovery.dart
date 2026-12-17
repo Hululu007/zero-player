@@ -404,6 +404,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
     int page = 1,
     Uri? bookAddress,
     bool allowDisabled = false,
+    BookSourceEntry? reviewedSearch,
   }) async {
     final isDiscovery =
         bookAddress == null &&
@@ -411,6 +412,48 @@ extension _BookRepositoryDiscovery on BooksRepository {
             (source.format == BookFormat.html &&
                 source.legado != null &&
                 source.legado!.search.isEmpty));
+    if (!isDiscovery &&
+        bookAddress == null &&
+        category == null &&
+        source.needsSearchReview) {
+      final lease = _DiscoveryLease(
+        this,
+        source,
+        cancellation,
+        allowDisabled: allowDisabled,
+      );
+      void authorize(BookSource target) {
+        lease.check();
+        final current = _sourceAccess.entry(source.id);
+        final oneShot =
+            allowDisabled &&
+            reviewedSearch != null &&
+            reviewedSearch.source.id == source.id &&
+            bookSourceCheckFingerprint(reviewedSearch.source) ==
+                lease.fingerprint;
+        if (current == null ||
+            !(oneShot || current.enabled && current.searchReviewed) ||
+            !sourceAllowed(target) ||
+            !policy.textAllowed(target.endpoint.host)) {
+          throw const ContentBlocked('请在书源管理中重新确认本次搜索使用的站点与提交方式');
+        }
+      }
+
+      try {
+        lease.check();
+        final found = await client.books(
+          source,
+          query,
+          lease.token,
+          page: page,
+          authorizeScriptSearch: authorize,
+        );
+        lease.check();
+        return found;
+      } finally {
+        lease.dispose();
+      }
+    }
     if (!isDiscovery &&
         category == null &&
         (bookAddress == null || !policy.filterAdult)) {

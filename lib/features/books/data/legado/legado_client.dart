@@ -12,6 +12,7 @@ import 'legado_request.dart';
 import 'kuwo_discovery.dart';
 import 'legado_rule_tokens.dart';
 import 'legado_script.dart';
+import 'legado_search_session.dart';
 import 'legado_subscription.dart';
 import 'legado_worker.dart';
 import 'yuque_book_list.dart';
@@ -170,6 +171,7 @@ final class LegadoBookClient {
     LegadoCategory? category,
     int page = 1,
     Uri? bookAddress,
+    void Function(BookSource)? authorizeScriptSearch,
     bool allowDiscoveryNetworkExpansion = true,
   }) async {
     final spec = source.legado!;
@@ -206,11 +208,15 @@ final class LegadoBookClient {
             token,
             allowDiscoveryNetworkExpansion: allowDiscoveryNetworkExpansion,
           )).map((item) => item.address);
+    final session = !discovery && source.kind == BookKind.text
+        ? LegadoSearchSession(source, authorizeScriptSearch)
+        : null;
     final searchVariables = <String, String>{};
     final request = await _firstAddress(
       source,
       addresses,
       variables: searchVariables,
+      session: session,
       token,
       query: query,
       page: page,
@@ -225,6 +231,7 @@ final class LegadoBookClient {
       query: query,
       page: page,
       variables: searchVariables,
+      session: session,
       discovery: discovery,
       allowDiscoveryNetworkExpansion:
           !discovery || allowDiscoveryNetworkExpansion,
@@ -244,14 +251,20 @@ final class LegadoBookClient {
     required int page,
     required bool discovery,
     Map<String, String> variables = const {},
+    LegadoSearchSession? session,
     bool allowDiscoveryNetworkExpansion = true,
   }) async {
-    final document = await _fetch(
-      source,
+    Future<Document> fetch(BookSource site) => _fetch(
+      site,
       request,
       token,
-      allowRedirects: !discovery || allowDiscoveryNetworkExpansion,
+      allowRedirects:
+          identical(site, source) &&
+          (!discovery || allowDiscoveryNetworkExpansion),
     );
+    final document = session == null
+        ? await fetch(source)
+        : await session.load(request, fetch, helper: false);
     final parsed = await _run(
       LegadoJob(
         source,
@@ -698,6 +711,7 @@ final class LegadoBookClient {
     Iterable<String> options,
     CancellationToken token, {
     Map<String, String>? variables,
+    LegadoSearchSession? session,
     String query = '',
     int page = 1,
     bool allowDiscoveryNetworkExpansion = true,
@@ -722,17 +736,20 @@ final class LegadoBookClient {
                 token,
                 allowDiscoveryNetworkExpansion: allowDiscoveryNetworkExpansion,
                 requestGuard: requestGuard,
+                session: session,
               )
             : LegadoPage(links: [address]);
         for (final value in result.links) {
           try {
-            final request = LegadoRequest.parse(
-              source,
-              source.endpoint,
-              value,
-              key: query,
-              page: page,
-            );
+            final request =
+                session?.parse(value, query, page) ??
+                LegadoRequest.parse(
+                  source,
+                  source.endpoint,
+                  value,
+                  key: query,
+                  page: page,
+                );
             variables?.addAll(result.variables);
             return request;
           } on FormatException catch (error) {
@@ -750,6 +767,7 @@ final class LegadoBookClient {
   Future<LegadoPage> _run(
     LegadoJob job,
     CancellationToken token, {
+    LegadoSearchSession? session,
     bool allowDiscoveryNetworkExpansion = true,
     BookRequestGuard? requestGuard,
   }) async {
@@ -788,20 +806,29 @@ final class LegadoBookClient {
         if (attempt >= 3 || documents.containsKey(pending.address)) {
           throw const FormatException('Legado 脚本请求超过限制');
         }
-        final request = LegadoRequest.parse(
-          job.source,
-          job.uri,
-          pending.address,
-        );
-        if (request.form != null || request.json != null) {
+        final request =
+            session?.parse(pending.address, job.query, job.page) ??
+            LegadoRequest.parse(
+              job.source,
+              job.uri,
+              pending.address,
+              key: job.query,
+              page: job.page,
+            );
+        if (session == null && (request.form != null || request.json != null)) {
           throw const FormatException('Legado 脚本辅助请求仅支持同站 GET');
         }
-        documents[pending.address] = (await _fetch(
-          job.source,
+        Future<Document> fetch(BookSource site) => _fetch(
+          site,
           request,
           token,
           requestGuard: requestGuard,
-        )).text;
+          allowRedirects: identical(site, job.source),
+        );
+        final response = session == null
+            ? await fetch(job.source)
+            : await session.load(request, fetch, helper: true);
+        documents[pending.address] = response.text;
       }
     }
   }
@@ -854,7 +881,7 @@ final class LegadoBookClient {
       },
       mapRedirect: allowRedirects
           ? null
-          : (_) => throw const FormatException('成人过滤期间不跟随发现页面重定向'),
+          : (_) => throw const FormatException('当前书源请求不允许重定向'),
     );
   }
 }

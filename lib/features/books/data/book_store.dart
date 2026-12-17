@@ -78,6 +78,7 @@ final class BookSourceEntry {
     this.checkedAt, {
     this.subscriptionId,
     this.fromCatalog = false,
+    this.searchReviewed = false,
     this.retired = false,
   });
   final BookSource source;
@@ -86,6 +87,8 @@ final class BookSourceEntry {
   final int? checkedAt;
   final String? subscriptionId;
   final bool fromCatalog;
+  // Local consent is deliberately absent from BookSource.toJson/imports.
+  final bool searchReviewed;
   // Historical rules are needed to assess imports, never for new connections.
   final bool retired;
 
@@ -98,6 +101,7 @@ final class BookSourceEntry {
     checkedAt,
     subscriptionId: subscriptionId,
     fromCatalog: fromCatalog,
+    searchReviewed: searchReviewed,
     retired: retired,
   );
 }
@@ -426,6 +430,10 @@ final class BookStore {
         ? state['subscription'] as String
         : null,
     fromCatalog: !source.builtin && state['catalog'] == true,
+    searchReviewed:
+        state['enabled'] == true &&
+        source.needsSearchReview &&
+        state['reviewedScriptSearch'] == bookDownloadSourceFingerprint(source),
     retired: _retired(state, source),
   );
 
@@ -458,7 +466,17 @@ final class BookStore {
           (changes.containsKey('group') &&
               changes['group'] != (state['group'] ?? source.group));
       if (changed) await siteRevisions.change(source.id);
-      await write(key, {if (old is Map) ...old, ...changes});
+      final updated = <String, Object?>{
+        if (old is Map) ...Map<String, Object?>.from(old),
+        ...changes,
+      };
+      if (changes.containsKey('source') ||
+          changes.containsKey('enabled') ||
+          changes.containsKey('reviewedScriptSearch') ||
+          changes['removed'] == true) {
+        updated.remove('reviewedScriptSearch');
+      }
+      await write(key, updated);
     }, tables: {'app_meta'});
   }
 
@@ -484,37 +502,42 @@ final class BookStore {
     return value is Map ? value.keys.whereType<String>().toSet() : {};
   }
 
-  Future<void> setSourcesEnabled(Set<String> ids, bool enabled) =>
-      db.atomic(() async {
-        final rows = await db.rows(
-          "SELECT key,value FROM app_meta WHERE key GLOB 'books_source:*'",
+  Future<void> setSourcesEnabled(
+    Set<String> ids,
+    bool enabled, {
+    Map<String, String> searchReviews = const {},
+  }) => db.atomic(() async {
+    final rows = await db.rows(
+      "SELECT key,value FROM app_meta WHERE key GLOB 'books_source:*'",
+    );
+    final states = {for (final row in rows) row['key']: row['value'] as String};
+    await db.batch((batch) {
+      for (final id in ids) {
+        final key = 'books_source:$id';
+        final old = states[key];
+        final state = old == null
+            ? <String, Object?>{}
+            : jsonDecode(old) as Map;
+        if (state['enabled'] != enabled) {
+          batch.customStatement(BookSiteRevisions.upsertSql, [
+            BookSiteRevisions.key(id),
+            jsonEncode(BookSiteRevisions.newToken()),
+          ]);
+        }
+        batch.customStatement(
+          'INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)',
+          [
+            key,
+            jsonEncode({
+              ...(Map.of(state)..remove('reviewedScriptSearch')),
+              'enabled': enabled,
+              if (enabled) 'reviewedScriptSearch': ?searchReviews[id],
+            }),
+          ],
         );
-        final states = {
-          for (final row in rows) row['key']: row['value'] as String,
-        };
-        await db.batch((batch) {
-          for (final id in ids) {
-            final key = 'books_source:$id';
-            final old = states[key];
-            final state = old == null
-                ? <String, Object?>{}
-                : jsonDecode(old) as Map;
-            if (state['enabled'] != enabled) {
-              batch.customStatement(BookSiteRevisions.upsertSql, [
-                BookSiteRevisions.key(id),
-                jsonEncode(BookSiteRevisions.newToken()),
-              ]);
-            }
-            batch.customStatement(
-              'INSERT OR REPLACE INTO app_meta(key,value) VALUES(?,?)',
-              [
-                key,
-                jsonEncode({...state, 'enabled': enabled}),
-              ],
-            );
-          }
-        });
-      }, tables: {'app_meta'});
+      }
+    });
+  }, tables: {'app_meta'});
 
   /// Restoring a removed built-in is a source configuration change, even
   /// though the rule itself is supplied by the application bundle.
@@ -536,6 +559,11 @@ final class BookStore {
     final rule = next.legado;
     final previous = old.source.legado;
     if (next.endpoint != old.source.endpoint) return true;
+    if (next.needsSearchReview &&
+        bookDownloadSourceFingerprint(next) !=
+            bookDownloadSourceFingerprint(old.source)) {
+      return true;
+    }
     if (rule == null || rule.cautions.isEmpty) return false;
     return previous == null ||
         jsonEncode(previous.toJson()) != jsonEncode(rule.toJson());
@@ -565,6 +593,11 @@ final class BookStore {
                         _requiresReview(source, previous)
                     ? false
                     : previous?.enabled ?? false,
+                if (previous?.searchReviewed == true &&
+                    source.needsSearchReview &&
+                    bookDownloadSourceFingerprint(previous!.source) ==
+                        bookDownloadSourceFingerprint(source))
+                  'reviewedScriptSearch': bookDownloadSourceFingerprint(source),
                 'favorite': previous?.favorite ?? false,
                 if (previous != null) 'group': previous.group,
                 'subscription': ?subscriptionId,

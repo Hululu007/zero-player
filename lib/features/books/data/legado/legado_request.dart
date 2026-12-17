@@ -9,7 +9,7 @@ import '../../domain/book.dart';
 final _optionsStart = RegExp(r',\s*\{(?!\{)');
 final _placeholders = RegExp(r'\{\{(.*?)\}\}', dotAll: true);
 final _staticPlaceholder = RegExp(
-  r'^(?:key|baseUrl|encodeURIComponent\(key\)|java\.encodeURI\(key\)|\(?page(?:[+-]\d+)?\)?(?:\*\d+)?)$',
+  r'^(?:key|baseUrl|source\.(?:getKey\(\)|key|bookSourceUrl)|encodeURIComponent\(key\)|java\.encodeURI\(key\)|\(?page(?:[+-]\d+)?\)?(?:\*\d+)?)$',
 );
 
 bool needsLegadoExpression(String rule) => _placeholders
@@ -43,6 +43,37 @@ Object? decodeLegadoJson(String input) {
   }
 }
 
+final _tokens = RegExp(
+  r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\{\{(.*?)\}\}""",
+  dotAll: true,
+);
+final _siteVariable = RegExp(
+  r'\{\{\s*(?:baseUrl|source\.(?:getKey\(\)|key|bookSourceUrl))\s*\}\}',
+);
+final _pageExpression = RegExp(r'^\(?page(?:([+-])(\d+))?\)?(?:\*(\d+))?$');
+
+int? _pageValue(String expression, int page) {
+  final match = _pageExpression.firstMatch(expression);
+  if (match == null) return null;
+  final offset = int.tryParse(match[2] ?? '') ?? 0;
+  final factor = int.tryParse(match[3] ?? '') ?? 1;
+  return (page + (match[1] == '-' ? -offset : offset)) * factor;
+}
+
+// Legado permits unquoted placeholders inside JSON bodies. Parse the structure
+// before inserting user text. Quoted "page" values stay strings, bare page
+// expressions retain their numeric type.
+Object? _requestObject(String raw, int page) {
+  if (!raw.contains('{{')) return decodeLegadoJson(raw);
+  final normalized = raw.replaceAllMapped(_tokens, (match) {
+    final code = match[1];
+    if (code == null) return match[0]!;
+    final number = _pageValue(code.replaceAll(RegExp(r'\s+'), ''), page);
+    return number?.toString() ?? jsonEncode(match[0]!);
+  });
+  return decodeLegadoJson(normalized);
+}
+
 Map<String, String> legadoHeaders(
   Object? raw,
   Uri base, {
@@ -67,9 +98,12 @@ Map<String, String> legadoHeaders(
   final headers = <String, String>{};
   for (final entry in raw.entries) {
     final name = names['${entry.key}'.toLowerCase()];
-    final value = entry.value;
+    final rawValue = entry.value;
+    if (rawValue is! String) continue;
+    final value = (name == 'Origin' || name == 'Referer')
+        ? rawValue.replaceAll(_siteVariable, base.toString())
+        : rawValue;
     if (name == null ||
-        value is! String ||
         value.isEmpty ||
         value.length > 1024 ||
         RegExp(
@@ -87,7 +121,7 @@ Map<String, String> legadoHeaders(
             : Uri(
                 scheme: 'https',
                 host: referer.host,
-                path: referer.path,
+                path: referer.path.isEmpty ? '/' : referer.path,
               ).toString();
       } on FormatException {
         continue;
@@ -121,7 +155,7 @@ final class LegadoRequest {
     final start = rule.indexOf(_optionsStart);
     final options = start == -1
         ? const {}
-        : decodeLegadoJson(rule.substring(start + 1));
+        : _requestObject(rule.substring(start + 1), page);
     if (options is! Map) throw const FormatException('Legado URL 请求选项无效');
     final charset = '${options['charset'] ?? 'utf-8'}'.toLowerCase().replaceAll(
       '_',
@@ -140,6 +174,7 @@ final class LegadoRequest {
       key: encodeDocumentComponent(key, encoding),
       page: page,
       base: base,
+      endpoint: source.endpoint,
       evaluate: evaluate == null
           ? null
           : (code) {
@@ -184,11 +219,11 @@ final class LegadoRequest {
     if (method != 'POST') throw const FormatException('Legado 仅支持 GET 和 POST');
     final body = options['body'];
     final object = body is String && body.trimLeft().startsWith('{')
-        ? decodeLegadoJson(body)
+        ? _requestObject(body, page)
         : body;
     if (object is Map) {
       final rendered =
-          _renderJson(object, key, page, base, 0, evaluate)
+          _renderJson(object, key, page, base, source.endpoint, 0, evaluate)
               as Map<String, Object?>;
       return LegadoRequest._(
         uri,
@@ -203,7 +238,10 @@ final class LegadoRequest {
       throw const FormatException('Legado POST 请求体无效');
     }
     final fields = Uri.splitQueryString(
-      body as String? ?? '',
+      (body as String? ?? '').replaceAllMapped(
+        _placeholders,
+        (m) => Uri.encodeQueryComponent(m[0]!, encoding: encoding),
+      ),
       encoding: encoding,
     );
     if (fields.length > 40) throw const FormatException('Legado 表单字段过多');
@@ -214,6 +252,7 @@ final class LegadoRequest {
           key: key,
           page: page,
           base: base,
+          endpoint: source.endpoint,
           evaluate: evaluate,
         ),
     };
@@ -244,6 +283,7 @@ Object? _renderJson(
   String key,
   int page,
   Uri base,
+  Uri endpoint,
   int depth,
   String Function(String)? evaluate,
 ) {
@@ -254,6 +294,7 @@ Object? _renderJson(
       key: key,
       page: page,
       base: base,
+      endpoint: endpoint,
       evaluate: evaluate,
     ),
     Map value => <String, Object?>{
@@ -263,6 +304,7 @@ Object? _renderJson(
           key,
           page,
           base,
+          endpoint,
           depth + 1,
           evaluate,
         ),
@@ -270,7 +312,15 @@ Object? _renderJson(
     List value =>
       value
           .map(
-            (item) => _renderJson(item, key, page, base, depth + 1, evaluate),
+            (item) => _renderJson(
+              item,
+              key,
+              page,
+              base,
+              endpoint,
+              depth + 1,
+              evaluate,
+            ),
           )
           .toList(),
     _ => data,
@@ -282,6 +332,7 @@ String _render(
   required String key,
   required int page,
   required Uri base,
+  required Uri endpoint,
   String Function(String)? evaluate,
 }) {
   final paging = input.replaceAllMapped(RegExp(r'<([^<>]*)>'), (match) {
@@ -298,15 +349,16 @@ String _render(
       return key;
     }
     if (expression == 'baseUrl') return '$base';
-    final arithmetic = RegExp(
-      r'^\(?page(?:([+-])(\d+))?\)?(?:\*(\d+))?$',
-    ).firstMatch(expression);
-    if (arithmetic == null) {
-      if (evaluate != null) return evaluate(match[1]!.trim());
-      throw const FormatException('Legado URL 使用未支持的模板表达式');
+    if (const {
+      'source.getKey()',
+      'source.key',
+      'source.bookSourceUrl',
+    }.contains(expression)) {
+      return '$endpoint';
     }
-    final offset = int.tryParse(arithmetic[2] ?? '') ?? 0;
-    final factor = int.tryParse(arithmetic[3] ?? '') ?? 1;
-    return '${(page + (arithmetic[1] == '-' ? -offset : offset)) * factor}';
+    final number = _pageValue(expression, page);
+    if (number != null) return '$number';
+    if (evaluate != null) return evaluate(match[1]!.trim());
+    throw const FormatException('Legado URL 使用未支持的模板表达式');
   });
 }

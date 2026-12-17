@@ -351,6 +351,7 @@ final class BookClient {
     LegadoCategory? category,
     int page = 1,
     Uri? bookAddress,
+    void Function(BookSource)? authorizeScriptSearch,
     bool allowDiscoveryNetworkExpansion = true,
   }) async {
     _requireNovelSource(source);
@@ -385,6 +386,7 @@ final class BookClient {
         category: category,
         page: page,
         bookAddress: bookAddress,
+        authorizeScriptSearch: authorizeScriptSearch,
         allowDiscoveryNetworkExpansion: allowDiscoveryNetworkExpansion,
       );
     }

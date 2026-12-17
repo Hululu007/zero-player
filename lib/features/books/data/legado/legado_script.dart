@@ -126,6 +126,8 @@ const java = (() => {
   return Object.freeze({
     ajaxAll: urls => list(Array.from(urls).slice(0,3).map(url=>request('ajax',String(url)))),
     connect: url => Object.freeze({body:()=>request('ajax',String(url))}),
+    post: (url,body,headers={}) => java.connect(String(url)+','+
+      stringify({method:'POST',body,headers})),
     ajax: url => request('ajax', String(url)),
     getString: (rule, input = current) => request('string', String(rule), inputOf(input)),
     getStringList: (rule, input = current) => list(request('list', String(rule), inputOf(input))),

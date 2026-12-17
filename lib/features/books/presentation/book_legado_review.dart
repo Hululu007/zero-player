@@ -7,6 +7,8 @@ List<String> legadoReviewReasons(BookSourceEntry entry) {
     if (bookSourceHasHistoricalAmsiClue(source)) '首页曾触发系统防护提示',
     if (bookSourceHasDynamicCode(source)) '规则会动态执行代码',
     ...source.legado!.cautions,
+    if (source.alternateLegadoSearch case final url?)
+      '搜索词会发送给 ${url.host}，详情与章节仍从 ${source.endpoint.host} 获取',
     if (entry.health.isNotEmpty && !entry.health.startsWith('可用')) '上次检测未通过',
   ];
 }
@@ -15,7 +17,8 @@ extension _LegadoSourceReview on _BookSourcesPageState {
   Future<void> _probe(BookSource source) async {
     final current = _entries.where((e) => e.source.id == source.id).firstOrNull;
     if (current != null &&
-        !current.enabled &&
+        (!current.enabled ||
+            (source.needsSearchReview && !current.searchReviewed)) &&
         source.kind == BookKind.text &&
         (await _chooseLegadoSources([current], probe: true)).isEmpty) {
       return;
@@ -29,7 +32,12 @@ extension _LegadoSourceReview on _BookSourcesPageState {
       final token = _token = CancellationToken();
       setStateIfMounted(() {});
       try {
-        await _services.books.probe(source, query, token);
+        await _services.books.probe(
+          source,
+          query,
+          token,
+          reviewedSearch: source.needsSearchReview ? current : null,
+        );
       } finally {
         if (identical(token, _token)) setStateIfMounted(() => _token = null);
       }

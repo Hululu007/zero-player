@@ -2,6 +2,7 @@ import '../../supervision/application/content_policy.dart';
 import '../../supervision/domain/supervision_rules.dart';
 import '../domain/book.dart';
 import '../domain/book_source_risk.dart';
+import 'book_download_evidence.dart';
 import 'book_source_import_plan.dart' show bookSourceBlacklistAlias;
 import 'book_source_risk_store.dart';
 import 'book_store.dart';
@@ -138,6 +139,7 @@ final class BookSourceEditor {
       if (enabled && eligible.any((entry) => !comicAllowed(entry.source))) {
         throw const ContentBlocked('部分漫画渠道尚未通过监管授权');
       }
+      final reviews = <String, String>{};
       if (enabled && reviewed != null) {
         final snapshot = {for (final e in reviewed) e.source.id: e};
         for (final entry in eligible) {
@@ -147,11 +149,22 @@ final class BookSourceEditor {
               entry.health != old.health) {
             throw const ContentBlocked('书源已更新，请重新确认');
           }
+          if (entry.source.needsSearchReview) {
+            final fingerprint = bookDownloadSourceFingerprint(entry.source);
+            if (fingerprint != bookDownloadSourceFingerprint(old.source)) {
+              throw const ContentBlocked('书源已更新，请重新确认');
+            }
+            reviews[entry.source.id] = fingerprint;
+          }
         }
       }
       final eligibleIds = eligible.map((entry) => entry.source.id).toSet();
       if (eligibleIds.isEmpty) return false;
-      await store.setSourcesEnabled(eligibleIds, enabled);
+      await store.setSourcesEnabled(
+        eligibleIds,
+        enabled,
+        searchReviews: reviews,
+      );
       _requireAccess();
       return true;
     }, tables: {'app_meta'});

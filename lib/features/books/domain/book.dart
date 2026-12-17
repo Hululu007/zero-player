@@ -226,6 +226,16 @@ final class BookSource {
       (rules['catalogSearch'] == 'true' && hasDiscovery) ||
       (legado?.search.isNotEmpty ?? false);
 
+  late final Uri? alternateLegadoSearch =
+      kind == BookKind.text && format == BookFormat.html
+      ? legado?.alternateSearch(endpoint)
+      : null;
+
+  bool get needsSearchReview =>
+      kind == BookKind.text &&
+      format == BookFormat.html &&
+      (legado?.scriptedSearchPost == true || alternateLegadoSearch != null);
+
   bool get hasSearchPages =>
       kind == BookKind.text &&
       format == BookFormat.html &&

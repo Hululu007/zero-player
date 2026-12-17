@@ -742,8 +742,9 @@ final class BooksRepository {
   Future<void> probe(
     BookSource source,
     String query,
-    CancellationToken cancellation,
-  ) => _probe(source, query, cancellation);
+    CancellationToken cancellation, {
+    BookSourceEntry? reviewedSearch,
+  }) => _probe(source, query, cancellation, reviewedSearch: reviewedSearch);
 
   Future<({List<Book> books, int failed})> find(
     BookKind kind,
