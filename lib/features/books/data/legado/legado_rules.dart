@@ -11,6 +11,7 @@ import 'legado_content_batch.dart';
 import 'legado_cache.dart';
 import 'legado_css.dart';
 import 'legado_request.dart';
+import 'legado_replacement_pattern.dart';
 import 'legado_fonts.dart';
 import 'legado_json.dart';
 import 'legado_rule_tokens.dart';
@@ -64,6 +65,7 @@ final class LegadoRules {
         );
 
   final LegadoScriptCodec _codec;
+  final _replace = _FieldReplacement();
   final LegadoZip? zip;
   final LegadoFonts? fonts;
   final BookSource source;
@@ -1127,7 +1129,9 @@ final class LegadoRules {
           : _getVariable(m[1]!);
       length += text.length;
       if (length > 65536) throw const FormatException('替换参数过长');
-      return pattern ? RegExp.escape(text) : text.replaceAll(r'$', r'$$');
+      return pattern
+          ? RegExp.escape(text)
+          : text.replaceAll(r'\', r'\\').replaceAll(r'$', r'$$');
     });
   }
 
@@ -1262,36 +1266,86 @@ RegExp legadoRegex(String expression, {bool whole = false}) {
   );
 }
 
-String _replace(
-  String text,
-  String expression,
-  String substitution,
-  bool first,
-) {
-  final pattern = legadoRegex(expression);
-  String replacement(Match match) =>
-      substitution.replaceAllMapped(RegExp(r'\$\$|\$(\d{1,2})'), (group) {
-        if (group[1] == null) return r'$';
-        final index = int.parse(group[1]!);
-        return index <= match.groupCount ? match[index] ?? '' : '';
-      });
-  if (first) {
-    final match = pattern.firstMatch(text);
-    return match == null ? '' : replacement(match);
-  }
-  final output = StringBuffer();
-  var start = 0;
-  for (final match in pattern.allMatches(text)) {
-    output.write(text.substring(start, match.start));
-    output.write(replacement(match));
-    if (output.length > BookChapterPages.maxLength) {
-      throw const FormatException('Legado 替换结果超过大小限制');
+// Keep compiled expressions local to this rule evaluation. A long chapter
+// list often applies the same title cleanup thousands of times.
+final class _FieldReplacement {
+  final _compiled = <String, RegExp?>{};
+  static final _references = RegExp(
+    r'\\(.)|\$\$|\$(\d{1,2})|\$\{([A-Za-z][A-Za-z0-9]*)\}',
+    dotAll: true,
+  );
+
+  RegExp? _pattern(String expression) {
+    if (_compiled.containsKey(expression)) return _compiled[expression];
+    if (_compiled.length >= 16) _compiled.remove(_compiled.keys.first);
+    try {
+      return _compiled[expression] = legadoReplacementPattern(
+        _javaCharacterClasses(expression),
+      );
+    } on FormatException {
+      // A source written against an older reader can still be valid in the
+      // previous dialect. If both reject it, use AnalyzeRule's literal fallback.
+      try {
+        return _compiled[expression] = legadoRegex(expression);
+      } on FormatException {
+        return _compiled[expression] = null;
+      }
     }
-    start = match.end;
   }
-  output.write(text.substring(start));
-  if (output.length > BookChapterPages.maxLength) {
-    throw const FormatException('Legado 替换结果超过大小限制');
+
+  String call(String text, String expression, String substitution, bool first) {
+    final pattern = _pattern(expression);
+    if (first && pattern == null) return substitution;
+    final output = StringBuffer();
+    void append(String value) {
+      if (output.length + value.length > BookChapterPages.maxLength) {
+        throw const FormatException('Legado 替换结果超过大小限制');
+      }
+      output.write(value);
+    }
+
+    void replacement(Match match) {
+      if (pattern == null || substitution.isEmpty) {
+        append(substitution);
+        return;
+      }
+      var start = 0;
+      for (final token in _references.allMatches(substitution)) {
+        append(substitution.substring(start, token.start));
+        if (token[1] case final escaped?) {
+          append(escaped);
+        } else if (token[2] case final digits?) {
+          var index = int.parse(digits);
+          // In $12 the second digit belongs to the replacement text when
+          // only group 1 exists.
+          if (index > match.groupCount && digits.length > 1) {
+            index = int.parse(digits[0]);
+            if (index <= match.groupCount) append(match[index] ?? '');
+            append(digits[1]);
+          } else if (index <= match.groupCount) {
+            append(match[index] ?? '');
+          }
+        } else if (token[3] case final name?) {
+          if (match is RegExpMatch && match.groupNames.contains(name)) {
+            append(match.namedGroup(name) ?? '');
+          }
+        } else {
+          append(r'$');
+        }
+        start = token.end;
+      }
+      append(substitution.substring(start));
+    }
+
+    final Pattern matcher = pattern ?? expression;
+    var start = 0;
+    for (final match in matcher.allMatches(text)) {
+      if (!first) append(text.substring(start, match.start));
+      replacement(match);
+      if (first) return output.toString();
+      start = match.end;
+    }
+    if (!first) append(text.substring(start));
+    return output.toString();
   }
-  return output.toString();
 }

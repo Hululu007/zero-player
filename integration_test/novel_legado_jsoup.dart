@@ -18,7 +18,7 @@ void _legadoJsoup() {
         'ruleBookInfo': {'intro': r'.intro@text##\s+'},
         'ruleToc': {
           'chapterList': 'ol li',
-          'chapterName': r'i@text##\s+',
+          'chapterName': r'i@text##\s+|(?mi)^VIP[:：]|(?<=第)\d+、',
           'chapterUrl': 'a@href',
           'nextTocUrl':
               r'''.pages@a@href@js:if(result.length>1)throw Error("duplicates");result''',
@@ -36,9 +36,9 @@ void _legadoJsoup() {
           '/find' =>
             '<li><h2>春<br>秋</h2><span>春</span><span>秋</span><a href="/book">书</a><a href="/latest">最新</a></li>',
           '/book' =>
-            '<b class="intro">故事</b><b class="intro">简介</b><ol><li><a href="/first"><i>第</i><i>一章</i></a></li></ol><nav class="pages"><a href="/more">2</a><a href="/more">下一页</a></nav>',
+            '<b class="intro">故事</b><b class="intro">简介</b><ol><li><a href="/first"><i>vIp：第１２、</i><i>一章</i></a></li></ol><nav class="pages"><a href="/more">2</a><a href="/more">下一页</a></nav>',
           '/more' =>
-            '<ol><li><a href="/second"><i>第</i><i>二章</i></a></li></ol>',
+            '<ol><li><a href="/second"><i>第２、</i><i>二章</i></a></li></ol>',
           '/first' || '/second' =>
             '<article><p>${path == "/first" ? "第一章" : "第二章"}正文</p><p>页脚</p><p>链接</p><p>末段</p></article>',
           _ => 'unexpected',
