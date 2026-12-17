@@ -480,6 +480,7 @@ final class _LegadoEvaluation {
           description: fields.description,
           cover: fields.cover,
           category: fields.category,
+          legadoKinds: fields.kinds,
           wordCount: fields.wordCount,
           latestChapter: fields.latest,
           updatedLabel: fields.updated,
@@ -493,6 +494,8 @@ final class _LegadoEvaluation {
           ? result.values.toList().reversed.toList()
           : result.values.toList(),
       links: job.discovery ? _links('nextExplore', root) : const [],
+      // rows() restores the page variables, excluding per-book writes.
+      variables: job.discovery ? evaluator.snapshot() : const {},
     );
   }
 
@@ -501,6 +504,7 @@ final class _LegadoEvaluation {
   ({
     String author,
     String category,
+    List<String> kinds,
     String wordCount,
     String latest,
     String description,
@@ -538,8 +542,14 @@ final class _LegadoEvaluation {
         ).replaceFirst(RegExp(r'^作\s*者\s*[:：]\s*'), ''),
       ),
     );
-    final category = bind('kind', label('Category'));
-    final wordCount = bind('wordCount', label('WordCount'));
+    final text = source.kind == BookKind.text;
+    final kinds = text
+        ? _kinds(rules['${prefix}Category'] ?? '', row)
+        : const <String>[];
+    final category = text ? kinds.join(' ') : label('Category');
+    bind('kind', text ? kinds.join(',') : category);
+    final wordCount = label('WordCount');
+    bind('wordCount', text ? legadoWordCount(wordCount) : wordCount);
     final latest = bind('latestChapterTitle', label('Latest'));
     final description = bind('intro', label('Description', info ? 4000 : 600));
     final cover = bind(
@@ -549,6 +559,7 @@ final class _LegadoEvaluation {
     return (
       author: author,
       category: category,
+      kinds: kinds.length > 1 ? kinds : const [],
       wordCount: wordCount,
       latest: latest,
       description: description,
@@ -556,6 +567,26 @@ final class _LegadoEvaluation {
       updated: label('Updated'),
       rank: info ? '' : label('Rank'),
     );
+  }
+
+  List<String> _kinds(String rule, Object? row) {
+    if (rule.isEmpty) return const [];
+    try {
+      final value = evaluator.field(rule, row, stringList: true);
+      // Limit the entire label, not each part independently.
+      final labels = <String>[];
+      var remaining = 160;
+      for (final line in value.split('\n')) {
+        final label = bookLabel(line, remaining).trimRight();
+        if (label.isEmpty) continue;
+        labels.add(label);
+        remaining -= label.length + 1;
+        if (remaining <= 0) break;
+      }
+      return List.unmodifiable(labels);
+    } on FormatException {
+      return const [];
+    }
   }
 
   LegadoPage _downloads() {
@@ -623,6 +654,7 @@ final class _LegadoEvaluation {
           description: fields.description,
           cover: fields.cover,
           category: fields.category,
+          legadoKinds: fields.kinds,
           wordCount: fields.wordCount,
           latestChapter: fields.latest,
           updatedLabel: fields.updated,

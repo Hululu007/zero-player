@@ -74,10 +74,12 @@ final class LegadoRules {
     'author': book?.author ?? '',
     'bookUrl': book?.uri.toString() ?? '',
     'tocUrl': (tocUri ?? book?.uri)?.toString() ?? '',
-    'kind': book?.category ?? '',
+    'kind': book?.legadoKind ?? '',
     'intro': book?.description ?? '',
     'coverUrl': book?.cover ?? '',
-    'wordCount': book?.wordCount ?? '',
+    'wordCount': source.kind == BookKind.text
+        ? legadoWordCount(book?.wordCount ?? '')
+        : book?.wordCount ?? '',
     'latestChapterTitle': book?.latestChapter ?? '',
   };
   late final chapterFields = <String, Object>{
@@ -274,9 +276,15 @@ final class LegadoRules {
     Object? value, {
     bool long = false,
     bool single = false,
+    bool stringList = false,
     String Function(dom.Element)? image,
   }) {
-    final selected = _evaluate(rule, value, list: false);
+    final selected = _evaluate(
+      rule,
+      value,
+      list: false,
+      stringList: stringList,
+    );
     final items = (long ? BookChapterPages.checkedNodes(selected) : selected)
         .map((item) => _asText(item, long: long, image: image))
         .where((item) => item.isNotEmpty);
@@ -700,7 +708,12 @@ final class LegadoRules {
         stringList: stringList,
         depth: depth + 1,
       );
-      if (stringList) {
+      // A formatted template or a regex on the entire source yields a
+      // string. Ordinary selectors in getStringList yield a JavaScript array.
+      if (stringList &&
+          !selector.contains('{{') &&
+          !selector.startsWith('##') &&
+          !selector.startsWith('@@##')) {
         final budget = LegadoScriptBudget();
         selected = BookChapterPages.checkedNodes(
           results,
@@ -1043,6 +1056,22 @@ String _scriptText(Object? value, LegadoScriptBudget budget) {
   final text = _asText(value);
   budget.chargeJson(text);
   return text;
+}
+
+// Script metadata follows Legado's wordCountFormat. Keep the original
+// label for display and storage, including non-numeric source-specific units.
+String legadoWordCount(String value) {
+  if (!RegExp(r'^[0-9]+$').hasMatch(value)) return value;
+  final words = int.tryParse(value);
+  if (words == null || words > 0x7fffffff) return value;
+  if (words == 0) return '';
+  if (words <= 10000) return '$words字';
+  // DecimalFormat("#.#") rounds to even at the midpoint.
+  var tenths = words ~/ 1000;
+  final rest = words % 1000;
+  if (rest > 500 || (rest == 500 && tenths.isOdd)) tenths++;
+  final fraction = tenths % 10;
+  return '${tenths ~/ 10}${fraction == 0 ? '' : '.$fraction'}万字';
 }
 
 String _asText(

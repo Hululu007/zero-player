@@ -26,6 +26,51 @@ Future<LegadoPage> parse(BookSource s, LegadoOperation op, String input) =>
 void main() {
   _detailAndRegexTests();
   test(
+    'only matching category labels can change script list boundaries',
+    () async {
+      final s = source(details: {'name': 'h1@text', 'kind': 'i@text'});
+      final book = (await parse(
+        s,
+        LegadoOperation.details,
+        '<h1>示例</h1><i>古代 言情</i><i>完结</i>',
+      )).books.single;
+      expect(book.category, '古代 言情 完结');
+      expect(book.legadoKind, '古代 言情,完结');
+      expect(Book.fromJson(book.toJson()).legadoKind, book.legadoKind);
+      for (final invalid in [
+        null,
+        ['外部内容', '完结'],
+        ['古代 言情', 1],
+        ['', book.category],
+      ]) {
+        expect(
+          Book.fromJson({...book.toJson(), 'legadoKinds': invalid}).legadoKind,
+          book.category,
+        );
+      }
+      expect(
+        book.withDetails(Book(s.id, s.kind, '', '', book.uri)).legadoKind,
+        book.legadoKind,
+      );
+    },
+  );
+  test('numeric word counts use Legado units for scripts', () {
+    expect(
+      [
+        '',
+        '0',
+        '320',
+        '10000',
+        '10001',
+        '10500',
+        '11500',
+        '120000',
+        '连载中',
+      ].map(legadoWordCount),
+      ['', '', '320字', '10000字', '1万字', '1万字', '1.2万字', '12万字', '连载中'],
+    );
+  });
+  test(
     'catalog indexes retain long lists and reject overflow before loading',
     () {
       final s = source();

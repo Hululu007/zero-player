@@ -316,6 +316,7 @@ final class BookClient {
     LegadoCategory? category,
     int page = 1,
     String? cursor,
+    Map<String, String>? legadoPageVariables,
     bool allowDiscoveryNetworkExpansion = true,
   }) async {
     _requireNovelSource(source);
@@ -355,6 +356,7 @@ final class BookClient {
         category: category,
         page: page,
         cursor: cursor,
+        pageVariables: legadoPageVariables,
         allowDiscoveryNetworkExpansion: allowDiscoveryNetworkExpansion,
       );
     }

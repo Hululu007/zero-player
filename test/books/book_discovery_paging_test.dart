@@ -15,6 +15,41 @@ void main() {
     },
   });
 
+  test('only a literal page binding can verify a concrete category cursor', () {
+    const normal = LegadoCategory(
+      '历史',
+      "/list?c=A&page={{java.put('page',page)}}",
+    );
+    const restricted = LegadoCategory('受限', '/list?c=B');
+    bool allowed(String next, [LegadoCategory selected = normal]) =>
+        bookDiscoveryNextAllowed(source, selected, [restricted], next, 2);
+    expect(allowed('/list?c=A&page=2'), isTrue);
+    expect(allowed('/list?c=B&page=2'), isFalse);
+    expect(allowed('/list?c=C&page=2'), isFalse);
+    expect(allowed('/list?c=A&page=3'), isFalse);
+    expect(allowed(normal.address), isFalse);
+    expect(
+      allowed(
+        '/list?c=A&page=2',
+        const LegadoCategory(
+          '未知',
+          '/list?c=A&page={{java.put("page",page+1)}}',
+        ),
+      ),
+      isFalse,
+    );
+    expect(
+      allowed(
+        '/list?c=A&page=2',
+        const LegadoCategory(
+          '未知',
+          '/list?c=A&page={{java.put("page",page);java.get("link")}}',
+        ),
+      ),
+      isFalse,
+    );
+  });
+
   test('known restricted paths and aliases take precedence over paging', () {
     const normal = LegadoCategory('玄幻', '/normal?page={{page}}');
     const adult = LegadoCategory('肉文', '/adult');

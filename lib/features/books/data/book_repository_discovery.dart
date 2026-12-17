@@ -438,9 +438,13 @@ extension _BookRepositoryDiscovery on BooksRepository {
           )) {
         throw const ContentBlocked('该分页无法验证分类范围');
       }
+      // Each cursor owns the bindings used to generate its URL. Copy on
+      // read so parallel requests or a failed retry cannot change the cursor.
+      final variables = <String, String>{...?issued?.variables};
       final result = await client.discover(
         source,
         lease.token,
+        legadoPageVariables: variables,
         category: selection.selected,
         page: page,
         cursor: actualCursor,
@@ -461,7 +465,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
       return (
         books: result.books.where(bookAllowed).toList(),
         next: permitted
-            ? _rememberDiscoveryCursor(source, scope, page + 1, next)
+            ? _rememberDiscoveryCursor(source, scope, page + 1, next, variables)
             : null,
       );
     } finally {
@@ -744,9 +748,11 @@ extension _BookRepositoryDiscovery on BooksRepository {
     String scope,
     int page,
     String cursor,
+    Map<String, String> bindings,
   ) {
+    final variables = legadoVariables(bindings);
     final key = sha256
-        .convert(utf8.encode(jsonEncode([scope, page, cursor])))
+        .convert(utf8.encode(jsonEncode([scope, page, cursor, variables])))
         .toString();
     if (!_discoveryCursors.containsKey(key) &&
         _discoveryCursors.length >= 128) {
@@ -759,6 +765,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
       scope,
       page,
       cursor,
+      variables,
     );
     return key;
   }
@@ -820,7 +827,9 @@ final class _DiscoveryCursor {
     this.scope,
     this.page,
     this.cursor,
+    this.variables,
   );
+  final Map<String, String> variables;
   final BookKind kind;
   final String sourceId, fingerprint, scope, cursor;
   final int page;

@@ -152,6 +152,12 @@ bool _requestAllowed(
   }
 }
 
+// This exact expression returns the numeric page unchanged. Only normalize
+// the selected template for comparison. The cursor itself must be concrete.
+final _storedPage = RegExp(
+  r"""\{\{\s*java\.put\(\s*(['"])page\1\s*,\s*page\s*\)\s*\}\}""",
+);
+
 bool _requestAllowedChecked(
   BookSource source,
   LegadoCategory? selected,
@@ -159,7 +165,10 @@ bool _requestAllowedChecked(
   LegadoRequest target,
   int nextPage,
 ) {
-  final address = selected?.address ?? source.discover;
+  final address = (selected?.address ?? source.discover).replaceAll(
+    _storedPage,
+    '{{page}}',
+  );
   final base = _request(source, address, 1);
   final expected = _request(source, address, nextPage);
   if (base == null || expected == null) return false;

@@ -106,8 +106,12 @@ final class LegadoBookClient {
     LegadoCategory? category,
     int page = 1,
     String? cursor,
+    Map<String, String>? pageVariables,
     bool allowDiscoveryNetworkExpansion = true,
   }) async {
+    final variables = <String, String>{
+      if (cursor != null && source.kind == BookKind.text) ...?pageVariables,
+    };
     final options = category != null
         ? [category.address]
         : (await categories(
@@ -121,6 +125,7 @@ final class LegadoBookClient {
             options,
             token,
             page: page,
+            variables: variables,
             allowDiscoveryNetworkExpansion: allowDiscoveryNetworkExpansion,
           )
         : LegadoRequest.parse(source, source.endpoint, cursor, page: page);
@@ -131,11 +136,13 @@ final class LegadoBookClient {
       token,
       page: page,
       discovery: true,
+      variables: variables,
       allowDiscoveryNetworkExpansion: allowDiscoveryNetworkExpansion,
     );
     String? next;
     if (parsed.books.isNotEmpty) {
       final link = parsed.links.firstOrNull;
+      final nextVariables = Map.of(parsed.variables);
       final nextRequest = link != null
           ? _link(source, parsed.uri, link, page + 1)
           : (source.legado!.rules['nextExplore'] ?? '').isEmpty &&
@@ -145,11 +152,18 @@ final class LegadoBookClient {
               options,
               token,
               page: page + 1,
+              variables: nextVariables,
               allowDiscoveryNetworkExpansion: allowDiscoveryNetworkExpansion,
             )
           : null;
-      if (nextRequest?.targetKey != request.targetKey) {
-        next = nextRequest?.targetKey;
+      token.check();
+      if (nextRequest != null && nextRequest.targetKey != request.targetKey) {
+        next = nextRequest.targetKey;
+        if (pageVariables != null && source.kind == BookKind.text) {
+          pageVariables
+            ..clear()
+            ..addAll(nextVariables);
+        }
       }
     }
     return (books: parsed.books, next: next);
@@ -316,7 +330,15 @@ final class LegadoBookClient {
     return parsed.books;
   }
 
-  Future<({Uri uri, List<Book> books, List<String> links})> _list(
+  Future<
+    ({
+      Uri uri,
+      List<Book> books,
+      List<String> links,
+      Map<String, String> variables,
+    })
+  >
+  _list(
     BookSource source,
     LegadoRequest request,
     CancellationToken token, {
@@ -354,7 +376,12 @@ final class LegadoBookClient {
       token,
       allowDiscoveryNetworkExpansion: allowDiscoveryNetworkExpansion,
     );
-    return (uri: document.uri, books: parsed.books, links: parsed.links);
+    return (
+      uri: document.uri,
+      books: parsed.books,
+      links: parsed.links,
+      variables: parsed.variables,
+    );
   }
 
   Future<List<Book>> _openAddress(

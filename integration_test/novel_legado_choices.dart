@@ -1,6 +1,106 @@
 part of 'novel_legado_native_test.dart';
 
 void _legadoChoices() {
+  testWidgets('discovery keeps address and listing writes with the issued page', (
+    _,
+  ) async {
+    final temp = await VerifiedTempDirectory.create('legado-explore-');
+    const host = 'explore.fixture.example';
+    final source = parseBookSourceRecord({
+      'bookSourceUrl': 'https://$host',
+      'bookSourceName': '分类分页',
+      'exploreUrl': [
+        for (final code in ['A', 'B'])
+          {
+            'title': '榜单$code',
+            'url': "/list?c=$code&page={{java.put('page',page)}}",
+          },
+      ],
+      'ruleExplore': {
+        'bookList':
+            'li<js>java.put("previous",java.get("order"));java.put("order",baseUrl.match(/c=(.)/)[1]+java.get("page"));result</js>',
+        'name':
+            'a@text@js:result+java.get("order")+java.get("previous")+java.get("row")',
+        'author': 'b@text@js:java.put("row",result)',
+        'bookUrl': 'a@href',
+      },
+      'ruleContent': {'content': 'p@text'},
+    });
+    try {
+      await HttpOverrides.runWithHttpOverrides(
+        () => withPublicationCatalogue(
+          (site) async {
+            final app = AppServices.scoped(
+              temp.directory,
+              AppDatabase.memory(),
+            );
+            try {
+              await app.settings.load();
+              await app.supervision.load();
+              final repo = app.books;
+              const kind = BookKind.text;
+              final token = CancellationToken();
+              await repo.importSources([source]);
+              final entry = (await repo.sourceEntry(kind, source.id))!;
+              await repo.setSourcesEnabled(
+                kind,
+                {source.id},
+                true,
+                reviewed: [entry],
+              );
+              final categories = await repo.categories(kind, source.id, token);
+              expect(categories, hasLength(2));
+              Future<BookDiscoveryPage> read(int index, [String? next]) =>
+                  repo.discover(
+                    kind,
+                    source.id,
+                    token,
+                    category: categories[index],
+                    page: next == null ? 1 : 2,
+                    cursor: next,
+                  );
+              final first = await read(0);
+              final other = await read(1);
+              expect(first.books.map((e) => e.title), ['甲A1', '乙A1']);
+              expect(first.books.last.variables['row'], '二');
+              expect(other.books.first.title, '甲B1');
+              expect(first.next, matches(RegExp(r'^[a-f0-9]{64}$')));
+              await expectLater(
+                read(1, first.next),
+                throwsA(isA<ContentBlocked>()),
+              );
+              final second = await read(0, first.next);
+              expect(second.books.map((e) => e.title), ['甲A2A1', '乙A2A1']);
+              expect((await read(1, other.next)).books.first.title, '甲B2B1');
+              expect((await read(0, first.next)).books.first.title, '甲A2A1');
+              expect(site.requests.map((u) => u.query), [
+                'c=A&page=1',
+                'c=B&page=1',
+                'c=A&page=2',
+                'c=B&page=2',
+                'c=A&page=2',
+              ]);
+            } finally {
+              await app.close();
+            }
+          },
+          host: host,
+          respond: (req) async {
+            req.response.headers.contentType = ContentType.html;
+            req.response.write(
+              '<li><a href="/a">甲</a><b>一</b></li>'
+              '<li><a href="/b">乙</a><b>二</b></li>',
+            );
+            await req.response.close();
+          },
+        ),
+        _LocalNetwork(),
+      );
+    } finally {
+      await temp.delete();
+    }
+  });
+
   if (Platform.isWindows) {
     testWidgets(
       'original BXWX rank selector builds its default and selected listings',

@@ -1,6 +1,63 @@
 part of 'novel_legado_native_test.dart';
 
 void _fieldDownloads() {
+  testWidgets(
+    'list-valued kind scripts keep labels across search, shelf and detail',
+    (_) async {
+      const kindRule =
+          'tag.label.1@text&&tag.label.2@text@js:for (let index = 0; index < result.length; index++) {result[index]=java.t2s(result[index]);}result;';
+      final source = parseBookSourceRecord({
+        'bookSourceName': '标签示例',
+        'bookSourceUrl': 'https://catalogue.fixture.example',
+        'searchUrl': '/search?q={{key}}',
+        'ruleSearch': {
+          'bookList': 'li',
+          'name': 'a@text',
+          'kind': kindRule,
+          'wordCount': 'b@text',
+          'bookUrl':
+              '@js:book.getKindList().size()===3 && book.getKindList().get(0)==="1.2万字" && book.getKind()==="文学 作品,连载" ? "/book" : "/wrong"',
+        },
+        'ruleBookInfo': {
+          'name': r'$.name',
+          'author': '@js:book.getKindList().get(1)',
+          'kind':
+              r'{{$.category}},{{$.status}}@js:result.replace(/30/,"连载").replace(/50/,"完结")',
+        },
+        'ruleContent': {'content': 'p@text'},
+      });
+      final token = CancellationToken();
+      final search = await runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.books,
+          input:
+              '<li><a>示例</a><label>作者</label>'
+              '<label>文學 作品</label><label>連載</label><b>12345</b></li>',
+        ),
+        token,
+      );
+      final book = Book.fromJson(jsonDecode(jsonEncode(search.books.single)));
+      expect(book.uri.path, '/book');
+      expect(book.category, '文学 作品 连载');
+      expect(book.legadoKind, '文学 作品,连载');
+      expect(book.wordCount, '12345');
+      final details = await runLegadoJob(
+        LegadoJob(
+          source,
+          book.uri,
+          LegadoOperation.details,
+          book: book,
+          input: '{"name":"示例","category":"历史","status":"50"}',
+        ),
+        token,
+      );
+      expect(details.books.single.author, '文学 作品');
+      expect(book.withDetails(details.books.single).legadoKind, '历史,完结');
+    },
+  );
+
   testWidgets('script chains keep their original JSON row and DOM element', (
     _,
   ) async {

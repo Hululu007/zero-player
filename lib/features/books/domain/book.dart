@@ -655,6 +655,7 @@ final class Book {
     this.description = '',
     this.cover = '',
     this.category = '',
+    this.legadoKinds = const [],
     this.request = '',
     this.wordCount = '',
     this.latestChapter = '',
@@ -665,6 +666,30 @@ final class Book {
     this.variables = const {},
   });
   final Map<String, String> variables;
+  // Preserve the boundaries of multi-value kind rules without changing the
+  // displayed label or splitting an individual label at spaces.
+  final List<String> legadoKinds;
+  String get legadoKind =>
+      legadoKinds.length > 1 ? legadoKinds.join(',') : category;
+
+  static List<String> _readKinds(Map data) {
+    final labels = data['legadoKinds'];
+    if (labels is! List ||
+        labels.length < 2 ||
+        labels.length > 80 ||
+        labels.any(
+          (label) =>
+              label is! String ||
+              label.isEmpty ||
+              label.length > 160 ||
+              bookLabel(label) != label,
+        ) ||
+        labels.join(' ') != bookLabel(data['category'])) {
+      return const [];
+    }
+    return List<String>.unmodifiable(labels);
+  }
+
   final String sourceId, title, author, description, request, cover, category;
   final String wordCount, latestChapter, updatedLabel, rankLabel;
   final String documentFormat, alternateLabels;
@@ -683,6 +708,7 @@ final class Book {
     'description': description,
     'cover': cover,
     'category': category,
+    if (legadoKinds.length > 1) 'legadoKinds': legadoKinds,
     if (wordCount.isNotEmpty) 'wordCount': wordCount,
     if (latestChapter.isNotEmpty) 'latestChapter': latestChapter,
     if (updatedLabel.isNotEmpty) 'updatedLabel': updatedLabel,
@@ -701,6 +727,7 @@ final class Book {
     description: bookLabel(data['description'], 4000),
     cover: data['cover'] as String? ?? '',
     category: bookLabel(data['category']),
+    legadoKinds: _readKinds(data),
     variables: legadoVariables(data['variables']),
     request: data['request'] as String? ?? '',
     wordCount: bookLabel(data['wordCount']),
@@ -747,6 +774,7 @@ final class Book {
           : details.description,
       cover: details.cover.isEmpty ? cover : details.cover,
       category: details.category.isEmpty ? category : details.category,
+      legadoKinds: details.category.isEmpty ? legadoKinds : details.legadoKinds,
       rankLabel: rankLabel,
       documentFormat: documentFormat,
       wordCount: details.wordCount.isEmpty ? wordCount : details.wordCount,
