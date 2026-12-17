@@ -183,11 +183,21 @@ final class LegadoRules {
   // Navigation may need a second copy of the page, with chapter links
   // filtered from "next page" buttons. It shares the original response.
   dom.Document? _navigation;
-  dom.Document navigation({required bool chapterPage}) => _navigation ??=
-      _markup?.parse(input, keepNavigation: true, chapterLinks: chapterPage) ??
-      (chapterPage
-          ? chapterNavigation(input)
-          : parseBookHtml(input, keepNavigation: true));
+  LegadoPageLinks? _pageLinks;
+  dom.Document navigation({required bool chapterPage, String pageRule = ''}) {
+    if (source.kind == BookKind.text && source.format == BookFormat.html) {
+      _pageLinks = LegadoPageLinks.forRule(pageRule, chapterPage ? null : uri);
+    }
+    return _navigation ??=
+        _markup?.parse(
+          input,
+          keepNavigation: true,
+          chapterLinks: chapterPage,
+        ) ??
+        (chapterPage
+            ? chapterNavigation(input)
+            : parseBookHtml(input, keepNavigation: true));
+  }
 
   bool _page(Object? value) =>
       identical(value, root) ||
@@ -1001,6 +1011,7 @@ final class LegadoRules {
       selector,
       list: list,
       groupFields: source.kind == BookKind.text,
+      pageLinks: identical(node, _navigation) ? _pageLinks : null,
       limit: list ? listLimit : _fieldLimit,
     );
   }

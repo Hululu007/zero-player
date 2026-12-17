@@ -1424,6 +1424,7 @@ final class _LegadoEvaluation {
     if (rule.isEmpty) return const [];
     final document = value is dom.Document
         ? evaluator.navigation(
+            pageRule: name == 'nextToc' || name == 'nextContent' ? rule : '',
             chapterPage:
                 name == 'nextContent' &&
                 job.operation == LegadoOperation.content,

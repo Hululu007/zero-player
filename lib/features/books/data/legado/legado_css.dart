@@ -31,6 +31,7 @@ Iterable<Object?> selectLegadoCss(
   required bool list,
   int limit = 5000,
   bool groupFields = true,
+  LegadoPageLinks? pageLinks,
 }) {
   if (!list && rule.endsWith('::text')) {
     rule = '${rule.substring(0, rule.length - 6)}@text';
@@ -52,13 +53,17 @@ Iterable<Object?> selectLegadoCss(
   }
   if (field.isEmpty) return result;
   if (!groupFields) return result.map((node) => _extract(node, field));
-  return _strings(result, field);
+  return _strings(result, field, pageLinks);
 }
 
 // AnalyzeByJSoup.getResultLast returns one markup string for an Elements
 // collection. Attribute lists omit blanks and duplicates, text lists don't
 // discard a repeated paragraph.
-Iterable<String> _strings(Iterable<dom.Node> nodes, String field) sync* {
+Iterable<String> _strings(
+  Iterable<dom.Node> nodes,
+  String field,
+  LegadoPageLinks? pageLinks,
+) sync* {
   final name = field.toLowerCase();
   if (name == 'html' || name == 'all') {
     final joined = legadoOuterHtml(nodes, includeData: name == 'all');
@@ -69,9 +74,51 @@ Iterable<String> _strings(Iterable<dom.Node> nodes, String field) sync* {
   final seen = <String>{};
   for (final node in BookChapterPages.checkedNodes(nodes)) {
     final value = _extract(node, field);
+    if (pageLinks != null && pageLinks.skip(node, name, value)) continue;
     if (text ? value.isNotEmpty : value.trim().isNotEmpty && seen.add(value)) {
       yield value;
     }
+  }
+}
+
+// Ignore inert pagination controls after indexing but before attribute
+// deduplication and || fallback. Do not rewrite the DOM or chapter targets.
+final class LegadoPageLinks {
+  LegadoPageLinks._(this._toc);
+
+  static LegadoPageLinks? forRule(String rule, Uri? toc) {
+    // Scripts, replacements and templates may use placeholders as data.
+    if (rule.isEmpty ||
+        rule.contains('##') ||
+        rule.contains('{') ||
+        legadoFieldMarker.hasMatch(rule)) {
+      return null;
+    }
+    return LegadoPageLinks._(rule.contains('||') ? toc : null);
+  }
+
+  final Uri? _toc;
+  static final _inert = RegExp(
+    r'^javascript:\s*(?:;|void\s*\(\s*0\s*\)\s*;?)$',
+    caseSensitive: false,
+  );
+
+  bool skip(dom.Node node, String field, String raw) {
+    if (node is! dom.Element) return false;
+    final option = field == 'value' && node.localName == 'option';
+    if (!option && (field != 'href' || node.localName != 'a')) return false;
+    final value = raw.trim();
+    if (value == '#' || _inert.hasMatch(value)) {
+      // A click handler may require dynamic loading. Keep the original
+      // failure rather than marking an incomplete chapter as downloaded.
+      return (node.attributes['onclick'] ?? '').trim().isEmpty;
+    }
+    // A one-item dropdown for the current catalog page must not hide a
+    // real next link. Chapter URLs still go through the loop detector.
+    final toc = _toc;
+    if (!option || toc == null || value.isEmpty) return false;
+    final target = Uri.tryParse(value);
+    return target != null && toc.resolveUri(target) == toc;
   }
 }
 

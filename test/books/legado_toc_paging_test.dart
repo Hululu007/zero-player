@@ -7,6 +7,7 @@ import 'package:zero_player/core/network/document_client.dart';
 import 'package:zero_player/core/network/media_http_client.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
 import 'package:zero_player/features/books/data/legado/legado_client.dart';
+import 'package:zero_player/features/books/data/legado/legado_worker.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 
 import '../../test_support/publication_catalogue_fixture.dart';
@@ -158,4 +159,89 @@ void main() {
       );
     });
   }
+
+  test('only inert options allow the declared next-page alternative', () async {
+    await withPublicationCatalogue(
+      (site) async {
+        final chapters = await _catalog(_source(), 4);
+        expect(chapters.map((e) => e.title), ['章节0', '章节1', '章节2']);
+        expect(site.requests.map((u) => u.path), [
+          '/book',
+          _path(0),
+          _path(1),
+          _path(2),
+        ]);
+      },
+      respond: (req) async {
+        req.response.headers.contentType = ContentType.html;
+        if (req.uri.path == '/book') {
+          req.response.write('<a id="toc" href="${_path(0)}">目录</a>');
+        } else {
+          final i = _keys.indexOf(req.uri.pathSegments.last);
+          req.response.write(_view(i, i == 1 ? [1, 2] : [i]));
+          req.response.write(
+            '<select><option value="#">跳转</option></select>'
+            '<a href="${i == 0
+                ? _path(1)
+                : i == 1
+                ? '/wrong'
+                : 'javascript:void(0);'}">下一页</a>',
+          );
+        }
+        await req.response.close();
+      },
+    );
+  });
+
+  test(
+    'inactive chapter controls leave indexes and real links intact',
+    () async {
+      Future<List<String>> links(String next, String input) async {
+        final source = parseBookSourceRecord({
+          'bookSourceName': '章节分页',
+          'bookSourceUrl': 'https://catalogue.fixture.example',
+          'ruleContent': {'content': 'article@text', 'nextContentUrl': next},
+        });
+        final uri = source.endpoint.resolve('/read/1');
+        return (await runLegadoJob(
+          LegadoJob(
+            source,
+            uri,
+            LegadoOperation.content,
+            input: '<article>正文</article>$input',
+          ),
+          CancellationToken(),
+        )).links;
+      }
+
+      const page =
+          '<a class="end" href="#">下一页</a><a class="other" href="/more">下页</a>';
+      expect(await links('a.0@href', page), isEmpty);
+      expect(await links('a.1@href', page), ['/more']);
+      expect(await links('.end@href||.other@href', page), ['/more']);
+      expect(await links('a@href', page), ['/more']);
+      for (final address in ['#', 'javascript:;', 'JavaScript: void( 0 );']) {
+        expect(
+          await links('text.下一页@href', '<a href="$address">下一页</a>'),
+          isEmpty,
+        );
+      }
+      // An actual loop, dynamic control or unsafe address is still subject
+      // to the ordinary request and pagination guards.
+      for (final address in [
+        '/read/1',
+        'javascript:load(2)',
+        'https://other.invalid/read',
+      ]) {
+        expect(await links('a@href', '<a href="$address">下一页</a>'), [address]);
+      }
+      expect(await links('a@href', '<a href="#" onclick="load(2)">下一页</a>'), [
+        '#',
+      ]);
+      expect(
+        await links(r'a@href##^#$##/replacement', page.split('</a>').first),
+        ['/replacement'],
+      );
+    },
+  );
 }
