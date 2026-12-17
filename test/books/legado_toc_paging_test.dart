@@ -193,55 +193,82 @@ void main() {
     );
   });
 
-  test(
-    'inactive chapter controls leave indexes and real links intact',
-    () async {
-      Future<List<String>> links(String next, String input) async {
-        final source = parseBookSourceRecord({
-          'bookSourceName': '章节分页',
-          'bookSourceUrl': 'https://catalogue.fixture.example',
-          'ruleContent': {'content': 'article@text', 'nextContentUrl': next},
-        });
-        final uri = source.endpoint.resolve('/read/1');
-        return (await runLegadoJob(
-          LegadoJob(
-            source,
-            uri,
-            LegadoOperation.content,
-            input: '<article>正文</article>$input',
-          ),
-          CancellationToken(),
-        )).links;
-      }
+  test('inactive chapter controls leave indexes and real links intact', () async {
+    Future<List<String>> links(String next, String input) async {
+      final source = parseBookSourceRecord({
+        'bookSourceName': '章节分页',
+        'bookSourceUrl': 'https://catalogue.fixture.example',
+        'ruleContent': {'content': 'article@text', 'nextContentUrl': next},
+      });
+      final uri = source.endpoint.resolve('/read/1');
+      return (await runLegadoJob(
+        LegadoJob(
+          source,
+          uri,
+          LegadoOperation.content,
+          input: '<article>正文</article>$input',
+        ),
+        CancellationToken(),
+      )).links;
+    }
 
-      const page =
-          '<a class="end" href="#">下一页</a><a class="other" href="/more">下页</a>';
-      expect(await links('a.0@href', page), isEmpty);
-      expect(await links('a.1@href', page), ['/more']);
-      expect(await links('.end@href||.other@href', page), ['/more']);
-      expect(await links('a@href', page), ['/more']);
-      for (final address in ['#', 'javascript:;', 'JavaScript: void( 0 );']) {
-        expect(
-          await links('text.下一页@href', '<a href="$address">下一页</a>'),
-          isEmpty,
-        );
-      }
-      // An actual loop, dynamic control or unsafe address is still subject
-      // to the ordinary request and pagination guards.
-      for (final address in [
-        '/read/1',
-        'javascript:load(2)',
-        'https://other.invalid/read',
-      ]) {
-        expect(await links('a@href', '<a href="$address">下一页</a>'), [address]);
-      }
-      expect(await links('a@href', '<a href="#" onclick="load(2)">下一页</a>'), [
-        '#',
-      ]);
+    const wrapped =
+        '<a href="/read/2"><span>下一</span><em>页</em> »</a>'
+        '<a href="/read/2"><b>下一页</b></a>'
+        '<a href="/wrong"><span>下一页</span>广告</a>'
+        '<a href="/next"><span>下一章</span></a>';
+    expect(await links('text.下一页@href', wrapped), ['/read/2']);
+    expect(await links('text.下一@href', wrapped), ['/read/2']);
+    expect(await links('text.下一页.0@href', wrapped), isEmpty);
+    expect(await links('text.下一页@href', '$wrapped<a href="/direct">下一页</a>'), [
+      '/direct',
+    ]);
+    expect(await links('text.NEXT PAGE@href', '<a href="/en">Next Page</a>'), [
+      '/en',
+    ]);
+    expect(
+      await links(
+        'text.下一页@href',
+        '<a href="//other.invalid/x"><b>下一页</b></a>'
+            '<a href="javascript:load()"><b>下一页</b></a>'
+            '<a href="#" onclick="load()"><b>下一页</b></a>'
+            '<a aria-disabled="true" href="/disabled"><b>下一页</b></a>'
+            '<a href="/page,{&quot;method&quot;:&quot;POST&quot;}"><b>下一页</b></a>'
+            '<a href="/ad"><b>打开下一页</b></a>',
+      ),
+      isEmpty,
+    );
+    await expectLater(
+      links('text.下一页@href', '$wrapped<a href="/conflict"><b>下一页</b></a>'),
+      throwsFormatException,
+    );
+    const page =
+        '<a class="end" href="#">下一页</a><a class="other" href="/more">下页</a>';
+    expect(await links('a.0@href', page), isEmpty);
+    expect(await links('a.1@href', page), ['/more']);
+    expect(await links('.end@href||.other@href', page), ['/more']);
+    expect(await links('a@href', page), ['/more']);
+    for (final address in ['#', 'javascript:;', 'JavaScript: void( 0 );']) {
       expect(
-        await links(r'a@href##^#$##/replacement', page.split('</a>').first),
-        ['/replacement'],
+        await links('text.下一页@href', '<a href="$address">下一页</a>'),
+        isEmpty,
       );
-    },
-  );
+    }
+    // An actual loop, dynamic control or unsafe address is still subject
+    // to the ordinary request and pagination guards.
+    for (final address in [
+      '/read/1',
+      'javascript:load(2)',
+      'https://other.invalid/read',
+    ]) {
+      expect(await links('a@href', '<a href="$address">下一页</a>'), [address]);
+    }
+    expect(await links('a@href', '<a href="#" onclick="load(2)">下一页</a>'), [
+      '#',
+    ]);
+    expect(
+      await links(r'a@href##^#$##/replacement', page.split('</a>').first),
+      ['/replacement'],
+    );
+  });
 }

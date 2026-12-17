@@ -217,7 +217,11 @@ final class LegadoRules {
   LegadoPageLinks? _pageLinks;
   dom.Document navigation({required bool chapterPage, String pageRule = ''}) {
     if (source.kind == BookKind.text && source.format == BookFormat.html) {
-      _pageLinks = LegadoPageLinks.forRule(pageRule, chapterPage ? null : uri);
+      _pageLinks = LegadoPageLinks.forRule(
+        pageRule,
+        uri,
+        chapterPage: chapterPage,
+      );
     }
     return _navigation ??=
         _markup?.parse(

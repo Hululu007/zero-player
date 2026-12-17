@@ -146,12 +146,12 @@ void _legadoSlidingDirectory() {
                   res.write('<option value="/toc/$i">$i</option>');
                 }
                 res.write(
-                  '</select><a href="${n == 1 ? '/toc/2' : '/wrong'}">下一页</a>',
+                  '</select><a href="${n == 1 ? '/toc/2' : '/wrong'}"><span>下一页</span></a>',
                 );
               } else if (path.startsWith('/read/')) {
                 res.write(
                   '<div id="htmlContent"><p>第$n段序号</p></div>'
-                  '<a id="next" href="#">翻页</a><a href="/tail/$n">下一页</a>',
+                  '<a id="next" href="#">翻页</a><a href="/tail/$n"><b>下一</b>页</a>',
                 );
               } else if (path.startsWith('/tail/')) {
                 res.write(

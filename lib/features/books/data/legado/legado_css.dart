@@ -49,11 +49,20 @@ Iterable<Object?> selectLegadoCss(
       : '';
   Iterable<dom.Node> result = [node];
   for (final step in steps.where((step) => step.isNotEmpty)) {
-    result = result.expand((parent) => _step(parent, step, limit)).take(limit);
+    result = result
+        .expand((parent) => _step(parent, step, limit, groupFields))
+        .take(limit);
   }
   if (field.isEmpty) return result;
   if (!groupFields) return result.map((node) => _extract(node, field));
-  return _strings(result, field, pageLinks);
+  final values = _strings(result, field, pageLinks);
+  if (pageLinks != null &&
+      field == 'href' &&
+      steps.length == 1 &&
+      steps.single.startsWith('text.')) {
+    return pageLinks.withWrappedLabel(node, steps.single.substring(5), values);
+  }
+  return values;
 }
 
 // AnalyzeByJSoup.getResultLast returns one markup string for an Elements
@@ -84,9 +93,13 @@ Iterable<String> _strings(
 // Ignore inert pagination controls after indexing but before attribute
 // deduplication and || fallback. Do not rewrite the DOM or chapter targets.
 final class LegadoPageLinks {
-  LegadoPageLinks._(this._toc);
+  LegadoPageLinks._(this._base, this._toc);
 
-  static LegadoPageLinks? forRule(String rule, Uri? toc) {
+  static LegadoPageLinks? forRule(
+    String rule,
+    Uri base, {
+    required bool chapterPage,
+  }) {
     // Scripts, replacements and templates may use placeholders as data.
     if (rule.isEmpty ||
         rule.contains('##') ||
@@ -94,10 +107,71 @@ final class LegadoPageLinks {
         legadoFieldMarker.hasMatch(rule)) {
       return null;
     }
-    return LegadoPageLinks._(rule.contains('||') ? toc : null);
+    return LegadoPageLinks._(
+      base,
+      !chapterPage && rule.contains('||') ? base : null,
+    );
   }
 
+  final Uri _base;
   final Uri? _toc;
+
+  static const _labels = {'下一页', '下页', '后一页', '下一頁', '下頁', '後一頁', 'next page'};
+  static final _template = RegExp(
+    r'[<>{}\\\x00-\x1f]|@js:',
+    caseSensitive: false,
+  );
+  static final _arrows = RegExp(r'^[»›→>\s]+|[»›→>\s]+$');
+
+  // Keep ordinary ownText selection, including its order and fallback
+  // behavior. A static next-page label may span several inline elements.
+  // Only accept a single unambiguous link in the filtered navigation DOM.
+  Iterable<String> withWrappedLabel(
+    dom.Node root,
+    String label,
+    Iterable<String> direct,
+  ) sync* {
+    var found = false;
+    for (final value in direct) {
+      found = true;
+      yield value;
+    }
+    label = label.toLowerCase();
+    if (found || (label != '下一' && !_labels.contains(label))) return;
+    String? address;
+    for (final link in legadoCssQuery(root, 'a')) {
+      final raw = link.attributes['href']?.trim() ?? '';
+      if (link.children.isEmpty ||
+          raw.isEmpty ||
+          raw.length > 4096 ||
+          raw.startsWith('#') ||
+          _template.hasMatch(raw) ||
+          link.attributes.containsKey('onclick') ||
+          link.attributes.containsKey('download') ||
+          link.attributes.containsKey('disabled') ||
+          link.attributes['aria-disabled'] == 'true') {
+        continue;
+      }
+      final visible = legadoElementText(link).toLowerCase();
+      final text = visible.replaceAll(_arrows, '');
+      if (!_labels.contains(text) || !text.startsWith(label)) continue;
+      final uri = Uri.tryParse(raw);
+      if (uri == null ||
+          uri.userInfo.isNotEmpty ||
+          uri.hasAuthority && uri.host.isEmpty ||
+          uri.hasScheme && uri.scheme != _base.scheme) {
+        continue;
+      }
+      final resolved = _base.resolveUri(uri);
+      if (resolved.host.isEmpty || resolved.origin != _base.origin) continue;
+      if (address != null && _base.resolve(address) != resolved) {
+        throw const FormatException('“下一页”指向多个地址，无法确定翻页顺序');
+      }
+      address ??= raw;
+    }
+    if (address != null) yield address;
+  }
+
   static final _inert = RegExp(
     r'^javascript:\s*(?:;|void\s*\(\s*0\s*\)\s*;?)$',
     caseSensitive: false,
@@ -154,7 +228,12 @@ String _extract(dom.Node node, String field) {
   };
 }
 
-Iterable<dom.Element> _step(dom.Node node, String rule, int limit) {
+Iterable<dom.Element> _step(
+  dom.Node node,
+  String rule,
+  int limit,
+  bool ignoreCase,
+) {
   final indexed = RegExp(
     r'^(.*?)(?:\[([!\d,:.\- ]+)\]|([.!])(-?\d+(?:[:.]-?\d+)*))$',
   ).firstMatch(rule);
@@ -167,10 +246,15 @@ Iterable<dom.Element> _step(dom.Node node, String rule, int limit) {
       ? selector.substring(6).split(RegExp(r'\s+'))
       : null;
   final base = _css(selector);
-  final nodes = selector.startsWith('text.')
-      ? legadoCssQuery(node, '*').where(
-          (item) => _extract(item, 'ownText').contains(selector.substring(5)),
-        )
+  String normalize(String text) => ignoreCase ? text.toLowerCase() : text;
+  final needle = selector.startsWith('text.')
+      ? normalize(selector.substring(5))
+      : null;
+  final nodes = needle != null
+      ? legadoCssQuery(
+          node,
+          '*',
+        ).where((item) => normalize(_extract(item, 'ownText')).contains(needle))
       : classes != null &&
             (selector.contains(':') ||
                 classes.any((v) => RegExp(r'^\d').hasMatch(v)))
