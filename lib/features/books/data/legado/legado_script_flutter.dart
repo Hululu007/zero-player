@@ -1,7 +1,16 @@
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_qjs_next/flutter_qjs.dart';
 
-({Object? value, List<Object?> requests, List<Object?> bindings, bool failed})
-evaluateLegadoScript(String setup, String script) {
+Future<String>? _hanTable;
+Future<String> legadoHanTable() => _hanTable ??= rootBundle.loadString(
+  'assets/catalogs/books/chinese-search-fold.txt',
+);
+
+({Object? value, List<Object?> bindings, bool failed}) evaluateLegadoScript(
+  String setup,
+  String script,
+  String Function(Object?) handle,
+) {
   late final QuickJsRuntime2 runtime;
   try {
     runtime = QuickJsRuntime2(
@@ -17,14 +26,10 @@ evaluateLegadoScript(String setup, String script) {
     throw const FormatException('无法启动书源脚本运行时');
   }
   try {
+    runtime.onMessage('legado', handle);
     final initial = runtime.evaluate(setup);
     if (initial.isError) {
-      return (
-        value: null,
-        requests: const [],
-        bindings: const [],
-        failed: true,
-      );
+      return (value: null, bindings: const [], failed: true);
     }
     Object? value;
     var failed = false;
@@ -33,16 +38,14 @@ evaluateLegadoScript(String setup, String script) {
     } on Object {
       failed = true;
     }
-    final requests = runtime.evaluateJson('__zpLegadoRequests()');
     final bindings = runtime.evaluateJson('__zpLegadoBindings()');
     return (
       bindings: bindings is List ? bindings : const [],
       value: value,
-      requests: requests is List ? requests : const [],
       failed: failed,
     );
   } on Object {
-    return (value: null, requests: const [], bindings: const [], failed: true);
+    return (value: null, bindings: const [], failed: true);
   } finally {
     runtime.dispose();
   }

@@ -8,6 +8,7 @@ import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/core/persistence/app_database.dart';
 import 'package:zero_player/features/books/application/legado_online_speech.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
+import 'package:zero_player/features/books/data/legado/legado_script.dart';
 import 'package:zero_player/features/books/data/legado/legado_worker.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 import 'package:zero_player/features/books/presentation/book_sources_page.dart';
@@ -122,6 +123,7 @@ void main() {
       expect(items.books.single.title, '书"名卷');
     },
   );
+  _scriptCases();
   testWidgets(
     'online voice converts a non-PCM16 WAV through the bundled audio decoder',
     (tester) async {
@@ -205,5 +207,186 @@ void main() {
       await services.close();
       await root.delete();
     }
+  });
+}
+
+void _scriptCases() {
+  testWidgets(
+    'Legado chapter labels, Han folding, byte arrays and UTC offset',
+    (_) async {
+      final source = parseBookSourceRecord({
+        'bookSourceUrl': 'https://novels.example',
+        'bookSourceName': '编码测试',
+        'searchUrl': '/q?q={{key}}',
+        'ruleSearch': {
+          'bookList': r'$.books',
+          'name': r'@JSON:{$.title}、{$.author}',
+          'bookUrl': r'/book/{{parseInt(java.getString("$.id"))}}',
+        },
+        'ruleContent': {
+          'content': '''@js:[
+          java.toNumChapter("第一万零二十章 测试"),
+          java.t2s("網絡小說"),
+          java.timeFormatUTC(0,"yyyy-MM-dd HH:mm:ss.SSS",28800000),
+          java.bytesToStr(java.strToBytes("中文","gbk"),"gbk"),
+          java.bytesToStr(java.base64DecodeToByteArray(java.base64Encode("字节"))),
+          java.decodeURI(java.encodeURI("A +中文","GBK"),"GBK"),
+          java.encodeURI("A +B"),
+          java.bytesToStr(java.hexDecodeToByteArray(java.hexEncodeToString("汉字")))
+        ].join("|")''',
+        },
+      });
+      final result = await runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.content,
+          input: '<p>内容</p>',
+        ),
+        CancellationToken(),
+      );
+      expect(
+        result.content,
+        '第10020章|网络小说|1970-01-01 08:00:00.000|中文|字节|A +中文|A+%2BB|汉字',
+      );
+      final search = await runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.books,
+          input: '{"books":[{"title":"春秋","author":"作者","id":"0123"}]}',
+        ),
+        CancellationToken(),
+      );
+      expect(search.books.single.title, '春秋、作者');
+      expect(search.books.single.uri.path, '/book/123');
+    },
+  );
+
+  testWidgets('QuickJS resolves a long result list in a single script', (
+    _,
+  ) async {
+    final source = parseBookSourceRecord({
+      'bookSourceUrl': 'https://novels.example',
+      'bookSourceName': '多条结果',
+      'searchUrl': '/q?q={{key}}',
+      'ruleSearch': {
+        'bookList': '''@js:
+          if (typeof sendMessage !== "undefined") throw Error("exposed");
+          java.getElements("a").toArray().map(a => ({
+            title: a.text(), path: a.attr("href")
+          }))''',
+        'name': r'$.title',
+        'bookUrl': r'$.path',
+      },
+      'ruleContent': {'content': 'p@text'},
+    });
+    final rows = await runLegadoJob(
+      LegadoJob(
+        source,
+        source.endpoint,
+        LegadoOperation.books,
+        input: List.generate(32, (i) => '<a href="/$i">第$i本</a>').join(),
+      ),
+      CancellationToken(),
+    );
+    expect(rows.books, hasLength(32));
+    expect(rows.books.last.title, '第31本');
+    expect(rows.books.last.uri.path, '/31');
+  });
+  testWidgets(
+    'DOM references survive filtering, sibling reads and chained rules',
+    (_) async {
+      final source = parseBookSourceRecord({
+        'bookSourceUrl': 'https://novels.example',
+        'bookSourceName': '节点上下文',
+        'searchUrl': '/q?q={{key}}',
+        'ruleSearch': {
+          'bookList': '''li>a@js:result.toArray()
+          .filter(e => e.parent().attr("data-id") !== "0")
+          .sort((a,b) => +a.parent().attr("data-id") - +b.parent().attr("data-id"))''',
+          'name': '''text@js:result + java.getString("data-suffix")''',
+          'bookUrl': 'href',
+          'author': '@js:result.nextElementSibling().text()',
+        },
+        'ruleContent': {
+          'content': '''@js:
+          const doc = org.jsoup.Jsoup.parse(src);
+          doc.select("article>*").not("p,span").remove();
+          doc.select("p").html() + java.getString("h3@text##^原##旧")''',
+        },
+      });
+      final rows = await runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.books,
+          input: [
+            '<ul>',
+            for (final i in [2, 0, 1])
+              '<li data-id="$i"><a href="/$i" data-suffix="卷">第$i</a><b>作者$i</b></li>',
+            '</ul>',
+          ].join(),
+        ),
+        CancellationToken(),
+      );
+      expect(rows.books.map((b) => b.title), ['第1卷', '第2卷']);
+      expect(rows.books.first.author, '作者1');
+      expect(rows.books.last.uri.path, '/2');
+      final chapter = await runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.content,
+          input: '<article><p>正文</p><h3>原标题</h3></article>',
+        ),
+        CancellationToken(),
+      );
+      expect(chapter.content, '正文旧标题');
+    },
+  );
+
+  testWidgets('JS cannot swallow document guards or exceed the call budget', (
+    _,
+  ) async {
+    LegadoJob job(String script) {
+      final source = parseBookSourceRecord({
+        'bookSourceUrl': 'https://novels.example',
+        'bookSourceName': '辅助请求',
+        'searchUrl': '/q?q={{key}}',
+        'ruleContent': {'content': '@js:$script'},
+      });
+      return LegadoJob(
+        source,
+        source.endpoint,
+        LegadoOperation.content,
+        input: '<p>正文</p>',
+      );
+    }
+
+    final request = job('try {java.ajax("/more")} catch(e) {"隐藏错误"}');
+    await expectLater(
+      runLegadoJob(request, CancellationToken()),
+      throwsA(
+        isA<LegadoNeedsDocument>().having((e) => e.address, 'url', '/more'),
+      ),
+    );
+    final chapter = await runLegadoJob(
+      request.withDocuments({'/more': '补充正文'}),
+      CancellationToken(),
+    );
+    expect(chapter.content, '补充正文');
+    final viaGet = await runLegadoJob(
+      job('java.get("/more",{}).body()').withDocuments({'/more': '辅助正文'}),
+      CancellationToken(),
+    );
+    expect(viaGet.content, '辅助正文');
+    await expectLater(
+      runLegadoJob(
+        job('for(let i=0;i<4100;i++) java.md5Encode("a");"不完整"'),
+        CancellationToken(),
+      ),
+      throwsFormatException,
+    );
   });
 }

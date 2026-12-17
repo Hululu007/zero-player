@@ -1,14 +1,15 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
-import 'package:enough_convert/gbk.dart';
 
-import '../../../../core/network/document_encoding.dart';
 import '../book_html.dart';
 import 'legado_script_budget.dart';
 import 'legado_script_stub.dart'
     if (dart.library.ui) 'legado_script_flutter.dart'
     as engine;
+import 'legado_script_text.dart';
+
+Future<String> legadoHanTable() => engine.legadoHanTable();
 
 final class LegadoNeedsDocument implements Exception {
   const LegadoNeedsDocument(this.address);
@@ -16,53 +17,112 @@ final class LegadoNeedsDocument implements Exception {
 }
 
 const _bridge = r'''
-var __zpLegadoRequests, __zpLegadoBindings;
+var __zpLegadoBindings, org;
 const java = (() => {
-  const known = __zpLegadoKnown;
-  const pending = [];
-  __zpLegadoRequests = () => pending;
+  // Keep the native channel private. Only JSON values from the allow-listed
+  // helpers cross it, even if a rule redefines JSON.stringify.
+  const send = globalThis.sendMessage;
+  delete globalThis.sendMessage;
+  const stringify = JSON.stringify, parse = JSON.parse;
   const request = (method, ...args) => {
-    const key = JSON.stringify([method, ...args]);
-    if (Object.prototype.hasOwnProperty.call(known, key)) return known[key];
-    if (pending.length < 8) pending.push([method, ...args]);
-    throw new Error('Rule data pending');
+    const data = stringify([method, ...args]);
+    if (!data || data.length > 3145728) throw new Error('Rule data too large');
+    const response = send('legado', data);
+    if (!response) throw new Error('Rule data unavailable');
+    return parse(response);
   };
   const store = Object.assign(Object.create(null),
     typeof __zpBindings === 'object' ? __zpBindings : {});
   __zpLegadoBindings = () => Object.entries(store).slice(0,64)
     .filter(([k,v]) => k.length <= 128 && ['string','number','boolean'].includes(typeof v)
       && String(v).length <= 4096).map(([k,v]) => [k,String(v)]);
-  let current = result;
-  const dateText = (value, pattern = 'yyyy/MM/dd HH:mm') => {
+  const original = Object.freeze({__zpCurrentRow:true});
+  let current = original;
+  let raw;
+  Object.defineProperty(globalThis, 'src', {
+    get: () => raw === undefined ? (raw = request('src','',null)) : raw,
+    set: value => {raw=value;}, configurable:true
+  });
+  const dateText = (value, pattern = 'yyyy/MM/dd HH:mm', utc = false) => {
     const d = new Date(Number(value));
     if (!Number.isFinite(d.getTime())) return '';
     const pad = n => String(n).padStart(2, '0');
-    const fields = {yyyy:d.getFullYear(),MM:pad(d.getMonth()+1),dd:pad(d.getDate()),
-      HH:pad(d.getHours()),mm:pad(d.getMinutes()),ss:pad(d.getSeconds())};
-    return String(pattern).replace(/yyyy|MM|dd|HH|mm|ss/g, k => fields[k]);
+    const get = field => d[(utc?'getUTC':'get')+field]();
+    const yyyy=get('FullYear'), M=get('Month')+1, day=get('Date'), H=get('Hours'),
+      m=get('Minutes'), s=get('Seconds');
+    const fields = {yyyy, yy:pad(yyyy%100), MM:pad(M), M, dd:pad(day), d:day,
+      HH:pad(H),H,mm:pad(m),m,ss:pad(s),s,SSS:String(get('Milliseconds')).padStart(3,'0')};
+    return String(pattern).replace(/'[^']*'|yyyy|yy|MM?|dd?|HH?|mm?|ss?|SSS/g,
+      k => k[0]==="'" ? k.slice(1,-1) : fields[k]);
   };
   const list = items => {
     Object.defineProperties(items, {
       get:{value:i => items[i]}, size:{value:() => items.length},
       first:{value:() => items[0]}, last:{value:() => items[items.length-1]},
-      toArray:{value:() => items.slice()}, isEmpty:{value:() => !items.length}
+      toArray:{value:() => items.slice()}, isEmpty:{value:() => !items.length},
+      text:{value:()=>items.map(v=>v.text()).join(' ')},
+      attr:{value:key=>items.find(v=>v.hasAttr(key))?.attr(key) ?? ''},
+      hasClass:{value:key=>items.some(v=>v.hasClass(key))},
+      hasAttr:{value:key=>items.some(v=>v.hasAttr(key))},
+      eq:{value:i=>list(i>=0 && i<items.length ? [items[i]] : [])},
+      html:{value:()=>items.map(v=>v.html()).join('\n')},
+      outerHtml:{value:()=>items.map(v=>v.outerHtml()).join('\n')},
+      select:{value:rule=>list(items.flatMap(v=>v.select(rule)))},
+      not:{value:rule=>list(items.filter(v=>!v.is(rule)))},
+      remove:{value:()=>{items.forEach(v=>v.remove());return items;}}
     });
     return items;
   };
   const inputOf = input => typeof input === 'boolean' ? current : input;
   const getElements = (rule, input=current) =>
-    list(request('elements',String(rule),inputOf(input)));
-  // DOMs cross the isolate as bounded HTML strings. Read-only helpers
-  // route back to the same selector and size checks as native rules.
+    revive(request('elements',String(rule),inputOf(input)));
+  const node = (input, key) => request('node', key, input);
+  const handles = new Map();
+  function revive(value) {
+    if (Array.isArray(value)) return list(value.map(v=>element(v)));
+    return element(value);
+  }
+  function element(v) {
+    if (!v || typeof v !== 'object' || !Number.isInteger(v.__zpElementId) ||
+        Object.keys(v).length !== 1) return v;
+    const id = v.__zpElementId;
+    if (handles.has(id)) return handles.get(id);
+    const read = key => node(v,key);
+    const outerHtml = () => read('outerHtml');
+    const obj = Object.freeze({
+      __proto__: String.prototype,
+      toJSON:()=>v, toString:outerHtml, valueOf:outerHtml, outerHtml,
+      get length(){return outerHtml().length},
+      text:()=>read('text'), ownText:()=>read('ownText'), html:()=>read('html'),
+      attr:name=>read('attr:'+name), id:()=>read('attr:id'),
+      className:()=>read('attr:class'), tagName:()=>read('tag'),
+      hasClass:name=>obj.className().split(/\s+/).includes(String(name)),
+      hasAttr:name=>read('has:'+name),
+      getElementsByClass:name=>getElements('class.'+name,v),
+      getElementsByTag:name=>getElements('tag.'+name,v),
+      getElementById:name=>getElements('id.'+name,v).first() ?? null,
+      parent:()=>revive(read('parent')), parentNode:()=>revive(read('parent')),
+      nextElementSibling:()=>revive(read('next')),
+      previousElementSibling:()=>revive(read('prev')),
+      children:()=>revive(read('children')), child:i=>obj.children()[i],
+      select:rule=>getElements(rule,v), selectFirst:rule=>getElements(rule,v).first(),
+      is:rule=>read('is:'+rule), remove:()=>{read('remove');return obj;}
+    });
+    handles.set(id,obj);
+    return obj;
+  }
+  // Plain HTML strings can also be returned by a preceding rule.
   Object.defineProperties(String.prototype,{
-    attr:{value:function(name){return request('node',String(name),String(this))}},
-    text:{value:function(){return this.attr('text')}},
-    ownText:{value:function(){return this.attr('ownText')}},
-    html:{value:function(){return this.attr('html')}},
+    attr:{value:function(name){return node(String(this),'attr:'+name)}},
+    text:{value:function(){return node(String(this),'text')}},
+    ownText:{value:function(){return node(String(this),'ownText')}},
+    html:{value:function(){return node(String(this),'html')}},
     outerHtml:{value:function(){return String(this)}},
     select:{value:function(rule){return getElements(rule,String(this))}},
     selectFirst:{value:function(rule){return this.select(rule).first()}}
   });
+  result = revive(result);
+  org = {jsoup:{Jsoup:{parse:html=>revive(request('parse',String(html),null))}}};
   return Object.freeze({
     ajaxAll: urls => list(Array.from(urls).slice(0,3).map(url=>request('ajax',String(url)))),
     connect: url => Object.freeze({body:()=>request('ajax',String(url))}),
@@ -72,27 +132,40 @@ const java = (() => {
     getElements,
     getElement: (rule,input=current) => getElements(rule,input).first() ?? null,
     setContent: value => {current=value;return java;},
-    getContent: () => current,
+    getContent: () => current === original ? revive(request('row','',null)) : current,
     getSource: () => source,
     // The caller already fetched a fresh details page for preUpdateJs.
     refreshTocUrl: () => '',
     timeFormat: dateText,
-    timeFormatUTC: (value,pattern,offset=0) => dateText(Number(value)+
-        (new Date(Number(value)).getTimezoneOffset()+Number(offset)*60)*60000,pattern),
-    encodeURI: (text,charset) => charset && !/^utf-?8$/i.test(charset)
-      ? request('encode',String(text),String(charset)) : encodeURIComponent(String(text)),
-    decodeURI: text => decodeURIComponent(String(text).replace(/\+/g,' ')),
+    timeFormatUTC: (value,pattern,offset=0) =>
+      dateText(Number(value)+Number(offset),pattern,true),
+    toNumChapter: text => text == null ? null : request('number',String(text)),
+    t2s: text => request('t2s',String(text),null),
+    encodeURI: (text,charset='utf-8') => request('encode',String(text),charset),
+    decodeURI: (text,charset='utf-8') => request('decode',String(text),charset),
+    strToBytes: (text,charset='utf-8') => request('strToBytes',String(text),charset),
+    bytesToStr: (bytes,charset='utf-8') => request('bytesToStr',String(charset),Array.from(bytes)),
     htmlFormat: text => request('plainText',String(text)),
     md5Encode16: value => request('md5',String(value)).slice(8,24),
     hexEncode: value => request('hexEncode',String(value)),
     sha1Encode: value => request('sha1',String(value)),
     sha256Encode: value => request('sha256',String(value)),
-    base64Encode: value => request('base64Encode', String(value)),
-    base64Decode: value => request('base64Decode', String(value)),
+    base64Encode: (value,flags=2) => request('base64Encode',String(value),flags),
+    base64Decode: (value,charset=0) => request('base64Decode',String(value),charset),
+    base64DecodeToByteArray: value => value == null || !String(value).trim()
+      ? null : request('base64Bytes',String(value)),
+    hexDecodeToByteArray: value => request('hexBytes',String(value)),
+    hexEncodeToString: value => request('hexEncode',String(value)),
     hexDecodeToString: value => request('hexDecode', String(value)),
     md5Encode: value => request('md5', String(value)),
     put: (key, value) => (store[key] = value),
-    get: key => store[key] ?? '',
+    get: (key,...args) => {
+      if (!args.length) return store[key] ?? '';
+      const headers = args[0];
+      const address = headers && Object.keys(headers).length
+        ? String(key)+','+stringify({headers}) : String(key);
+      return java.connect(address);
+    },
     log: () => {}, toast: () => {}, longToast: () => {},
   });
 })();
@@ -121,7 +194,6 @@ Object? runLegadoScript(
   required Map<String, String> documents,
   required Object? Function(String method, String rule, Object? input) select,
 }) {
-  final known = <String, Object?>{};
   final budget = LegadoScriptBudget();
   // Check before building the JavaScript setup string, including initial DOM
   // values and source metadata supplied as context.
@@ -129,52 +201,65 @@ Object? runLegadoScript(
   final variables = context.entries
       .map((item) => 'var ${item.key} = ${jsonEncode(item.value)};')
       .join('\n');
-  for (var round = 0; round < 12; round++) {
-    LegadoScriptBudget().chargeJson(known);
-    final setup =
-        'const __zpLegadoKnown = ${jsonEncode(known)};\n$variables\n$_bridge';
-    final evaluation = engine.evaluateLegadoScript(setup, '$library\n$script');
-    if (evaluation.requests.isEmpty) {
-      if (evaluation.failed) {
-        throw const FormatException('Legado 脚本接口不兼容或超过执行限制');
-      }
-      if (bindings != null && evaluation.bindings.isNotEmpty) {
-        budget.chargeJson(evaluation.bindings);
-        for (final pair in evaluation.bindings.take(64).whereType<List>()) {
-          if (pair.length == 2 &&
-              pair[0] is String &&
-              pair[1] is String &&
-              (pair[0] as String).length <= 128 &&
-              (pair[1] as String).length <= 4096 &&
-              (bindings.length < 64 || bindings.containsKey(pair[0]))) {
-            bindings[pair[0] as String] = pair[1] as String;
-          }
-        }
-      }
-      return evaluation.value;
-    }
-    var progressed = false;
-    for (final request in evaluation.requests.whereType<List>().take(8)) {
-      if (request.length < 2 ||
+  // A selector must not replay earlier script side effects for every node.
+  // Network misses are still handled outside the isolate by LegadoBookClient.
+  Object? failure;
+  var calls = 0;
+  String handle(Object? request) {
+    if (failure != null) return '';
+    try {
+      if (++calls > 4096 ||
+          request is! List ||
+          request.length < 2 ||
+          request.length > 3 ||
           request[0] is! String ||
           request[1] is! String) {
-        continue;
+        throw const FormatException('Legado 脚本辅助调用超过限制或参数无效');
       }
-      // Bound nested request values before materializing their JSON key.
-      LegadoScriptBudget(3 * 1024 * 1024).chargeJson(request);
-      final id = jsonEncode(request);
-      if (known.containsKey(id)) continue;
-      final method = request[0] as String;
-      final value = request[1] as String;
-      final result = _result(method, value, request, documents, select);
-      budget.chargeJson(id);
+      if (budget.chargeJson(request) > 3 * 1024 * 1024) {
+        throw const FormatException('Legado 脚本辅助数据超过限制');
+      }
+      final result = _result(
+        request[0],
+        request[1],
+        request,
+        documents,
+        select,
+      );
       budget.chargeJson(result);
-      known[id] = result;
-      progressed = true;
+      return jsonEncode(result);
+    } on Object catch (error) {
+      // Never unwind through a native callback. A JS try/catch cannot bypass
+      // the document guard, size budget or selector restrictions.
+      failure = error;
+      return '';
     }
-    if (!progressed) break;
   }
-  throw const FormatException('Legado 脚本辅助调用超过限制');
+
+  final evaluation = engine.evaluateLegadoScript(
+    '$variables\n$_bridge',
+    '$library\n$script',
+    handle,
+  );
+  final error = failure;
+  if (error != null) throw error;
+  if (evaluation.failed) {
+    throw const FormatException('Legado 脚本接口不兼容或超过执行限制');
+  }
+  if (bindings != null && evaluation.bindings.isNotEmpty) {
+    budget.chargeJson(evaluation.bindings);
+    for (final pair in evaluation.bindings.take(64).whereType<List>()) {
+      if (pair.length == 2 &&
+          pair[0] is String &&
+          pair[1] is String &&
+          (pair[0] as String).length <= 128 &&
+          (pair[1] as String).length <= 4096 &&
+          (bindings.length < 64 || bindings.containsKey(pair[0]))) {
+        bindings[pair[0] as String] = pair[1] as String;
+      }
+    }
+  }
+  return evaluation.value;
 }
 
 Object? _result(
@@ -186,36 +271,24 @@ Object? _result(
 ) {
   return switch (method) {
     'ajax' => documents[value] ?? (throw LegadoNeedsDocument(value)),
+    't2s' ||
+    'src' ||
+    'row' ||
+    'parse' ||
     'node' ||
     'string' ||
     'list' ||
     'elements' when request.length == 3 => select(method, value, request[2]),
-    'base64Encode' => base64Encode(utf8.encode(value)),
-    'base64Decode' => utf8.decode(base64.decode(value), allowMalformed: true),
-    'hexDecode' => _hex(value),
-    'encode'
-        when request.length == 3 &&
-            const {
-              'gbk',
-              'gb2312',
-              'gb18030',
-              'cp936',
-            }.contains(request[2].toString().toLowerCase()) =>
-      encodeDocumentComponent(value, gbk),
     'plainText' => plainBookText(parseBookHtml(value)),
     'hexEncode' =>
       utf8.encode(value).map((b) => b.toRadixString(16).padLeft(2, '0')).join(),
     'sha1' => sha1.convert(utf8.encode(value)).toString(),
     'sha256' => sha256.convert(utf8.encode(value)).toString(),
     'md5' => md5.convert(utf8.encode(value)).toString(),
-    _ => throw const FormatException('Legado 脚本辅助接口无效'),
+    _ => legadoScriptText(
+      method,
+      value,
+      request.length == 3 ? request[2] : null,
+    ),
   };
-}
-
-String _hex(String input) {
-  if (input.length.isOdd) throw const FormatException('Legado 脚本的十六进制数据无效');
-  return utf8.decode([
-    for (var i = 0; i < input.length; i += 2)
-      int.parse(input.substring(i, i + 2), radix: 16),
-  ], allowMalformed: true);
 }

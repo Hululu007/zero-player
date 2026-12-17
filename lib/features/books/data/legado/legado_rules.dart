@@ -13,6 +13,8 @@ import 'legado_request.dart';
 import 'legado_rule_tokens.dart';
 import 'legado_script.dart';
 import 'legado_script_budget.dart';
+import 'legado_script_dom.dart';
+import 'legado_script_text.dart';
 
 final class LegadoRules {
   LegadoRules(
@@ -26,6 +28,7 @@ final class LegadoRules {
     this.documents = const {},
     this.listLimit = 5000,
     this.chapterContent = false,
+    this.han,
     Map<String, String> variables = const {},
   }) {
     if (source.kind == BookKind.text) {
@@ -56,6 +59,7 @@ final class LegadoRules {
   final Map<String, String> documents;
   final int listLimit;
   final bool chapterContent;
+  final LegadoHanText? han;
   int get _fieldLimit => chapterContent ? BookChapterPages.maxNodes + 1 : 5000;
 
   List<String> chapterLinks(String rule, Object? value) {
@@ -142,7 +146,7 @@ final class LegadoRules {
     Object? selected,
     int depth,
   ) {
-    if (!code.contains('{{')) return script(code, selected);
+    if (!code.contains('{{')) return script(code, selected, row: row);
     final params = <Object?>[];
     final expression = code.replaceAllMapped(_embedded, (match) {
       final selector = match[2]!;
@@ -170,12 +174,13 @@ final class LegadoRules {
         source.legado!.library.isEmpty) {
       return !(params.single as bool);
     }
-    return script(expression, selected, fields: params);
+    return script(expression, selected, row: row, fields: params);
   }
 
   Object? script(
     String code,
     Object? value, {
+    Object? row,
     List<Object?> fields = const [],
   }) {
     final literal = code.trim();
@@ -188,20 +193,17 @@ final class LegadoRules {
       return literal.substring(1, literal.length - 1);
     }
     final budget = LegadoScriptBudget();
-    return runLegadoScript(
+    final nodes = LegadoScriptDom(budget);
+    final original = row ?? value;
+    final output = runLegadoScript(
       code,
       library: source.legado!.library,
       context: {
-        'result': budget.convert(
-          value is RegExpMatch
-              ? [for (var i = 0; i <= value.groupCount; i++) value[i]]
-              : identical(value, root) && value is dom.Document
-              ? input
-              : value,
-        ),
+        'result': identical(value, root) && value is dom.Document
+            ? input
+            : nodes.encode(value),
         '__zpBindings': Map.of(_variables),
         '__zpFields': fields,
-        'src': input,
         'baseUrl': uri.toString(),
         'redirectUrl': uri.toString(),
         'key': key,
@@ -231,48 +233,57 @@ final class LegadoRules {
       },
       bindings: _variables,
       documents: documents,
-      select: (method, rule, input) =>
-          _scriptSelect(method, rule, input, budget),
+      select: (method, rule, data) {
+        if (method == 't2s') {
+          return han?.simplify(rule) ??
+              (throw const FormatException('书源缺少繁简转换表'));
+        }
+        if (method == 'src') return input;
+        if (method == 'row') {
+          return identical(original, root) && original is dom.Document
+              ? input
+              : nodes.encode(original);
+        }
+        if (method == 'parse') return nodes.parse(rule);
+        final target = data is Map && data['__zpCurrentRow'] == true
+            ? original
+            : nodes.decode(data);
+        return _scriptSelect(method, rule, target, nodes);
+      },
     );
+    return nodes.decode(output);
   }
 
   Object? _scriptSelect(
     String method,
     String rule,
     Object? value,
-    LegadoScriptBudget budget,
+    LegadoScriptDom nodes,
   ) {
+    final budget = nodes.budget;
     if (rule.length > 1024 ||
+        _put.hasMatch(rule) ||
         legadoScriptMarker.hasMatch(rule) ||
         rule.contains('{{') ||
-        rule.contains('##')) {
+        rule.contains(r'{$')) {
       throw const FormatException('脚本只可调用声明式选择器');
     }
-    final target = value is String ? _parse(value) : value;
-    if (method == 'node' && target is dom.Document) {
-      final element =
-          target.body?.children.firstOrNull ??
-          target.head?.children.firstOrNull;
-      if (element == null || !RegExp(r'^[a-zA-Z_][\w:-]*$').hasMatch(rule)) {
-        return '';
+    var target = value is String ? _parse(value) : value;
+    if (method == 'node') {
+      if (value is String && target is dom.Document) {
+        target =
+            target.body?.children.firstOrNull ??
+            target.head?.children.firstOrNull;
       }
-      return budget.convert(switch (rule) {
-        'text' => element.text.trim(),
-        'ownText' => plainBookText(element, own: true),
-        'html' => element.innerHtml,
-        _ => element.attributes[rule] ?? '',
-      });
+      return nodes.read(rule, target);
     }
     return switch (method) {
       'string' => budget.convert(field(rule, target)),
       'list' => [
-        for (final item in _evaluate(rule, target, list: false).take(200))
+        for (final item in _evaluate(rule, target, list: false).take(listLimit))
           _scriptText(item, budget),
       ],
-      _ => [
-        for (final item in elements(rule, target).take(200))
-          budget.convert(item),
-      ],
+      _ => nodes.encode(elements(rule, target)),
     };
   }
 
@@ -407,6 +418,10 @@ final class LegadoRules {
     required int depth,
   }) {
     if (rule.isEmpty) return _values(value);
+    if (rule.toLowerCase().startsWith('@json:') &&
+        (rule.contains('{{') || rule.contains(r'{$'))) {
+      rule = rule.substring(6).trim();
+    }
     if (rule.startsWith('@') &&
         !RegExp(
           r'^@(?:@|put:|get:|css:|json:|xpath:)',
@@ -552,7 +567,7 @@ final class LegadoRules {
         return source.endpoint.origin;
       }
       if (RegExp(
-        r'^(?:java\.|book\.|chapter\.|source\.|baseUrl\.|result\b|cache\.|key\.|page\b|Math\.|String\(|Number\(|JSON\.|Date\.|encodeURI(?:Component)?\(|decodeURIComponent\(|\()',
+        r'^(?:java\.|book\.|chapter\.|source\.|baseUrl\.|result\b|cache\.|key\.|page\b|Math\.|parseInt\(|parseFloat\(|String\(|Number\(|JSON\.|Date\.|encodeURI(?:Component)?\(|decodeURIComponent\(|\()',
       ).hasMatch(field)) {
         return _asText(script(field, value));
       }

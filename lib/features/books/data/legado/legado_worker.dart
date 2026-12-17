@@ -15,6 +15,7 @@ import 'legado_request.dart';
 import 'legado_rule_tokens.dart';
 import 'legado_rules.dart';
 import 'legado_script.dart';
+import 'legado_script_text.dart';
 import 'legado_subscription.dart';
 
 enum LegadoOperation {
@@ -101,6 +102,13 @@ final class LegadoPage {
 
 Future<LegadoPage> runLegadoJob(LegadoJob job, CancellationToken token) async {
   token.check();
+  final spec = job.source.legado!;
+  final needsTable =
+      job.address.contains('t2s') ||
+      spec.library.contains('t2s') ||
+      spec.evaluationRules.values.any((s) => s.contains('t2s'));
+  final table = needsTable ? await legadoHanTable() : '';
+  token.check();
   final receiver = ReceivePort();
   final result = Completer<Object?>();
   void complete(Object? value) {
@@ -120,6 +128,7 @@ Future<LegadoPage> runLegadoJob(LegadoJob job, CancellationToken token) async {
     worker = await Isolate.spawn(_work, (
       receiver.sendPort,
       job,
+      table,
     ), onError: receiver.sendPort);
     final value = await result.future;
     token.check();
@@ -134,11 +143,11 @@ Future<LegadoPage> runLegadoJob(LegadoJob job, CancellationToken token) async {
   }
 }
 
-void _work((SendPort, LegadoJob) message) {
-  final (port, job) = message;
+void _work((SendPort, LegadoJob, String) message) {
+  final (port, job, table) = message;
   Object result;
   try {
-    result = _LegadoEvaluation(job).run();
+    result = _LegadoEvaluation(job, table).run();
   } on LegadoNeedsDocument catch (error) {
     result = error;
   } on BookChapterPageException catch (error) {
@@ -152,13 +161,14 @@ void _work((SendPort, LegadoJob) message) {
 }
 
 final class _LegadoEvaluation {
-  _LegadoEvaluation(this.job)
+  _LegadoEvaluation(this.job, String table)
     : source = job.source,
       rules = job.source.legado!.evaluationRules,
       evaluator = LegadoRules(
         job.source,
         job.uri,
         job.input,
+        han: table.isEmpty ? null : LegadoHanText(table),
         chapterContent: job.operation == LegadoOperation.content,
         key: job.query,
         page: job.page,
