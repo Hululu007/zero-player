@@ -183,6 +183,10 @@ void main() {
       );
     },
   );
+  _subscriptionTests();
+}
+
+void _subscriptionTests() {
   test(
     'GitHub subscription, refresh, search, offline download and revocable voice session',
     () async {
