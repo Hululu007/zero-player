@@ -101,11 +101,17 @@ final class BookSourceDocuments {
     CancellationToken token, {
     required int maxBytes,
   }) {
+    final package = LegadoPackage.match(origin);
     return network.get(
       origin,
+      // The full catalog exceeds 20 MB uncompressed. Retain the existing
+      // idle timeout, cancellation and limit on *decoded* bytes.
+      headers: package == null ? const {} : const {'Accept-Encoding': 'gzip'},
       maxBytes: maxBytes,
       cancellation: token,
-      networkTimeout: const Duration(seconds: 60),
+      networkTimeout: package?.kind == LegadoPackageKind.books
+          ? const Duration(minutes: 3)
+          : const Duration(seconds: 60),
       mapRedirect: (target) => _releaseMirror(publicBookUri(target)),
       validateTarget: (target) {
         publicBookUri(target);

@@ -383,38 +383,53 @@ void _subscriptionTests() {
                 response.add(_wave());
               } else if (path.endsWith('.json')) {
                 response.headers.contentType = ContentType.json;
-                response.write(
-                  jsonEncode(
-                    path.endsWith('19db2f5e.json')
-                        ? (empty ? [] : [_voice])
-                        : [
-                            _feed,
-                            {
-                              'bookSourceName': '样本$version',
-                              'bookSourceUrl':
-                                  'https://catalogue.fixture.example',
-                              if (version == 3)
-                                'loginUrl':
-                                    'https://catalogue.fixture.example/login',
-                              'searchUrl': '/search?page={{page}}&q={{key}}',
-                              'ruleSearch': {
-                                'bookList': 'li',
-                                'name': 'a@text',
-                                'bookUrl': 'a@href',
-                              },
-                              'ruleToc': {
-                                'chapterList': 'a',
-                                'chapterName': 'text',
-                                'chapterUrl': 'href',
-                              },
-                              'ruleContent': {
-                                'content': 'p@text',
-                                'nextContentUrl': 'a@href',
-                              },
+                if (request.headers.value(HttpHeaders.acceptEncodingHeader) !=
+                    'gzip') {
+                  response.statusCode = HttpStatus.notAcceptable;
+                  await response.close();
+                  return;
+                }
+                final payload = jsonEncode(
+                  path.endsWith('19db2f5e.json')
+                      ? (empty ? [] : [_voice])
+                      : [
+                          _feed,
+                          {
+                            'bookSourceName': '样本$version',
+                            'bookSourceUrl':
+                                'https://catalogue.fixture.example',
+                            if (version == 3)
+                              'loginUrl':
+                                  'https://catalogue.fixture.example/login',
+                            'searchUrl': '/search?page={{page}}&q={{key}}',
+                            'ruleSearch': {
+                              'bookList': 'li',
+                              'name': 'a@text',
+                              'bookUrl': 'a@href',
                             },
-                          ],
-                  ),
+                            'ruleToc': {
+                              'chapterList': 'a',
+                              'chapterName': 'text',
+                              'chapterUrl': 'href',
+                            },
+                            'ruleContent': {
+                              'content': 'p@text',
+                              'nextContentUrl': 'a@href',
+                            },
+                          },
+                        ],
                 );
+                if (path.endsWith('19db2f5e.json') || version == 2) {
+                  // The fixture's Dart HttpClient auto-decodes plain gzip.
+                  // Its alias preserves the bytes for the app's own decoder.
+                  response.headers.set(
+                    HttpHeaders.contentEncodingHeader,
+                    'x-gzip',
+                  );
+                  response.add(gzip.encode(utf8.encode(payload)));
+                } else {
+                  response.write(payload);
+                }
               } else {
                 response.headers.contentType = ContentType.html;
                 response.write(switch (path) {

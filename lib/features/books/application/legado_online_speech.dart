@@ -111,6 +111,7 @@ class OnlineBookVoices {
         validate(uri);
         final response = await DocumentClient(books.client.network.http).get(
           uri,
+          headers: const {'Accept-Encoding': 'gzip'},
           maxBytes: 1024 * 1024,
           cancellation: active,
           validateTarget: validate,
