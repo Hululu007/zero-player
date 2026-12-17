@@ -25,6 +25,41 @@ Future<LegadoPage> parse(BookSource s, LegadoOperation op, String input) =>
 
 void main() {
   test(
+    'catalog indexes retain long lists and reject overflow before loading',
+    () {
+      final s = source();
+      final r = LegadoRules(
+        s,
+        s.endpoint,
+        '',
+        listLimit: bookTransferCatalogLimit + 1,
+      );
+      expect(
+        () => r.catalogLinks(r'$.links[*]', {
+          'links': [...List.filled(5000, '/same'), '/last'],
+        }),
+        throwsFormatException,
+      );
+      final links = [
+        for (var i = 1; i <= bookChapterPageLimit; i++)
+          '/catalog/index_$i.html',
+      ];
+      expect(
+        r.catalogLinks(r'$.links[*]', {
+          'links': ['', ...links, '/catalog/index_1.html'],
+        }),
+        links,
+      );
+      expect(
+        () => r.catalogLinks(r'$.links[*]', {
+          'links': [...links, '/extra'],
+        }),
+        throwsFormatException,
+      );
+    },
+  );
+
+  test(
     'scalar replacements see joined values while URL lists stay separate',
     () {
       final s = source();

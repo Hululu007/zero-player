@@ -424,6 +424,8 @@ final class LegadoBookClient {
     final scheduled = <String>{first.targetKey};
     final queue = <LegadoRequest>[first];
     var volume = '';
+    final textCatalog = !articles && source.kind == BookKind.text;
+    var indexed = false;
     var separateToc = false;
     Uri? tocUri;
     var variables = book.variables;
@@ -455,6 +457,7 @@ final class LegadoBookClient {
             articles ? LegadoOperation.articles : LegadoOperation.toc,
             input: html,
             page: page,
+            getNextPage: !indexed,
             address: separateToc ? queue[index].targetKey : '',
             tocUri: tocUri,
             variables: variables,
@@ -518,6 +521,10 @@ final class LegadoBookClient {
             variables = bindings;
           }
         }
+        final beforeLinks = queue.length;
+        if (textCatalog && queue[index].reference.isEmpty) {
+          scheduled.add(document.uri.toString());
+        }
         for (final address in result.links) {
           if (address.startsWith('#') ||
               address.isEmpty ||
@@ -538,6 +545,16 @@ final class LegadoBookClient {
             throw const FormatException('目录分页超过安全上限，未完整加载');
           }
           queue.add(request);
+        }
+        // A script can generate the entire index from a first-page marker.
+        // Static navigation bars may instead be sliding windows.
+        if (textCatalog &&
+            page == 1 &&
+            queue.length - beforeLinks > 1 &&
+            legadoScriptMarker.hasMatch(
+              source.legado!.rules['nextToc'] ?? '',
+            )) {
+          indexed = true;
         }
         index++;
       }
@@ -721,6 +738,7 @@ final class LegadoBookClient {
     final pages = BookChapterPages<LegadoRequest>();
     final keepImages = onSegments != null && source.kind == BookKind.text;
     final illustrations = <Uri>[];
+    var indexed = false;
     var deferredCleanup = false;
     Document? firstPage;
     var variables = chapter.variables;
@@ -750,6 +768,7 @@ final class LegadoBookClient {
           tocUri: permitted(navigation?.toc),
           nextUri: permitted(navigation?.next),
           keepImages: keepImages,
+          getNextPage: !indexed,
           variables: variables,
           input: document.legadoText,
           page: page,
@@ -801,6 +820,14 @@ final class LegadoBookClient {
         (link) => link.resourceKey,
       );
       if (more == null) break;
+      if (page == 1 &&
+          pages.hasPending &&
+          source.kind == BookKind.text &&
+          legadoScriptMarker.hasMatch(
+            source.legado!.rules['nextContent'] ?? '',
+          )) {
+        indexed = true;
+      }
       next = more;
     }
     // Legado applies the optional title rule to page one after joining and
@@ -1075,6 +1102,7 @@ final class LegadoBookClient {
         volume: job.volume,
         variables: job.variables,
         discovery: job.discovery,
+        getNextPage: job.getNextPage,
         book: job.book,
         chapter: job.chapter,
       );

@@ -92,6 +92,8 @@ final class BookChapterPages<Request extends Object> {
     return next.value.request;
   }
 
+  bool get hasPending => _pending.isNotEmpty;
+
   int begin(String key) {
     if (_visited.containsKey(key)) throw const BookChapterPageException(loop);
     if (_count >= maxPages) throw const BookChapterPageException(tooMany);

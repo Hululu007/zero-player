@@ -59,6 +59,7 @@ final class LegadoJob {
     this.volume = '',
     this.discovery = false,
     this.keepImages = false,
+    this.getNextPage = true,
     this.book,
     this.tocUri,
     this.nextUri,
@@ -73,7 +74,7 @@ final class LegadoJob {
   final LegadoWebOptions? web;
   final String input, address, query, volume;
   final int page;
-  final bool discovery, keepImages;
+  final bool discovery, keepImages, getNextPage;
   final Book? book;
   final Uri? tocUri, nextUri;
   final BookChapter? chapter;
@@ -92,6 +93,7 @@ final class LegadoJob {
     volume: volume,
     discovery: discovery,
     keepImages: keepImages,
+    getNextPage: getNextPage,
     book: book,
     tocUri: tocUri,
     nextUri: nextUri,
@@ -656,7 +658,7 @@ final class _LegadoEvaluation {
     if (rows.length > bookTransferCatalogLimit) {
       throw const FormatException('单页目录超过 $bookTransferCatalogLimit 项，未完整加载');
     }
-    final next = _links('nextToc', root);
+    final next = job.getNextPage ? _links('nextToc', root) : const <String>[];
     final result = <String, BookChapter>{};
     var volume = job.volume;
 
@@ -839,7 +841,9 @@ final class _LegadoEvaluation {
       long: true,
       image: job.keepImages ? _pictures.image : null,
     );
-    final links = _links('nextContent', root);
+    final links = job.getNextPage
+        ? _links('nextContent', root)
+        : const <String>[];
     final content = job.page == 1 && links.isEmpty ? _cleanContent(body) : body;
     if (content.isEmpty &&
         evaluator
@@ -1019,6 +1023,9 @@ final class _LegadoEvaluation {
         : value;
     if (name == 'nextContent' && job.operation == LegadoOperation.content) {
       return evaluator.chapterLinks(rule, document);
+    }
+    if (name == 'nextToc' && source.kind == BookKind.text) {
+      return evaluator.catalogLinks(rule, document);
     }
     if (name == 'nextToc' || name == 'nextArticles') {
       // Ordinary fields are limited to 4096 characters and twelve links.

@@ -101,7 +101,11 @@ final class LegadoRules {
   final bool chapterContent;
   final LegadoHanText? han;
   final LegadoCacheFrame? cache;
-  int get _fieldLimit => chapterContent ? BookChapterPages.maxNodes + 1 : 5000;
+  // Keep the first excess node so paged chapters and catalogs can fail
+  // explicitly instead of publishing a truncated index.
+  int get _fieldLimit => chapterContent || listLimit > BookChapterPages.maxNodes
+      ? BookChapterPages.maxNodes + 1
+      : BookChapterPages.maxNodes;
 
   // Legado getStringList keeps the list as the input to a following
   // script, even when only one anchor was selected.
@@ -119,6 +123,29 @@ final class LegadoRules {
         if (address.isNotEmpty) yield address;
       }
     }
+  }
+
+  // Legado evaluates nextTocUrl with getStringList. A following script
+  // receives the selected attributes as an array, even for one match.
+  List<String> catalogLinks(String rule, Object? value) {
+    final selected = _evaluate(rule, value, list: false, stringList: true);
+    final links = <String>{};
+    var nodes = 0;
+    for (final item in selected) {
+      if (++nodes > BookChapterPages.maxNodes) {
+        throw const FormatException('目录分页节点过多，未完整加载');
+      }
+      if (item is! String) continue;
+      for (final line in const LineSplitter().convert(item)) {
+        final link = line.trim();
+        if (link.isNotEmpty &&
+            links.add(link) &&
+            links.length > bookChapterPageLimit) {
+          throw const FormatException('目录分页超过安全上限，未完整加载');
+        }
+      }
+    }
+    return links.toList();
   }
 
   List<String> chapterLinks(String rule, Object? value) {
