@@ -7,22 +7,20 @@ import 'legado_source.dart';
 // Historical quarantine and site repairs identify the original request
 // schema. Newly parsed metadata must not let an old rule evade a match.
 // Activation/review always compares the full current source instead.
-String legadoSourceFingerprint(LegadoSource source) => sha256
-    .convert(
-      utf8.encode(
-        jsonEncode(
-          _canonical(
-            source.toJson()
-              ..remove('chapterFields')
-              ..remove('concurrentRate')
-              ..remove('requiresLogin')
-              ..remove('loginPage')
-              ..remove('usesBrowser'),
-          ),
-        ),
-      ),
-    )
-    .toString();
+String legadoSourceFingerprint(LegadoSource source) {
+  final legacy = source.toJson()
+    ..remove('chapterFields')
+    ..remove('concurrentRate')
+    ..remove('requiresLogin')
+    ..remove('loginPage')
+    ..remove('usesBrowser')
+    ..remove('headerScript')
+    ..remove('skippedHeader');
+  if (source.rules.containsKey('subContent')) {
+    legacy['rules'] = Map.of(source.rules)..remove('subContent');
+  }
+  return sha256.convert(utf8.encode(jsonEncode(_canonical(legacy)))).toString();
+}
 
 Object? _canonical(Object? value) {
   if (value is Map) {

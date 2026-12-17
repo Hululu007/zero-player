@@ -226,7 +226,25 @@ _prepare(WidgetTester tester) async {
         '.infohead@.infotype@p.1@text##类型：',
       );
       await services.books.importSources([source]);
-      await services.books.saveSource(source, {'enabled': true});
+      final entry = (await services.books.sourceEntry(
+        BookKind.text,
+        source.id,
+      ))!;
+      expect(entry.source.legado!.headerScript, isNotEmpty);
+      expect(entry.rulesReviewed, isFalse);
+      await services.books.setSourcesEnabled(
+        BookKind.text,
+        {source.id},
+        true,
+        reviewed: [entry],
+      );
+      expect(
+        (await services.books.sourceEntry(
+          BookKind.text,
+          source.id,
+        ))!.rulesReviewed,
+        isTrue,
+      );
       expect(services.contentPolicy.filterAdult, isTrue);
       expect(services.books.sourceAllowed(source), isTrue);
       Book sample(String name, String endpoint) => Book(

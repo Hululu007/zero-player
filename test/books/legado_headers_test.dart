@@ -5,6 +5,7 @@ import 'package:zero_player/features/books/data/book_download_evidence.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
 import 'package:zero_player/features/books/data/legado/legado_request.dart';
 import 'package:zero_player/features/books/domain/book.dart';
+import 'package:zero_player/features/books/domain/legado_source_fingerprint.dart';
 
 BookSource _source(Object header, {int type = 0}) => parseBookSourceRecord({
   'bookSourceName': '正文规则',
@@ -33,6 +34,10 @@ void main() {
       );
       final other = _source('@js:({"Accept":"text/plain"})');
       expect(source.id, other.id);
+      expect(
+        legadoSourceFingerprint(source.legado!),
+        legadoSourceFingerprint(other.legado!),
+      );
       expect(bookScriptApprovalKey(copy), isNot(bookScriptApprovalKey(other)));
       expect(_source('@js:$code', type: 2).legado!.headerScript, isEmpty);
     },
