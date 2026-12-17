@@ -16,6 +16,7 @@ import '../book_chapter_pages.dart';
 import '../book_html.dart';
 import '../book_resource_limits.dart';
 import 'legado_cache.dart';
+import 'legado_catalog.dart';
 import 'legado_chapter_scripts.dart';
 import 'legado_content_batch.dart';
 import 'legado_discovery.dart';
@@ -71,11 +72,13 @@ final class LegadoJob {
     this.discovery = false,
     this.keepImages = false,
     this.getNextPage = true,
+    this.reverseToc = false,
     this.book,
     this.tocUri,
     this.nextUri,
     this.chapter,
     this.chapters = const [],
+    this.headings = const {},
     this.documents = const {},
     this.variables = const {},
   });
@@ -87,11 +90,12 @@ final class LegadoJob {
   final String input, address, query, volume;
   final String? cleanupText;
   final int page;
-  final bool discovery, keepImages, getNextPage;
+  final bool discovery, keepImages, getNextPage, reverseToc;
   final Book? book;
   final Uri? tocUri, nextUri;
   final BookChapter? chapter;
   final List<BookChapter> chapters;
+  final Map<int, LegadoVolume> headings;
   final Map<String, String> documents, variables;
 
   LegadoJob withDocuments(Map<String, String> values) => LegadoJob(
@@ -114,6 +118,8 @@ final class LegadoJob {
     nextUri: nextUri,
     chapter: chapter,
     chapters: chapters,
+    headings: headings,
+    reverseToc: reverseToc,
     documents: values,
     variables: variables,
   );
@@ -123,6 +129,7 @@ final class LegadoPage {
   const LegadoPage({
     this.books = const [],
     this.chapters = const [],
+    this.headings = const {},
     this.links = const [],
     this.nextContentLinks = const [],
     this.content = '',
@@ -139,6 +146,7 @@ final class LegadoPage {
   });
   final List<Book> books;
   final List<BookChapter> chapters;
+  final Map<int, LegadoVolume> headings;
   final List<String> links;
   final List<String> nextContentLinks;
   final String content;
@@ -328,7 +336,12 @@ final class _LegadoEvaluation {
     LegadoOperation.preUpdate => _preUpdate(),
     LegadoOperation.toc => _toc(),
     LegadoOperation.formatToc => LegadoPage(
-      chapters: formatLegadoTitles(job.chapters, rules['formatJs'] ?? ''),
+      chapters: formatLegadoTitles(
+        job.chapters,
+        rules['formatJs'] ?? '',
+        headings: job.headings,
+        reverse: job.reverseToc,
+      ),
     ),
     LegadoOperation.contentBatch => _batch(),
     LegadoOperation.content => _content(),
@@ -900,9 +913,8 @@ final class _LegadoEvaluation {
     caseSensitive: false,
   );
 
-  String _chapterTarget(Object? row, int count) {
+  String _chapterTarget(Object? row, int count, String link) {
     final explicit = (rules['chapterUrl'] ?? '').isNotEmpty;
-    final link = _link('chapterUrl', row);
     if (source.kind != BookKind.text ||
         source.format != BookFormat.html ||
         source.legado!.chapterSite != null ||
@@ -1003,32 +1015,50 @@ final class _LegadoEvaluation {
       throw const FormatException('单页目录超过 $bookTransferCatalogLimit 项，未完整加载');
     }
     final next = job.getNextPage ? _links('nextToc', root) : const <String>[];
-    final result = <String, BookChapter>{};
+    final text = source.kind == BookKind.text;
+    final result = LegadoCatalog(keepLast: text && !reverse);
     var volume = job.volume;
 
-    for (final row in evaluator.rows(rows)) {
+    for (final (number, row) in evaluator.rows(rows).indexed) {
       final title = bookLabel(_field('chapterTitle', row));
       if (title.isEmpty) continue;
       final fields = evaluator.chapterFields;
       fields['title'] = title;
-      final request = _request(
-        _chapterTarget(row, rows.length),
+      final link = _link('chapterUrl', row);
+      LegadoRequest? resolve() => _request(
+        _chapterTarget(row, rows.length, link),
         media:
             source.kind == BookKind.audio && (rules['content'] ?? '').isEmpty,
         comicChapter: source.kind == BookKind.comic,
         separateChapter: source.legado!.chapterSite != null,
       );
-      fields['url'] = request?.uri.toString() ?? '';
+      // An empty heading URL must remain empty until isVolume has run.
+      // In particular, do not apply the single-page fallback or URL scripts
+      // to a row that will never be downloaded.
+      final classify = text && (rules['chapterVolume'] ?? '').isNotEmpty;
+      final initial = classify ? null : resolve();
+      fields['url'] = classify ? link : initial?.uri.toString() ?? '';
       final updated = bookLabel(_optional('chapterUpdated', row));
       fields['tag'] = updated;
-      if (const {
-        'true',
-        '1',
-        'yes',
-      }.contains(_optional('chapterVolume', row).toLowerCase())) {
+      final marker = _optional('chapterVolume', row);
+      if (text
+          ? legadoChapterFlag(marker)
+          : const {'true', '1', 'yes'}.contains(marker.toLowerCase())) {
         volume = title;
+        if (text) {
+          final url = link.isEmpty ? '$title$number' : link;
+          fields['isVolume'] = true;
+          fields['url'] = url;
+          final vip = _flag('chapterVip', row);
+          fields['isVip'] = vip;
+          result.volume(
+            LegadoVolume(title, url, updated, vip, _flag('chapterPaid', row)),
+          );
+        }
         continue;
       }
+      final request = classify ? resolve() : initial;
+      fields['url'] = request?.uri.toString() ?? '';
       if (request == null) {
         // Volume headings may omit their ID. A missing real chapter must
         // not silently truncate a catalogue used for a full download.
@@ -1040,12 +1070,8 @@ final class _LegadoEvaluation {
       final vip = _flag('chapterVip', row);
       fields['isVip'] = vip;
       final paid = _flag('chapterPaid', row);
-      if (source.kind == BookKind.text && !reverse) {
-        result.remove(request.targetKey);
-      }
-      result.putIfAbsent(
-        request.targetKey,
-        () => BookChapter(
+      result.chapter(
+        BookChapter(
           title,
           request.uri,
           request: request.reference,
@@ -1055,10 +1081,13 @@ final class _LegadoEvaluation {
           updatedLabel: updated,
           variables: evaluator.snapshot(delta: true),
         ),
+        key: request.targetKey,
       );
     }
+    final page = result.ordered();
     return LegadoPage(
-      chapters: result.values.toList(),
+      chapters: page.chapters,
+      headings: page.headings,
       links: next,
       lastVolume: volume,
       variables: evaluator.snapshot(),
@@ -1334,12 +1363,7 @@ final class _LegadoEvaluation {
       evaluator.detailScope(rules['infoInit'] ?? '', root);
 
   bool _flag(String field, Object? row) =>
-      source.kind == BookKind.text &&
-      const {
-        'true',
-        '1',
-        'yes',
-      }.contains(_optional(field, row).trim().toLowerCase());
+      source.kind == BookKind.text && legadoChapterFlag(_optional(field, row));
 
   String _field(
     String name,

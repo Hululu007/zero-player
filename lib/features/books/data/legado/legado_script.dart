@@ -265,6 +265,7 @@ const java = (() => {
       item.getUrl=()=>item.url;
       item.getAbsoluteURL=()=>item.absoluteUrl;
       item.getIndex=()=>item.index;
+      item.getTag=()=>item.tag;
       item.getVariable=key=>item.variables[key] ?? '';
     });
     chapter=chapters.first();

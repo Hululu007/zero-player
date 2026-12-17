@@ -25,6 +25,7 @@ import '../book_resource_limits.dart';
 import '../book_download_evidence.dart';
 import '../local_book.dart';
 import '../rich_book.dart' show parseEpubBookOffThread;
+import 'legado_catalog.dart';
 import 'legado_content_batch.dart';
 import 'legado_request.dart';
 import 'legado_rate.dart';
@@ -489,7 +490,7 @@ final class LegadoBookClient {
     final reverseRule =
         !articles && (source.legado!.rules['chapters'] ?? '').startsWith('-');
     final keepLast = !articles && source.kind == BookKind.text && !reverseRule;
-    final chapters = <String, BookChapter>{};
+    final chapters = LegadoCatalog(keepLast: keepLast);
     final scheduled = <String>{first.targetKey};
     final queue = <LegadoRequest>[first];
     var volume = '';
@@ -508,7 +509,6 @@ final class LegadoBookClient {
     var separateToc = false;
     Uri? tocUri;
     var variables = opening.variables;
-    var variableSize = 0;
     var index = 0;
     while (index < queue.length) {
       // Only pages with known addresses may be fetched in parallel. Parse
@@ -583,6 +583,7 @@ final class LegadoBookClient {
             source.kind == BookKind.text &&
             index > 0 &&
             result.chapters.isEmpty &&
+            result.headings.isEmpty &&
             result.links.isEmpty &&
             chapters.isNotEmpty &&
             result.lastVolume == volume) {
@@ -590,29 +591,7 @@ final class LegadoBookClient {
         }
         volume = result.lastVolume ?? volume;
         final previousCount = chapters.length;
-        for (final item in result.chapters) {
-          // Legado deduplicates in reading order from the last occurrence
-          // for normal rules and from the first for minus-prefixed rules.
-          if (chapters[item.id] case final previous?) {
-            if (!keepLast) continue;
-            chapters.remove(item.id);
-            for (final pair in previous.variables.entries) {
-              variableSize -= pair.key.length + pair.value.length;
-            }
-          }
-          if (chapters.length == bookTransferCatalogLimit) {
-            throw const FormatException(
-              '目录超过 $bookTransferCatalogLimit 章，未完整加载',
-            );
-          }
-          for (final pair in item.variables.entries) {
-            variableSize += pair.key.length + pair.value.length;
-            if (variableSize > 1024 * 1024) {
-              throw const FormatException('目录变量超过大小限制，未覆盖原目录');
-            }
-          }
-          chapters[item.id] = item;
-        }
+        chapters.addPage(result.chapters, result.headings);
         if (feedTemplate != null && chapters.length > previousCount) {
           final bindings = Map.of(variables);
           final more = await _firstAddress(
@@ -671,13 +650,24 @@ final class LegadoBookClient {
     }
     // The leading minus applies to the complete catalog, even when the
     // first document is a separate detail page. Preserve volume annotations.
-    final items = chapters.values.toList();
-    final reverseBook =
-        !articles &&
-        source.kind == BookKind.text &&
-        variables['book.reverseToc'] == '1';
-    var ordered = reverseRule != reverseBook ? items.reversed.toList() : items;
+    final reverseBook = textCatalog && variables['book.reverseToc'] == '1';
+    final reverse = reverseRule != reverseBook;
     final spec = source.legado!;
+    bool readsIndex(String rule) =>
+        rule.contains('chapter.index') ||
+        rule.contains('durChapterIndex') ||
+        rule.contains('getIndex(') ||
+        rule.contains('getDurChapterIndex(');
+    final catalog = chapters.ordered(
+      reverse: reverse,
+      index:
+          book.kind == BookKind.text &&
+          (chapters.hasVolumes ||
+              source.hasLegadoBatch ||
+              spec.evaluationRules.values.any(readsIndex) ||
+              readsIndex(spec.library)),
+    );
+    var ordered = catalog.chapters;
     if (!articles &&
         book.kind == BookKind.text &&
         (spec.chapterFields['formatJs'] ?? '').isNotEmpty &&
@@ -691,24 +681,13 @@ final class LegadoBookClient {
             book.uri,
             LegadoOperation.formatToc,
             chapters: ordered,
+            headings: catalog.headings,
+            reverseToc: reverse,
           ),
           token,
         )).chapters;
       } on FormatException {
         token.check();
-      }
-    }
-    if (book.kind == BookKind.text &&
-        (source.hasLegadoBatch ||
-            spec.rules.values.any(
-              (r) =>
-                  r.contains('chapter.index') ||
-                  r.contains('durChapterIndex') ||
-                  r.contains('getIndex('),
-            ) ||
-            spec.library.contains('chapter.index'))) {
-      for (var i = 0; i < ordered.length; i++) {
-        ordered[i] = ordered[i].forDownload(position: i, keepBody: true);
       }
     }
     if (spec.readsNavigation &&

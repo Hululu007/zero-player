@@ -859,6 +859,7 @@ final class BookChapter {
     int? position,
     String? next,
     String? formattedTitle,
+    String? formattedVolume,
     String? originalTitle,
     bool keepBody = false,
   }) => BookChapter(
@@ -867,7 +868,7 @@ final class BookChapter {
     body: keepBody ? body : '',
     catalogTitle: originalTitle ?? catalogTitle,
     request: request,
-    volume: volume,
+    volume: formattedVolume ?? volume,
     variables: variables,
     isVip: isVip,
     isPaid: isPaid,

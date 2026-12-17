@@ -107,6 +107,7 @@ final class LegadoRules {
     'url': chapter?.uri.toString() ?? '',
     'index': chapter?.index ?? 0,
     'isVip': chapter?.isVip ?? false,
+    'isVolume': false,
     'isPay': chapter?.isPaid ?? false,
     'tag': chapter?.updatedLabel ?? '',
   };

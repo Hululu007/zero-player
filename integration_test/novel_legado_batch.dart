@@ -45,6 +45,7 @@ Future<void> _withBatchSite(
   )
   use, {
   Future<void> Function()? beforeResponse,
+  BookSource? volumeSource,
   int? filtered,
   bool throttle = false,
 }) async {
@@ -62,7 +63,7 @@ Future<void> _withBatchSite(
             await services.supervision.load();
             final repo = services.books;
             final token = CancellationToken();
-            final source = _batchSource();
+            final source = volumeSource ?? _batchSource();
             expect(source.hasLegadoBatch, isTrue);
             expect(
               (await repo.importSources([
@@ -99,6 +100,16 @@ Future<void> _withBatchSite(
           response.headers.contentType = ContentType.html;
           if (uri.path == '/search') {
             response.write('<li><a href="/book">书名</a></li>');
+          } else if (volumeSource != null && uri.path == '/book') {
+            response.write(
+              '<div class="dir"><h2>甲</h2><a href="/part/1">一</a>'
+              '<a href="/part/2" data-time="昨天">二</a></div><a class="next" href="/more">后页</a>',
+            );
+          } else if (volumeSource != null && uri.path == '/more') {
+            response.write(
+              '<div class="dir"><a href="/part/2" data-time="昨天">二新</a>'
+              '<h2>乙</h2><a href="/part/3" data-time="今天" data-price="2">三</a></div>',
+            );
           } else if (uri.path == '/book') {
             response.write(
               [
@@ -139,6 +150,7 @@ Future<void> _withBatchSite(
 }
 
 void _batchDownloads() {
+  _volumeDownloads();
   testWidgets(
     'server throttling pauses a batch without a burst of chapter retries',
     (_) async {
@@ -359,4 +371,109 @@ void _batchDownloads() {
       },
     );
   });
+}
+
+void _volumeDownloads() {
+  for (final reverse in [false, true]) {
+    testWidgets(
+      'formatted volumes count for script indexes but not the download queue (reverse=$reverse)',
+      (_) async {
+        final source = parseBookSourceRecord({
+          'bookSourceName': '分卷批量示例',
+          'bookSourceUrl': 'https://catalogue.fixture.example',
+          'searchUrl': '/search?q={{key}}',
+          'ruleSearch': {
+            'bookList': 'li',
+            'name': 'a@text',
+            'bookUrl': 'a@href',
+          },
+          'ruleToc': {
+            'chapterList': '${reverse ? '-' : ''}.dir@children',
+            'chapterName': 'text',
+            'chapterUrl': 'href',
+            'isVolume': r'''@js:chapter.getUrl()==='' ? title : 'not' ''',
+            'updateTime': 'data-time',
+            'isVip': 'data-price',
+            'isPay':
+                r'''@js:!chapter.isVolume && chapter.isVip && chapter.getTag()==="今天"''',
+            'nextTocUrl': 'a.next@href',
+            'formatJs': r'''
+              if (chapter.isVolume) {
+                chapter.getUrl()===title+(title==='甲'?0:1)
+                  ? title+'卷'+index : '卷号错误'
+              } else {
+                (++gInt)+'-'+chapter.getIndex()+'-'+chapter.getTitle()
+              }
+            ''',
+          },
+          'ruleContent': {
+            'content': 'p@text',
+            'contentBatch': r'''
+              for (const row of chapters) {
+                if (row.isVolume) throw Error("unexpected heading");
+                if (row.getTag()==='昨天') continue;
+                java.cacheContent(row, '<p>批量'+row.getIndex()+'-'+row.isPay+'</p>');
+              }
+            ''',
+          },
+        });
+        await _withBatchSite((services, source, book, site) async {
+          final repo = services.books;
+          final token = CancellationToken();
+          final chapters = await repo.chapters(book, token);
+          expect(chapters.map((c) => c.index), reverse ? [0, 2, 3] : [1, 2, 4]);
+          expect(
+            chapters.map((c) => c.title),
+            reverse
+                ? ['1-0-三', '2-2-二', '3-3-一']
+                : ['1-1-一', '2-2-二新', '3-4-三'],
+          );
+          expect(
+            chapters.map((c) => c.volume),
+            reverse ? ['乙卷2', '甲卷5', '甲卷5'] : ['甲卷1', '甲卷1', '乙卷4'],
+          );
+          final paid = chapters.singleWhere((c) => c.uri.path == '/part/3');
+          expect(paid.isPaid && paid.isVip, isTrue);
+          final task = services.bookDownloads.start(
+            book,
+            chapters,
+            const BookDownloadPlan(1, 3, false, fullBook: true, retryCount: 0),
+          );
+          await task.done;
+          expect(task.status, BookDownloadStatus.completed, reason: task.error);
+          expect(
+            task.savedChapterIds,
+            unorderedEquals(chapters.map((c) => c.id)),
+          );
+          final requests = site.requests.length;
+          expect(
+            site.requests
+                .where((u) => u.path.startsWith('/part/'))
+                .map((u) => u.path),
+            ['/part/2'],
+          );
+          expect(
+            site.requests.where(
+              (u) =>
+                  u.path != '/search' &&
+                  u.path != '/book' &&
+                  u.path != '/more' &&
+                  u.path != '/part/2',
+            ),
+            isEmpty,
+          );
+          for (final item in chapters) {
+            final saved = BookChapter.fromJson(item.toJson());
+            expect(
+              (await repo.offlineText(book, saved, token)).body,
+              item.uri.path == '/part/2'
+                  ? '单章正文2'
+                  : '批量${item.index}-${item.isPaid}',
+            );
+          }
+          expect(site.requests, hasLength(requests));
+        }, volumeSource: source);
+      },
+    );
+  }
 }

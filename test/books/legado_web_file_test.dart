@@ -53,6 +53,8 @@ Map<String, Object> indexedSource() => record('a@href')
     'chapterName': 'text',
     'chapterUrl': 'href',
     'isVip': 'data-vip',
+    'isPay': 'data-paid',
+    'isVolume': 'data-volume',
   };
 
 void main() {
@@ -347,7 +349,12 @@ Future<void> _roundTrip(String mode) async {
               res.write('<li><a href="${detail.path}">春秋</a></li>');
             case '/files/list':
               res.write(
-                '<div class="downfile"><a href="/private" data-vip="true">VIP</a><a href="/bad.txt">错误文件</a><a href="main.$ext">下载</a></div>',
+                '<div class="downfile"><a href="/private" data-vip="true">VIP</a>'
+                '<a href="/member.txt" data-vip="会员">限会员</a>'
+                '<a href="/paid.txt" data-paid="已购">已购</a>'
+                '<a href="/part.txt" data-volume="上卷">上卷</a>'
+                '<a href="/bad.txt">错误文件</a>'
+                '<a href="main.$ext" data-vip="0.0" data-paid="NO">下载</a></div>',
               );
             case '/novel/31':
               if (indexed) {
