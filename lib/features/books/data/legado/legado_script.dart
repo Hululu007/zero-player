@@ -193,8 +193,15 @@ const java = (() => {
     });
   }
   const inputOf = input => typeof input === 'boolean' || input == null ? current : input;
-  const getElements = (rule, input=current) =>
-    revive(request('elements',String(rule),inputOf(input)));
+  // Some catalog scripts use both Java list access and JSON.parse on the
+  // same rows. Serialize on coercion so edits and empty lists survive.
+  const jsonRows = rows => Object.defineProperty(list(rows),'toString',{
+    value:function(){return stringify(this);}
+  });
+  const getElements = (rule, input=current) => {
+    const rows = request('elements',String(rule),inputOf(input));
+    return Array.isArray(rows) ? revive(rows) : jsonRows(rows.__zpJsonRows);
+  };
   const node = (input, key) => request('node', key, input);
   const handles = new Map();
   function revive(value) {
@@ -251,7 +258,8 @@ const java = (() => {
     select:{value:function(rule){return getElements(rule,String(this))}},
     selectFirst:{value:function(rule){return this.select(rule).first()}}
   });
-  result = revive(result);
+  result = typeof __zpJsonRows !== 'undefined' && __zpJsonRows === true && Array.isArray(result)
+    ? jsonRows(result) : revive(result);
   const batch = typeof __zpBatch !== 'undefined' && __zpBatch === true && Array.isArray(result);
   let cacheContent;
   if (batch) {

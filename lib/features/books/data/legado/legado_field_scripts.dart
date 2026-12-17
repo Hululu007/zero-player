@@ -80,6 +80,7 @@ extension _FieldScripts on LegadoRules {
             row,
             selected,
             depth,
+            jsonRows: list && !stringList && _jsonRows(selector, value),
             web: web
                 ? (expression, params) => _webRule(
                     expression,

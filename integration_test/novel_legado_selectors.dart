@@ -109,6 +109,51 @@ void _scriptFieldCases() {
 }
 
 void _jsonRowDownload() {
+  testWidgets('empty JSON rows and quoted book names survive script coercion', (
+    _,
+  ) async {
+    final source = parseBookSourceRecord({
+      'bookSourceName': '空列表回退',
+      'ruleContent': {'content': 'text'},
+      'bookSourceUrl': 'https://nested.fixture.example',
+      'searchUrl': '/find',
+      'ruleSearch': {
+        'bookList': r'''$.books<js>
+            const fallback=java.getElements("data||data.list");
+            const rows=result!="[]" ? result : fallback;
+            if(!Array.isArray(rows)||rows.size()!==1||!rows.get(0).meta[0])
+              throw Error("row access");
+            rows.get(0).id+=1;
+            JSON.parse(rows).map(o=>({title:o.name,id:o.id}))
+          </js>''',
+        'name': 'title',
+        'bookUrl': r'/detail/{{$.id}}',
+      },
+    });
+    const name = '春"秋\\记';
+    final page = await runLegadoJob(
+      LegadoJob(
+        source,
+        source.endpoint,
+        LegadoOperation.books,
+        input: jsonEncode({
+          'books': [],
+          'data': {
+            'list': [
+              {
+                'name': name,
+                'meta': [true, null],
+                'id': 7,
+              },
+            ],
+          },
+        }),
+      ),
+      CancellationToken(),
+    );
+    expect(page.books.single.title, name);
+    expect(page.books.single.uri.path, '/detail/8');
+  });
   testWidgets(
     'JSON wrapper search and tuple pages retain row identity through offline download',
     (_) async {
@@ -118,7 +163,8 @@ void _jsonRowDownload() {
         'bookSourceUrl': 'https://$host',
         'searchUrl': '/find?key={{key}}',
         'ruleSearch': {
-          'bookList': 'data||data.books',
+          'bookList': r'''data||data.books[*]
+            @js:JSON.parse(result).map(o=>o)''',
           'name': 'title@put:{bid:bookId}',
           'author': 'author',
           'bookUrl': '/book/@get:{bid}',
@@ -130,7 +176,11 @@ void _jsonRowDownload() {
           'tocUrl': 'url',
         },
         'ruleToc': {
-          'chapterList': r'$.data||$.data.rows[*]',
+          'chapterList': r'''$.data||$.data.rows[*]<js>
+            if (result.size() !== 1 || !String(result).includes(result.first()[0]))
+              throw Error("chapter tuple");
+            JSON.parse(result)
+          </js>''',
           'chapterName': r'$[0]',
           'chapterUrl': r'$[1]',
           'nextTocUrl': r'$.more',

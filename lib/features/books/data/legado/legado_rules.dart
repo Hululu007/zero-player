@@ -277,6 +277,19 @@ final class LegadoRules {
     );
   }
 
+  bool _jsonRows(String selector, Object? value) {
+    if (source.kind != BookKind.text ||
+        selector.isEmpty ||
+        selector.startsWith(':') ||
+        selector.startsWith('##') ||
+        selector.startsWith('@@##')) {
+      return false;
+    }
+    if (value is Map) return true;
+    if (value is List) return value.firstOrNull is! dom.Node;
+    return value is String && RegExp(r'^\s*[\[{]').hasMatch(value);
+  }
+
   bool _objectPath(String selector, Object? target) =>
       (target is Map || target is List) &&
       !selector.startsWith(':') &&
@@ -382,16 +395,19 @@ final class LegadoRules {
     Object? row,
     Object? selected,
     int depth, {
+    required bool jsonRows,
     Object? Function(String, List<Object?>)? web,
   }) {
     final text = source.kind == BookKind.text;
     final groups = selected is RegExpMatch ? selected : null;
+    Object? run(String js, [List<Object?> fields = const []]) =>
+        script(js, selected, row: row, fields: fields, jsonRows: jsonRows);
     if (!code.contains('{{') &&
         !(text &&
             (_get.hasMatch(code) ||
                 groups != null && _capture.hasMatch(code)))) {
       if (web != null) return web(code, const []);
-      return script(code, selected, row: row);
+      return run(code);
     }
     final params = <Object?>[];
     if (text) {
@@ -412,7 +428,7 @@ final class LegadoRules {
               inner.startsWith('//')) {
             return RegExp.escape(_parameter(inner, selected, row, depth));
           }
-          final result = script(inner, selected, row: row);
+          final result = run(inner);
           if (result == null) return '';
           if (result is! String && result is! num && result is! bool) {
             throw const FormatException('脚本正则模板须返回文字');
@@ -454,7 +470,7 @@ final class LegadoRules {
           !selector.startsWith('//')) {
         if (!_scriptValue.hasMatch(selector)) return null;
         if (selector.startsWith('baseUrl.match(')) {
-          final result = script(selector, selected, row: row);
+          final result = run(selector);
           return add(_asText(result));
         }
         return add(_parameter(selector, selected, row, depth));
@@ -486,7 +502,7 @@ final class LegadoRules {
         source.legado!.library.isEmpty) {
       return !(params.single as bool);
     }
-    return script(expression, selected, row: row, fields: params);
+    return run(expression, params);
   }
 
   Object? script(
@@ -494,6 +510,7 @@ final class LegadoRules {
     Object? value, {
     Object? row,
     List<Object?> fields = const [],
+    bool jsonRows = false,
     LegadoContentBatch? batch,
   }) {
     final literal = code.trim();
@@ -525,6 +542,7 @@ final class LegadoRules {
         // Legado passes the response text into an initial JS block, even
         // for JSON. Only selected rows and intermediate values are objects.
         'result': encode(value),
+        if (jsonRows) '__zpJsonRows': true,
         '__zpBindings': Map.of(_variables),
         if (scopedBook != null)
           '__zpBookState':
@@ -717,7 +735,10 @@ final class LegadoRules {
       if (selector.startsWith(':')) return nodes.encode(selected.firstOrNull);
       return nodes.encode(selected);
     }
-    if (method == 'elements') return nodes.encode(elements(rule, target));
+    if (method == 'elements') {
+      final rows = nodes.encode(elements(rule, target));
+      return _jsonRows(bare, target) ? {'__zpJsonRows': rows} : rows;
+    }
     final asList = method == 'list' || method == 'listUrl';
     final selected = _evaluate(
       rule,
