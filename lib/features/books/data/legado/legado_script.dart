@@ -5,7 +5,9 @@ import 'package:crypto/crypto.dart';
 import '../book_html.dart';
 import 'legado_codec_bridge.dart';
 import 'legado_java_values.dart';
+import 'legado_replay.dart';
 import 'legado_script_budget.dart';
+import 'legado_script_date.dart';
 import 'legado_script_stub.dart'
     if (dart.library.ui) 'legado_script_flutter.dart'
     as engine;
@@ -72,6 +74,10 @@ const java = (() => {
     if (!response) throw new Error('Rule data unavailable');
     return parse(response);
   };
+''' +
+    legadoReplayBuiltins +
+    r'''
+  installReplay(()=>request('clock',''),()=>request('random',''));
   const store = Object.assign(Object.create(null),
     typeof __zpBindings === 'object' ? __zpBindings : {});
   __zpLegadoBindings = () => Object.entries(store).slice(0,64)
@@ -84,18 +90,8 @@ const java = (() => {
     get: () => raw === undefined ? (raw = revive(request('src','',null))) : raw,
     set: value => {raw=value;}, configurable:true
   });
-  const dateText = (value, pattern = 'yyyy/MM/dd HH:mm', utc = false) => {
-    const d = new Date(Number(value));
-    if (!Number.isFinite(d.getTime())) return '';
-    const pad = n => String(n).padStart(2, '0');
-    const get = field => d[(utc?'getUTC':'get')+field]();
-    const yyyy=get('FullYear'), M=get('Month')+1, day=get('Date'), H=get('Hours'),
-      m=get('Minutes'), s=get('Seconds');
-    const fields = {yyyy, yy:pad(yyyy%100), MM:pad(M), M, dd:pad(day), d:day,
-      HH:pad(H),H,mm:pad(m),m,ss:pad(s),s,SSS:String(get('Milliseconds')).padStart(3,'0')};
-    return String(pattern).replace(/'[^']*'|yyyy|yy|MM?|dd?|HH?|mm?|ss?|SSS/g,
-      k => k[0]==="'" ? k.slice(1,-1) : fields[k]);
-  };
+  const dateText = (value, pattern='yyyy/MM/dd HH:mm', offset=null) =>
+    request('dateText',String(pattern),[Number(value),offset]);
   const elements=new WeakSet();
   const list = (items, parent=null, offset=0) => {
     const unique = xs => list([...new Set(xs)]);
@@ -390,7 +386,7 @@ const java = (() => {
     refreshTocUrl: () => '',
     timeFormat: dateText,
     timeFormatUTC: (value,pattern,offset=0) =>
-      dateText(Number(value)+Number(offset),pattern,true),
+      dateText(value,pattern,Number(offset)),
     toNumChapter: text => text == null ? null : request('number',String(text)),
     t2s: text => request('t2s',String(text),null),
     s2t: text => request('s2t',String(text),null),
@@ -469,6 +465,7 @@ book.getDurChapterIndex = () => book.durChapterIndex;
 Object? runLegadoScript(
   String script, {
   required String library,
+  required LegadoReplay replay,
   bool javaValues = false,
   Map<String, String>? bindings,
   required Map<String, Object?> context,
@@ -500,13 +497,11 @@ Object? runLegadoScript(
       if (budget.chargeJson(request) > 3 * 1024 * 1024) {
         throw const FormatException('Legado 脚本辅助数据超过限制');
       }
-      final result = _result(
-        request[0],
-        request[1],
-        request,
-        documents,
-        select,
-      );
+      final result = switch (request[0]) {
+        'clock' => replay.now(),
+        'random' => replay.random(),
+        _ => _result(request[0], request[1], request, documents, select),
+      };
       budget.chargeJson(result);
       return jsonEncode(result);
     } on Object catch (error) {
@@ -657,6 +652,7 @@ Object? _result(
     'listUrl' ||
     'element' ||
     'elements' when request.length == 3 => select(method, value, request[2]),
+    'dateText' when request.length == 3 => legadoDateText(value, request[2]),
     'plainText' => plainBookText(parseBookHtml(value)),
     'hexEncode' =>
       utf8.encode(value).map((b) => b.toRadixString(16).padLeft(2, '0')).join(),

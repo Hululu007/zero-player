@@ -1,3 +1,4 @@
+import 'legado_replay.dart';
 import 'legado_web_events.dart';
 import 'legado_web_mutations.dart';
 import 'legado_web_requests.dart';
@@ -126,14 +127,9 @@ const __zpPage = (()=>{
   });
 
 '''
-    '$legadoPageRequests'
+    '$legadoPageRequests$legadoReplayBuiltins'
     r'''
-  const NativeDate=Date,now=()=>__zpEpoch+time;
-  Date.now=now;
-  globalThis.Date=new Proxy(NativeDate,{
-    apply:()=>new NativeDate(now()).toString(),
-    construct:(target,args,ctor)=>Reflect.construct(target,args.length?args:[now()],ctor)
-  });
+  installReplay(()=>__zpEpoch+time,()=>call('random'));
   Object.defineProperties(performance,{
     now:{value:()=>time},timeOrigin:{value:__zpEpoch}
   });

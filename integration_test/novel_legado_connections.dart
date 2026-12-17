@@ -61,7 +61,8 @@ void _scriptConnections() {
                   'ruleContent': {
                     'content': '''p@text@js:
                        var urls = ['/aux/3','/aux/1','/aux/4','/aux/1','/aux/2'];
-                       var pages = java.ajaxAll(urls);
+                       const suffix='?t='+new Date().getTime()+'&r='+Math.random();
+                       var pages = java.ajaxAll(urls.map(url=>url+suffix));
                        result + source.getVariable() + pages.map(x=>x.code() === 200 ? x.body() : '').join('')''',
                     'nextContentUrl': 'a@href',
                   },

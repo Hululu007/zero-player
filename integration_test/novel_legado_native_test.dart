@@ -319,6 +319,8 @@ void _scriptCases() {
           java.toNumChapter("第一万零二十章 测试"),
           java.t2s("網絡小說"),
           java.timeFormatUTC(0,"yyyy-MM-dd HH:mm:ss.SSS",28800000),
+          java.timeFormatUTC(12,"yyyy-MM-dd'T'HH:mm:ss.SSSXXX",20700000),
+          java.timeFormatUTC(0,"D u kk:mm Z",-12600000),
           java.bytesToStr(java.strToBytes("中文","gbk"),"gbk"),
           java.bytesToStr(java.base64DecodeToByteArray(java.base64Encode("字节"))),
           java.decodeURI(java.encodeURI("A +中文","GBK"),"GBK"),
@@ -338,7 +340,9 @@ void _scriptCases() {
       );
       expect(
         result.content,
-        '第10020章|网络小说|1970-01-01 08:00:00.000|中文|字节|A +中文|A+%2BB|汉字',
+        '第10020章|网络小说|1970-01-01 08:00:00.000|'
+        '1970-01-01T05:45:00.012+05:45|365 3 20:30 -0330|'
+        '中文|字节|A +中文|A+%2BB|汉字',
       );
       final search = await runLegadoJob(
         LegadoJob(

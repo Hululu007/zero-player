@@ -16,6 +16,7 @@ import 'legado_fonts.dart';
 import 'legado_json.dart';
 import 'legado_rule_tokens.dart';
 import 'legado_script.dart';
+import 'legado_replay.dart';
 import 'legado_script_budget.dart';
 import 'legado_script_codec.dart';
 import 'legado_script_dom.dart';
@@ -43,8 +44,10 @@ final class LegadoRules {
     this.zip,
     this.fonts,
     LegadoScriptCodec? codec,
+    LegadoReplay? replay,
     Map<String, String> variables = const {},
-  }) : _codec = codec ?? LegadoScriptCodec() {
+  }) : replay = replay ?? LegadoReplay(),
+       _codec = codec ?? LegadoScriptCodec() {
     if (source.kind == BookKind.text) {
       _variables.addAll({
         ...?book?.variables,
@@ -64,6 +67,7 @@ final class LegadoRules {
               : _variables,
         );
 
+  final LegadoReplay replay;
   final LegadoScriptCodec _codec;
   final _replace = _FieldReplacement();
   final LegadoZip? zip;
@@ -435,6 +439,7 @@ final class LegadoRules {
     final output = runLegadoScript(
       code,
       library: source.legado!.library,
+      replay: replay,
       javaValues: _codec.approved && source.legado!.usesJavaValues,
       context: {
         // Legado passes the response text into an initial JS block, even

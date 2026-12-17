@@ -138,6 +138,7 @@ void _scriptCodecs() {
       final token = CancellationToken();
       final requests = <String>[];
       final ids = <String>[];
+      final samples = <String>[];
       const origin = 'https://catalogue.fixture.example';
       try {
         await HttpOverrides.runWithHttpOverrides(
@@ -156,8 +157,15 @@ void _scriptCodecs() {
                   'bookSourceUrl': origin,
                   'searchUrl': r'''@js:
                 var id=java.randomUUID();
-                var value=java.ajax('/check?id='+id);
-                value===id ? '/search' : '/invalid' ''',
+                var time = Date.now();
+                var value = java.ajax('/check?id='+id+'&t='+time);
+                var now = new Date();
+                var args = [now.valueOf(),Math.random(),Math.random(),+new Date()];
+                var sample = args.join(',');
+                var echo = java.ajax('/echo?v='+encodeURIComponent(sample));
+                value===id && args[1]!==args[2] && echo===sample && now instanceof Date &&
+                  new Date(0).getTime()===0 && Date.parse(now.toISOString())===args[0] &&
+                  Date.UTC(1970,0,1)===0 && typeof Date()==='string' ? '/search' : '/invalid' ''',
                   'ruleSearch': {
                     'bookList': 'li',
                     'name':
@@ -206,6 +214,20 @@ void _scriptCodecs() {
                 expect(hits, hasLength(1), reason: '$requests $errors');
                 expect(ids, hasLength(2));
                 expect(ids.first, isNot(ids.last));
+                expect(samples, hasLength(2));
+                final points = samples.map((s) => s.split(',')).toList();
+                for (final p in points) {
+                  expect(p, hasLength(4));
+                  expect(p.first, matches(r'^\d{13}$'));
+                  expect(double.parse(p[1]), inInclusiveRange(0, 1));
+                }
+                expect(points.first[1], isNot(points.last[1]));
+                expect(requests.where((s) => s == '/echo' || s == '/check'), [
+                  '/check',
+                  '/echo',
+                  '/check',
+                  '/echo',
+                ]);
                 final book = hits.single;
                 expect(book.title, '春秋');
                 expect(book.uri.path, '/book/1');
@@ -235,7 +257,11 @@ void _scriptCodecs() {
               switch (request.uri.path) {
                 case '/check':
                   ids.add(request.uri.queryParameters['id']!);
+                  await Future<void>.delayed(const Duration(milliseconds: 15));
                   response.write(ids.last);
+                case '/echo':
+                  samples.add(request.uri.queryParameters['v']!);
+                  response.write(samples.last);
                 case '/search':
                   response.write(
                     '<li><b>iTywQ5F3WmUG0OIKGTS2iw==</b><a data-ref="tFMYkqHoxupGX5A15ieH2A==">详情</a></li>',

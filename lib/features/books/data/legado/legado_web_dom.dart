@@ -4,6 +4,7 @@ import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 
 import '../../domain/book.dart';
+import 'legado_replay.dart';
 import 'legado_script.dart';
 import 'legado_script_budget.dart';
 
@@ -15,12 +16,19 @@ final class LegadoResourceMatch implements Exception {
 /// Handles only a disposable HTML tree. No app state, credentials or platform
 /// objects are exposed to scripts. Handles are valid for this render only.
 final class LegadoPageDom {
-  LegadoPageDom(this.base, this.document, this.resources, {this.pattern}) {
+  LegadoPageDom(
+    this.base,
+    this.document,
+    this.resources, {
+    this.pattern,
+    LegadoReplay? replay,
+  }) : _replay = replay ?? LegadoReplay() {
     budget.checkNode(document);
     handle(document);
   }
 
   static const maxResources = 4;
+  final LegadoReplay _replay;
   final Uri base;
   final dom.Document document;
   final Map<String, String> resources;
@@ -195,6 +203,8 @@ final class LegadoPageDom {
     final el = node is dom.Element ? node : null;
     final key = arg is String ? arg : '';
     switch (action) {
+      case 'random':
+        return _replay.random();
       case 'load':
         return resource(key);
       case 'resolve':

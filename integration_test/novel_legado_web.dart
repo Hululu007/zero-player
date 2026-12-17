@@ -579,13 +579,12 @@ void _webPages() {
                     '/c2',
                   ]),
                 );
-                expect(
-                  site.requests
-                      .skip(start)
-                      .singleWhere((uri) => uri.path == '/text')
-                      .queryParameters['t'],
-                  matches(r'^\d{13}$'),
-                );
+                final query = site.requests
+                    .skip(start)
+                    .singleWhere((uri) => uri.path == '/text')
+                    .queryParameters;
+                expect(query['t'], matches(r'^\d{13}$'));
+                expect(double.parse(query['r']!), inInclusiveRange(0, 1));
                 expect(paths.where((p) => p == '/c1'), hasLength(1));
                 expect(
                   site.requests.where((u) => u.path == '/denied'),
@@ -642,7 +641,7 @@ void _webPages() {
                   r.write(
                     '''<p>提取范围之外</p><main><p></p><a href="/c2">下一页</a></main>
               <script>const x=new XMLHttpRequest();
-              x.open('GET','/text?t='+Date.now());x.send();
+              x.open('GET','/text?t='+Date.now()+'&r='+Math.random());x.send();
               x.onload=()=>document.querySelector('main p').innerText=x.responseText;</script>''',
                   );
                 case '/text':

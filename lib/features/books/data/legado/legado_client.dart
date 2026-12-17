@@ -18,6 +18,7 @@ import 'legado_encoding.dart';
 import 'legado_illustrations.dart';
 import 'legado_ajax_batch.dart';
 import 'legado_memory.dart';
+import 'legado_replay.dart';
 import 'legado_cache.dart';
 import '../book_download_retry.dart';
 import '../book_request_guard.dart';
@@ -1090,7 +1091,7 @@ final class LegadoBookClient {
     final rendered = <Uri, Document>{};
     final batch = LegadoAjaxBatch();
     final reading = _ReadingRequests(this, job, requestGuard, detailQueries);
-    final replayIds = <String>[];
+    final replay = LegadoReplay();
     bool fontsApproved() =>
         job.source.kind == BookKind.text &&
         job.source.legado!.usesFonts &&
@@ -1126,7 +1127,7 @@ final class LegadoBookClient {
           allowRuleCipher: allowed,
           allowZip: zip,
           allowFonts: fonts,
-          replayIds: replayIds,
+          replay: replay,
           onSourceUpdate: (value) => state.update = value,
           cache: state.frame,
           onCacheUpdate: (value) => state.result = value,

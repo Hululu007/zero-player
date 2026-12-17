@@ -8,6 +8,7 @@ import '../book_request_guard.dart';
 import 'legado_encoding.dart';
 import 'legado_script.dart';
 import 'legado_rate.dart';
+import 'legado_replay.dart';
 import 'legado_web_dom.dart';
 import 'legado_worker.dart';
 
@@ -57,17 +58,19 @@ Future<Document> renderLegadoDocument(
     base,
     LegadoOperation.renderPage,
     input: raw,
-    // Cache-busting query parameters must agree when pending resources
-    // cause the same HTML and scripts to run again in a new isolate.
-    renderEpochMs: DateTime.now().millisecondsSinceEpoch,
     web: LegadoWebOptions(script, options.delayMs, sourceRegex: pattern),
   );
   final resources = <String, String>{};
+  final replay = LegadoReplay();
   var bytesLeft = 2 * 1024 * 1024;
   for (;;) {
     check();
     try {
-      final result = await runLegadoJob(task.withDocuments(resources), token);
+      final result = await runLegadoJob(
+        task.withDocuments(resources),
+        token,
+        replay: replay,
+      );
       check();
       if (result.links.isNotEmpty) {
         final target = legadoUserPage(

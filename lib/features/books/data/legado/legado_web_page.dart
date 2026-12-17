@@ -7,6 +7,7 @@ import 'legado_script_stub.dart'
     if (dart.library.ui) 'legado_script_flutter.dart'
     as engine;
 import 'legado_rules.dart' show legadoRegex;
+import 'legado_replay.dart';
 import 'legado_web_bridge.dart';
 import 'legado_web_dom.dart';
 
@@ -17,7 +18,7 @@ String renderLegadoPage(
   String raw,
   LegadoWebOptions options,
   Map<String, String> resources, {
-  int? epochMs,
+  required LegadoReplay replay,
 }) {
   final doc = html.parse(raw);
   final pattern = options.sourceRegex.trim();
@@ -26,6 +27,7 @@ String renderLegadoPage(
     uri,
     doc,
     resources,
+    replay: replay,
     pattern: pattern.isEmpty ? null : legadoRegex(pattern, whole: true),
   );
   final tags = doc.querySelectorAll(
@@ -60,7 +62,7 @@ String renderLegadoPage(
   String? result;
   try {
     result = engine.evaluateLegadoPage(
-      'const __zpEpoch=${epochMs ?? DateTime.now().millisecondsSinceEpoch}, __zpLocation=$location;\n$legadoPageBridge',
+      'const __zpEpoch=${replay.now()}, __zpLocation=$location;\n$legadoPageBridge',
       scripts.steps,
       extraction,
       delay + 100,
