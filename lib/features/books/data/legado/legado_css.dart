@@ -1,5 +1,6 @@
 import 'package:html/dom.dart' as dom;
 
+import '../book_chapter_pages.dart';
 import 'legado_jsoup.dart';
 import 'legado_jsoup_text.dart';
 import 'legado_rule_tokens.dart';
@@ -28,6 +29,7 @@ Iterable<Object?> selectLegadoCss(
   String rule, {
   required bool list,
   int limit = 5000,
+  bool groupFields = true,
 }) {
   if (!list && rule.endsWith('::text')) {
     rule = '${rule.substring(0, rule.length - 6)}@text';
@@ -48,7 +50,37 @@ Iterable<Object?> selectLegadoCss(
     result = result.expand((parent) => _step(parent, step, limit)).take(limit);
   }
   if (field.isEmpty) return result;
-  return result.map((node) => _extract(node, field));
+  if (!groupFields) return result.map((node) => _extract(node, field));
+  return _strings(result, field);
+}
+
+// AnalyzeByJSoup.getResultLast returns one markup string for an Elements
+// collection. Attribute lists omit blanks and duplicates, text lists don't
+// discard a repeated paragraph.
+Iterable<String> _strings(Iterable<dom.Node> nodes, String field) sync* {
+  final name = field.toLowerCase();
+  if (name == 'html' || name == 'all') {
+    final joined = StringBuffer();
+    for (final node in BookChapterPages.checkedNodes(nodes)) {
+      final html = _extract(node, field);
+      if (html.isEmpty) continue;
+      if (joined.isNotEmpty) joined.writeln();
+      if (joined.length + html.length > BookChapterPages.maxBytes) {
+        throw const BookChapterPageException(BookChapterPages.tooLarge);
+      }
+      joined.write(html);
+    }
+    if (joined.isNotEmpty) yield joined.toString();
+    return;
+  }
+  final text = name == 'text' || name == 'textnodes' || name == 'owntext';
+  final seen = <String>{};
+  for (final node in BookChapterPages.checkedNodes(nodes)) {
+    final value = _extract(node, field);
+    if (text ? value.isNotEmpty : value.trim().isNotEmpty && seen.add(value)) {
+      yield value;
+    }
+  }
 }
 
 bool _isExtraction(String suffix) =>

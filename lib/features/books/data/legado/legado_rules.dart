@@ -296,6 +296,7 @@ final class LegadoRules {
       list: false,
       row: sourceRow,
       stringList: stringList,
+      single: single,
     );
     final items = (long ? BookChapterPages.checkedNodes(selected) : selected)
         .map((item) => _asText(item, long: long, image: image))
@@ -370,12 +371,10 @@ final class LegadoRules {
       if (params.length >= 32 || legadoScriptMarker.hasMatch(selector)) {
         throw const FormatException('脚本内嵌选择器无效');
       }
-      final value = _evaluate(
-        selector,
-        row,
-        list: false,
-        depth: depth + 1,
-      ).firstOrNull;
+      final value = _scalar(
+        _evaluate(selector, row, list: false, depth: depth + 1),
+        limit: 4096,
+      );
       final text = _asText(value);
       if (text.length > 4096) throw const FormatException('脚本内嵌字段过长');
       final quoted = match[1]!.isNotEmpty;
@@ -621,7 +620,13 @@ final class LegadoRules {
     }
     if (method == 'elements') return nodes.encode(elements(rule, target));
     final asList = method == 'list' || method == 'listUrl';
-    final selected = _evaluate(rule, target, list: false, stringList: asList);
+    final selected = _evaluate(
+      rule,
+      target,
+      list: false,
+      stringList: asList,
+      single: method == 'stringUrl',
+    );
     final items = BookChapterPages.checkedNodes(
       selected,
     ).map((item) => _scriptText(item, budget));
@@ -661,12 +666,43 @@ final class LegadoRules {
     return _asText(value);
   }
 
+  // Scalar selectors join the whole result before replacement, @put or
+  // interpolation. Preserve single JSON numbers and booleans for JS bindings.
+  Object? _scalar(
+    Iterable<Object?> values, {
+    int limit = BookChapterPages.maxLength,
+    bool join = false,
+  }) {
+    if (!join && source.kind != BookKind.text) return values.firstOrNull;
+    final items = BookChapterPages.checkedNodes(values).iterator;
+    if (!items.moveNext()) return null;
+    final first = items.current;
+    if (!items.moveNext()) return first;
+    final buffer = StringBuffer();
+    void append(Object? item) {
+      final text = _asText(item);
+      if (text.isEmpty) return;
+      if (buffer.isNotEmpty) buffer.writeln();
+      if (buffer.length + text.length > limit) {
+        throw const FormatException('Legado 合并字段超过大小限制');
+      }
+      buffer.write(text);
+    }
+
+    append(first);
+    do {
+      append(items.current);
+    } while (items.moveNext());
+    return buffer.toString();
+  }
+
   Iterable<Object?> _evaluate(
     String rule,
     Object? value, {
     required bool list,
     int depth = 0,
     bool stringList = false,
+    bool single = false,
     Object? row,
   }) {
     final original = row ?? value;
@@ -687,6 +723,7 @@ final class LegadoRules {
         depth,
         stringList,
         original,
+        single,
       );
     }
     if (legadoPut.hasMatch(text)) {
@@ -703,7 +740,7 @@ final class LegadoRules {
             list: false,
             depth: depth + 1,
           );
-          final item = _asText(values.firstOrNull);
+          final item = _asText(_scalar(values, limit: 4096));
           if (item.length > 4096) throw const FormatException('Legado 变量过长');
           _variables[name] = item;
         }
@@ -717,6 +754,7 @@ final class LegadoRules {
         list: list,
         depth: depth + 1,
         stringList: stringList,
+        single: single,
         row: original,
       );
     }
@@ -742,25 +780,18 @@ final class LegadoRules {
         ? _replacementPart(parts[2], value, original, depth)
         : '';
     if (pattern.isEmpty) return selected;
-    // getString performs a newline-sensitive replacement on the joined field.
-    // Lists (especially chapter and download links) retain separate entries.
+    // getString0 (a URL) uses just the first hit. getStringList retains
+    // each value for pagination, category lists and download addresses.
     if (!list &&
         !stringList &&
-        (pattern.contains(r'\n') || pattern.contains('\n'))) {
-      final input = StringBuffer();
-      for (final item in selected.take(_fieldLimit)) {
-        final text = _asText(item);
-        if (text.isEmpty) continue;
-        if (input.isNotEmpty) input.writeln();
-        if (input.length + text.length > BookChapterPages.maxLength) {
-          throw const FormatException('Legado 替换输入超过大小限制');
-        }
-        input.write(text);
-      }
-      if (input.isEmpty) return const [];
-      return [
-        _replace(input.toString(), pattern, replacement, parts.length > 3),
-      ];
+        (source.kind == BookKind.text ||
+            pattern.contains(r'\n') ||
+            pattern.contains('\n'))) {
+      final input = single && source.kind == BookKind.text
+          ? selected.firstOrNull
+          : _scalar(selected, join: true);
+      if (input == null) return const [];
+      return [_replace(_asText(input), pattern, replacement, parts.length > 3)];
     }
     return selected
         .take(list ? listLimit : _fieldLimit)
@@ -778,6 +809,7 @@ final class LegadoRules {
     int depth,
     bool stringList,
     Object? row,
+    bool single,
   ) {
     final selector = rule.substring(0, marker.start).trim();
     Object? selected = value;
@@ -788,6 +820,7 @@ final class LegadoRules {
         row: row,
         list: list,
         stringList: stringList,
+        single: single,
         depth: depth + 1,
       );
       // A formatted template or a regex on the entire source yields a
@@ -806,7 +839,12 @@ final class LegadoRules {
         final budget = LegadoScriptBudget();
         final output = StringBuffer();
         var first = true;
-        for (final item in results.take(5000)) {
+        final values = source.kind != BookKind.text
+            ? results.take(5000)
+            : single
+            ? results.take(1)
+            : BookChapterPages.checkedNodes(results);
+        for (final item in values) {
           if (!first) {
             budget.chargeJson('\n');
             output.write('\n');
@@ -839,6 +877,7 @@ final class LegadoRules {
         row: row,
         list: list,
         stringList: stringList,
+        single: single,
         depth: depth + 1,
       );
     }
@@ -950,6 +989,7 @@ final class LegadoRules {
       node,
       selector,
       list: list,
+      groupFields: source.kind == BookKind.text,
       limit: list ? listLimit : _fieldLimit,
     );
   }
@@ -1060,7 +1100,7 @@ final class LegadoRules {
     // Nested selectors always read the source row. The last script result
     // remains available independently as {{result}}.
     return _asText(
-      _evaluate(field, row, list: false, depth: depth + 1).firstOrNull,
+      _scalar(_evaluate(field, row, list: false, depth: depth + 1)),
     );
   }
 

@@ -25,6 +25,7 @@ Future<LegadoPage> parse(BookSource s, LegadoOperation op, String input) =>
 
 void main() {
   _detailAndRegexTests();
+  _joinedFields();
   test(
     'only matching category labels can change script list boundaries',
     () async {
@@ -573,5 +574,111 @@ void _detailAndRegexTests() {
     expect(rules.cleanContent('第1章❄', r'##[\p{So}+]'), '第1章');
     expect(rules.cleanContent('前\r\n后', r'##\R##/'), '前/后');
     expect(rules.field(r'''##["'](\d+)##$1###''', 'a"77'), '77');
+  });
+}
+
+void _joinedFields() {
+  test(
+    'archived date and final-paragraph rules run on the complete scalar once',
+    () async {
+      final s = source();
+      final json = LegadoRules(
+        s,
+        s.endpoint,
+        r'''{"lastchaptername":"归来","lastchaptertime":"2026-12-18 08:00"}''',
+      );
+      expect(
+        json.field(
+          r'$.lastchaptername&&$.lastchaptertime##\s+(\d+-\d+-\d+).*##（$1）',
+          json.root,
+        ),
+        '归来（2026-12-18）',
+      );
+      final page = await parse(
+        source(
+          content: {
+            'content':
+                r'id.booktxt@p!0@html##本站.*最新章节！|：，，|\?本书作者.*?提醒您最新最全.*|$##❤️',
+          },
+        ),
+        LegadoOperation.content,
+        '<div id="booktxt"><p>题头</p><p>甲</p><p>乙</p></div>',
+      );
+      expect(page.content, '甲\n\n乙\n\n❤️');
+    },
+  );
+  test(
+    'first match, templates and put see all scalar values, but lists retain each replacement',
+    () {
+      final s = source();
+      final parser = LegadoRules(
+        s,
+        s.endpoint,
+        '<i>旧页</i><i>正文</i><i>下一页</i><i>正文</i>',
+      );
+      final root = parser.root;
+      expect(parser.field(r'i@text##旧页\s+正文\s+下一页##目录', root), '目录\n正文');
+      expect(parser.field(r'i@text##(正文)##$1###', root), '正文');
+      expect(parser.field(r'i@text##^##首段', root), '首段旧页\n正文\n下一页\n正文');
+      expect(
+        parser.field(r'i@text##^##首段', root, stringList: true),
+        '首段旧页\n首段正文\n首段下一页\n首段正文',
+      );
+      expect(parser.field(r'共{{@@i@text}}', root), '共旧页\n正文\n下一页\n正文');
+      parser.field('@put:{labels:i@text}i@text', root);
+      expect(parser.snapshot()['labels'], '旧页\n正文\n下一页\n正文');
+    },
+  );
+  test(
+    'a URL uses the first nonblank attribute and a list skips duplicates before applying rules',
+    () {
+      final s = source();
+      final parser = LegadoRules(
+        s,
+        s.endpoint,
+        '<a></a><a href="  "></a><a href="/one"></a><a href="/one"></a><a href="/two"></a>',
+      );
+      const rule = 'a@href##^/##/read/';
+      expect(parser.field(rule, parser.root, single: true), '/read/one');
+      expect(parser.field(rule, parser.root), '/read/one\n/two');
+      expect(parser.chapterLinks(rule, parser.root), [
+        '/read/one',
+        '/read/two',
+      ]);
+      expect(parser.rawValues('a@href', parser.root), ['/one', '/two']);
+      expect(
+        parser.field(r'a@href##(/two)##$1###', parser.root, single: true),
+        isEmpty,
+      );
+    },
+  );
+  test('node limits are checked before duplicate links disappear', () {
+    final s = source();
+    final parser = LegadoRules(
+      s,
+      s.endpoint,
+      '<a href="/p">页</a>' * 5001 + '<a href="/last">末页</a>',
+      chapterContent: true,
+    );
+    expect(
+      () => parser.chapterLinks('a@href', parser.root),
+      throwsFormatException,
+    );
+  });
+  test('grouped markup and replacements reject a truncated chapter', () {
+    final s = source();
+    final parser = LegadoRules(
+      s,
+      s.endpoint,
+      '<p>段</p>' * 5001,
+      chapterContent: true,
+    );
+    for (final rule in ['p@html', 'p@text##段##章']) {
+      expect(
+        () => parser.field(rule, parser.root, long: true),
+        throwsFormatException,
+        reason: rule,
+      );
+    }
   });
 }
