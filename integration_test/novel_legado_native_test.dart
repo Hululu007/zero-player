@@ -26,6 +26,7 @@ import 'package:zero_player/features/books/data/legado/legado_script.dart';
 import 'package:zero_player/features/books/data/legado/legado_worker.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 import 'package:zero_player/features/books/domain/legado_web_options.dart';
+import 'package:zero_player/features/books/domain/legado_packages.dart';
 import 'package:zero_player/features/books/presentation/book_sources_page.dart';
 import 'package:zero_player/features/books/presentation/book_discovery_view.dart';
 
@@ -221,6 +222,9 @@ void main() {
         'ruleContent': {'content': 'p@text@js:result.trim()'},
       });
       await services.books.importSources([caution]);
+      await services.books.store.saveSubscription(
+        BookSourceSubscription(LegadoPackage.curated.url(), 1, 1),
+      );
       await tester.pumpWidget(
         MaterialApp(
           home: BookSourcesPage(services: services, kind: BookKind.text),
@@ -232,6 +236,11 @@ void main() {
       await tester.tap(find.text('从 GitHub 加载书源、订阅和朗读'));
       await tester.pumpAndSettle();
       expect(find.text('XIU2 精品书源'), findsOneWidget);
+      expect(find.text('通过所选地址刷新一次，保留原订阅链接'), findsOneWidget);
+      await tester.tap(find.text('通过作者的 GitHub Pages 加载'));
+      await tester.pumpAndSettle();
+      expect(find.text('已订阅 · 点击刷新'), findsOneWidget);
+      expect(find.text('raw.githubusercontent.com'), findsOneWidget);
       for (final (tab, label) in [('订阅源', '阅读 APP 源目录'), ('在线朗读', '三舞313')]) {
         await tester.ensureVisible(find.text(tab).last);
         await tester.tap(find.text(tab).last);

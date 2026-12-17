@@ -695,10 +695,12 @@ final class BooksRepository {
     String address,
     CancellationToken token, {
     BookKind kind = BookKind.text,
+    bool refreshAlternate = false,
   }) => _withModuleRequest(
     kind,
     token,
-    (active) => _subscribe(address, active, kind),
+    (active) =>
+        _subscribe(address, active, kind, refreshAlternate: refreshAlternate),
   );
 
   Future<List<BookSourceSubscription>> subscriptions() async {

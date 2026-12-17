@@ -36,6 +36,14 @@ enum LegadoPackage {
           '/aoaostar/legado/release/sources/$id.json',
         );
 
+  // Only the two published locations of this exact package are aliases.
+  // A voice collection is installed separately from book subscriptions.
+  static Uri? alternateSubscription(Uri uri) {
+    final file = match(uri);
+    if (file == null || file.kind == LegadoPackageKind.speech) return null;
+    return file.url(pages: uri == file.url());
+  }
+
   static LegadoPackage? match(Uri uri) => values
       .where((entry) => entry.url() == uri || entry.url(pages: true) == uri)
       .firstOrNull;

@@ -4,6 +4,7 @@ import '../../../core/network/cancellation_token.dart';
 import '../../../core/network/document_client.dart';
 import '../../sources/domain/video_source.dart';
 import '../domain/book.dart';
+import '../domain/legado_packages.dart';
 
 const maxBookSourceBytes = 64 * 1024 * 1024;
 
@@ -116,6 +117,7 @@ final class BookSourceDocuments {
   }
 
   bool _allowed(Uri origin, Uri target) {
+    if (LegadoPackage.match(origin) != null) return origin == target;
     if (origin.host == target.host) return true;
     if (origin.host == 'www.yckceo.com' &&
         _repositoryDownload.hasMatch(origin.path) &&

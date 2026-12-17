@@ -79,22 +79,45 @@ extension _BookRepositorySourceChanges on BooksRepository {
   Future<({BookSourceImport parsed, BookImportChanges changes})> _subscribe(
     String address,
     CancellationToken token,
-    BookKind kind,
-  ) async {
+    BookKind kind, {
+    required bool refreshAlternate,
+  }) async {
     _requireSubscriptionAccess();
     final uri = bookSourceLink(address);
-    final id = bookSubscriptionId(uri);
-    if (!_refreshingSubscriptions.add(id)) {
+    final file = kind == BookKind.text ? LegadoPackage.match(uri) : null;
+    // Use the location explicitly selected by the user for this request
+    // only. Keep ownership, refresh lock and bookmark on the original URL.
+    final owner = refreshAlternate
+        ? LegadoPackage.alternateSubscription(uri)
+        : uri;
+    if (owner == null || (refreshAlternate && file == null)) {
+      throw const FormatException('仅内置书源和订阅源支持切换下载地址刷新');
+    }
+    final id = bookSubscriptionId(owner);
+    final locks = {id, if (refreshAlternate) bookSubscriptionId(uri)};
+    if (locks.any(_refreshingSubscriptions.contains)) {
       throw const FormatException('此订阅正在刷新');
     }
+    _refreshingSubscriptions.addAll(locks);
     try {
+      Future<void> checkOwner() async {
+        if (!refreshAlternate) return;
+        final links = await subscriptions();
+        token.check();
+        _requireSubscriptionAccess();
+        if (!links.any((link) => link.url == owner) ||
+            links.any((link) => link.url == uri)) {
+          throw const FormatException('订阅已发生变化，请重新选择');
+        }
+      }
+
+      await checkOwner();
       final input = await BookSourceDocuments(client.network, (host) {
         _requireSubscriptionAccess();
         return policy.textAllowed(host) &&
             !(policy.filterAdult && knownAdultHost(host));
       }).load(uri, token);
       token.check();
-      final file = kind == BookKind.text ? LegadoPackage.match(uri) : null;
       final all = await parseBookSourcesOffThread(
         input,
         stageSearchSites: kind == BookKind.text,
@@ -104,14 +127,15 @@ extension _BookRepositorySourceChanges on BooksRepository {
       if (parsed.sources.isEmpty) {
         throw FormatException('没有可导入来源${parsed.issueSummary}');
       }
+      await checkOwner();
       final changes = await importSources(
         parsed.sources,
-        subscription: uri,
+        subscription: owner,
         token: token,
       );
       return (parsed: parsed, changes: changes);
     } finally {
-      _refreshingSubscriptions.remove(id);
+      _refreshingSubscriptions.removeAll(locks);
     }
   }
 

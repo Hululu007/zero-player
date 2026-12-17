@@ -78,6 +78,19 @@ void main() {
     for (final file in LegadoPackage.values) {
       expect(LegadoPackage.match(file.url()), file);
       expect(LegadoPackage.match(file.url(pages: true)), file);
+      final voice = file.kind == LegadoPackageKind.speech;
+      expect(
+        LegadoPackage.alternateSubscription(file.url()),
+        voice ? null : file.url(pages: true),
+      );
+      expect(
+        LegadoPackage.alternateSubscription(file.url(pages: true)),
+        voice ? null : file.url(),
+      );
+      expect(
+        LegadoPackage.alternateSubscription(file.url().replace(query: 'v=1')),
+        isNull,
+      );
       expect(
         LegadoPackage.match(file.url().replace(host: 'mirror.example')),
         isNull,
@@ -207,6 +220,21 @@ void _subscriptionTests() {
                 final repo = services.books;
                 final token = CancellationToken();
                 final link = LegadoPackage.curated.url().toString();
+                final alternate = LegadoPackage.curated.url(pages: true);
+                Future<void> cannotRefresh(Uri uri) async {
+                  final before = server.requests.length;
+                  await expectLater(
+                    repo.subscribe(
+                      uri.toString(),
+                      token,
+                      refreshAlternate: true,
+                    ),
+                    throwsFormatException,
+                  );
+                  expect(server.requests, hasLength(before));
+                }
+
+                await cannotRefresh(alternate);
                 final batch = await repo.subscribe(link, token);
                 expect(batch.parsed.sources, hasLength(1));
                 expect(batch.changes.added, 1);
@@ -222,8 +250,26 @@ void _subscriptionTests() {
                   'favorite': true,
                 });
                 version = 2;
-                expect((await repo.subscribe(link, token)).changes.updated, 1);
-                expect((await repo.subscriptions()).single.count, 1);
+                await cannotRefresh(LegadoPackage.ice.url(pages: true));
+                await cannotRefresh(LegadoPackage.sanwuTts.url(pages: true));
+                await cannotRefresh(alternate.replace(host: 'other.example'));
+                await cannotRefresh(alternate.replace(query: 'v=1'));
+                final swapped = await repo.subscribe(
+                  alternate.toString(),
+                  token,
+                  refreshAlternate: true,
+                );
+                expect(swapped.changes.updated, 1);
+                expect(server.requests.last, alternate);
+                final savedLink = (await repo.subscriptions()).single;
+                expect(savedLink.url.toString(), link);
+                expect(savedLink.count, 1);
+                final refreshed = (await repo.sources(
+                  BookKind.text,
+                )).singleWhere((e) => e.source.id == source.id);
+                expect(refreshed.subscriptionId, savedLink.id);
+                expect(refreshed.favorite, isTrue);
+                expect(refreshed.source.name, '样本2');
                 final result = await repo.find(
                   BookKind.text,
                   '春',
@@ -324,7 +370,11 @@ void _subscriptionTests() {
                 await services.close();
               }
             },
-            extraHosts: {'raw.githubusercontent.com', 'voice.example'},
+            extraHosts: {
+              'raw.githubusercontent.com',
+              'legado.aoaostar.com',
+              'voice.example',
+            },
             respond: (request) async {
               final response = request.response;
               final path = request.uri.path;

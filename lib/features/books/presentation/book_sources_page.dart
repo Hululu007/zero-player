@@ -453,20 +453,22 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
     }
   }, protected: true);
 
-  Future<void> _subscribe(String address) => _run(() async {
-    final token = _token = CancellationToken();
-    setStateIfMounted(() {});
-    try {
-      final result = await _services.books.subscribe(
-        address,
-        token,
-        kind: widget.kind,
-      );
-      _importNotice(result.parsed, result.changes);
-    } finally {
-      setStateIfMounted(() => _token = null);
-    }
-  }, protected: true);
+  Future<void> _subscribe(String address, {bool refreshAlternate = false}) =>
+      _run(() async {
+        final token = _token = CancellationToken();
+        setStateIfMounted(() {});
+        try {
+          final result = await _services.books.subscribe(
+            address,
+            token,
+            kind: widget.kind,
+            refreshAlternate: refreshAlternate,
+          );
+          _importNotice(result.parsed, result.changes);
+        } finally {
+          setStateIfMounted(() => _token = null);
+        }
+      }, protected: true);
 
   void _importNotice(BookSourceImport parsed, BookImportChanges changes) {
     _notice(

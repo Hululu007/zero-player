@@ -47,8 +47,26 @@ extension _GitHubBookSources on _BookSourcesPageState {
 
   Future<void> _github() async {
     final voices = await OnlineBookVoices(_services.books).installed();
+    final saved = (await _services.books.subscriptions())
+        .map((e) => e.url)
+        .toSet();
     if (!mounted) return;
     var pages = true;
+    bool updatesAlternate(Uri uri) =>
+        !saved.contains(uri) &&
+        saved.contains(LegadoPackage.alternateSubscription(uri));
+    Widget? packageNote(LegadoPackage file) {
+      if (voices.containsKey(file)) {
+        return Text('已加载 ${voices[file]!.length} 个音色 · 点击更新');
+      }
+      final target = file.url(pages: pages);
+      if (saved.contains(target)) return const Text('已订阅 · 点击刷新');
+      if (updatesAlternate(target)) {
+        return const Text('通过所选地址刷新一次，保留原订阅链接');
+      }
+      return null;
+    }
+
     final selected = await showDialog<_PackageSelection>(
       context: context,
       builder: (dialog) => StatefulBuilder(
@@ -105,11 +123,7 @@ extension _GitHubBookSources on _BookSourcesPageState {
                                 ListTile(
                                   contentPadding: EdgeInsets.zero,
                                   title: Text(file.name),
-                                  subtitle: voices.containsKey(file)
-                                      ? Text(
-                                          '已加载 ${voices[file]!.length} 个音色 · 点击更新',
-                                        )
-                                      : null,
+                                  subtitle: packageNote(file),
                                   trailing: voices.containsKey(file)
                                       ? IconButton(
                                           tooltip: '移除音色合集',
@@ -154,7 +168,7 @@ extension _GitHubBookSources on _BookSourcesPageState {
     final file = selected.file;
     final uri = file.url(pages: selected.pages);
     if (file.kind != LegadoPackageKind.speech) {
-      await _subscribe(uri.toString());
+      await _subscribe(uri.toString(), refreshAlternate: updatesAlternate(uri));
     } else if (selected.remove) {
       await _run(() async {
         await OnlineBookVoices(_services.books).remove(file);
