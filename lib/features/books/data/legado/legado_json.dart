@@ -77,9 +77,37 @@ final class LegadoJsonPaths {
     }
   }
 
-  Iterable<Object?> read(String rule, Object? data, int limit) {
+  _Query _query(String rule) {
     final query = _compiled[rule] ?? _compile(rule);
     if (rule.length <= 1024 && _compiled.length < 96) _compiled[rule] = query;
+    return query;
+  }
+
+  // Jayway read() preserves a selected array, even when it has a single
+  // member. Wildcards, filters, unions and recursive paths also return lists.
+  static final _segments = RegExp(
+    r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|(\.\.|[*?:,])""",
+  );
+
+  Object? readObject(String rule, Object? data, int limit) {
+    final query = _query(rule);
+    if (query.method != null) {
+      final values = read(rule, data, limit);
+      return query.method == 'keys' ? values.toList() : values.firstOrNull;
+    }
+    final matches = query.path.readValues(data).take(limit + 1).toList();
+    final plural = _segments
+        .allMatches(rule.replaceFirst(_prefix, ''))
+        .any((m) => m[1] != null);
+    final result = plural || matches.length > 1 ? matches : matches.firstOrNull;
+    if (result is List && result.length > limit) {
+      throw const FormatException('Legado 脚本 JSON 列表过长');
+    }
+    return result;
+  }
+
+  Iterable<Object?> read(String rule, Object? data, int limit) {
+    final query = _query(rule);
     final matches = query.path.readValues(data).take(limit);
     if (query.method == null) {
       return matches.expand((v) => v is List ? v : [v]).take(limit);

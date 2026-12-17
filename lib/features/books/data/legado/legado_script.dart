@@ -51,7 +51,7 @@ final class LegadoNeedsDocument implements Exception {
 
 const _bridge =
     r'''
-var __zpLegadoBindings, org, chapters;
+var __zpLegadoBindings, org;
 const java = (() => {
   // Keep the native channel private. Only JSON values from the allow-listed
   // helpers cross it, even if a rule redefines JSON.stringify.
@@ -126,7 +126,7 @@ const java = (() => {
       set:value=>request('bookState','intro',value == null ? null : String(value))
     });
   }
-  const inputOf = input => typeof input === 'boolean' ? current : input;
+  const inputOf = input => typeof input === 'boolean' || input == null ? current : input;
   const getElements = (rule, input=current) =>
     revive(request('elements',String(rule),inputOf(input)));
   const node = (input, key) => request('node', key, input);
@@ -178,7 +178,9 @@ const java = (() => {
   const batch = typeof __zpBatch !== 'undefined' && __zpBatch === true && Array.isArray(result);
   let cacheContent;
   if (batch) {
-    chapters = result;
+    // Only batch scripts receive this binding. Ordinary catalog scripts
+    // commonly declare their own lexical "chapters" variable.
+    const chapters = globalThis.chapters = result;
     const members = new Map();
     chapters.forEach((item, i) => {
       members.set(item,i);
@@ -264,10 +266,14 @@ const java = (() => {
     webView: (html,url,js,cacheFirst=false) =>
       request('webView',String(url??''),[String(html??''),String(js??''),!!cacheFirst]),
     ajax: url => request('ajax', String(Array.isArray(url) ? url[0] : url)),
-    getString: (rule, input = current) => request('string', String(rule), inputOf(input)),
-    getStringList: (rule, input = current) => list(request('list', String(rule), inputOf(input))),
+    getString: (rule, input, isUrl=false) =>
+      request(isUrl ? 'stringUrl' : input === false ? 'stringRaw' : 'string',
+        String(rule ?? ''), inputOf(input)),
+    getStringList: (rule, input, isUrl=false) =>
+      list(request(isUrl ? 'listUrl' : 'list', String(rule ?? ''), inputOf(input))),
     getElements,
-    getElement: (rule,input=current) => getElements(rule,input).first() ?? null,
+    getElement: (rule,input=current) =>
+      revive(request('element',String(rule ?? ''),inputOf(input))),
     setContent: value => {current=value;return java;},
     getContent: () => current === original ? revive(request('row','',null)) : current,
     getSource: () => source,
@@ -524,7 +530,11 @@ Object? _result(
     'parse' ||
     'node' ||
     'string' ||
+    'stringRaw' ||
+    'stringUrl' ||
     'list' ||
+    'listUrl' ||
+    'element' ||
     'elements' when request.length == 3 => select(method, value, request[2]),
     'plainText' => plainBookText(parseBookHtml(value)),
     'hexEncode' =>

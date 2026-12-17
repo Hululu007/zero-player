@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:html/dom.dart' as dom;
+import 'package:html/parser.dart' as html;
 
 import '../../domain/book.dart';
 import '../../domain/legado_source.dart';
@@ -433,14 +434,63 @@ final class LegadoRules {
       }
       return nodes.read(rule, target);
     }
-    return switch (method) {
-      'string' => budget.convert(field(rule, target)),
-      'list' => [
-        for (final item in _evaluate(rule, target, list: false).take(listLimit))
-          _scriptText(item, budget),
-      ],
-      _ => nodes.encode(elements(rule, target)),
-    };
+    if (source.kind != BookKind.text) {
+      return switch (method) {
+        'string' ||
+        'stringRaw' ||
+        'stringUrl' => budget.convert(field(rule, target)),
+        'list' || 'listUrl' => [
+          for (final item in _evaluate(
+            rule,
+            target,
+            list: false,
+          ).take(listLimit))
+            _scriptText(item, budget),
+        ],
+        'element' => nodes.encode(elements(rule, target).firstOrNull),
+        _ => nodes.encode(elements(rule, target)),
+      };
+    }
+    if (method == 'element') {
+      final selector = rule.trim();
+      if (selector.isEmpty) return null;
+      if ((target is Map || target is List) &&
+          !selector.startsWith(':') &&
+          !selector.contains('##') &&
+          !selector.contains('||') &&
+          !selector.contains('&&') &&
+          !selector.contains('%%')) {
+        return nodes.encode(_paths.readObject(selector, target, listLimit));
+      }
+      final selected = elements(rule, target);
+      if (selector.startsWith(':')) return nodes.encode(selected.firstOrNull);
+      return nodes.encode(selected);
+    }
+    if (method == 'elements') return nodes.encode(elements(rule, target));
+    final asList = method == 'list' || method == 'listUrl';
+    final selected = _evaluate(rule, target, list: false, stringList: asList);
+    final items = BookChapterPages.checkedNodes(
+      selected,
+    ).map((item) => _scriptText(item, budget));
+    if (asList) {
+      if (method == 'list') return items.toList();
+      return {
+        for (final item in items)
+          if (item.isNotEmpty) source.resolve(uri, item).toString(),
+      }.toList();
+    }
+
+    // AnalyzeRule.getString(rule, false) suppresses the final HTML entity
+    // pass. The string can be an entire chapter, so avoid field's label cap.
+    final asUrl = method == 'stringUrl';
+    var text = asUrl ? items.firstOrNull ?? '' : items.join('\n');
+    if (method != 'stringRaw' && text.contains('&')) {
+      text = html.parseFragment(text.replaceAll('<', '&lt;')).text ?? '';
+    }
+    if (!asUrl) return text;
+    return text.trim().isEmpty
+        ? uri.toString()
+        : source.resolve(uri, text).toString();
   }
 
   Iterable<Object?> _evaluate(
