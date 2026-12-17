@@ -52,6 +52,8 @@ final class LegadoNeedsDocument implements Exception {
       ? '\x00$mode:$address'
       : address;
   String get metadata => '\x00meta:$key';
+  String get skipped => '\x00skipped:$address';
+  static const listBudget = '\x00listBudget';
 }
 
 const _bridge =

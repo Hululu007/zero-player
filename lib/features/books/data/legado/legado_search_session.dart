@@ -297,6 +297,12 @@ String? _visible(BookSource source, Uri? uri, bool Function(Uri) approved) {
   return uri.toString();
 }
 
+bool legadoPublicPage(
+  BookSource source,
+  Uri uri,
+  bool Function(Uri) approved,
+) => _visible(source, uri, approved) != null;
+
 Uri? legadoResponseLocation(
   BookSource source,
   Document document,

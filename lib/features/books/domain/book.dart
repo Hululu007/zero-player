@@ -394,6 +394,7 @@ final class BookSource {
           legado?.readsResponses == true ||
           legado?.asksBrowser == true ||
           legado?.walksCatalog == true ||
+          legado?.listRequests.isNotEmpty == true ||
           legado?.usesBookState == true ||
           legado?.usesCache == true ||
           legado?.usesExploreChoices == true ||

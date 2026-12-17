@@ -512,9 +512,13 @@ final class _LegadoEvaluation {
           : const LegadoPage();
     }
     final result = <String, Book>{};
-    for (final row in evaluator.rows(rows)) {
+    if (source.kind == BookKind.text &&
+        source.legado!.listRequests.contains(prefix)) {
+      _rowRequests = <String>{};
+    }
+    void collect(Object? row) {
       final name = bookLabel(_field('${prefix}Title', row));
-      if (name.isEmpty) continue;
+      if (name.isEmpty) return;
       final fields = _bookFields(prefix, row, name);
       final linkRule = '${prefix}Link';
       final declared = (rules[linkRule] ?? '').isNotEmpty;
@@ -524,7 +528,7 @@ final class _LegadoEvaluation {
         // Do not turn unrelated list rows or a search-only host into a book.
         final textSearch = !job.discovery && source.kind == BookKind.text;
         if (externalSearch || (textSearch ? rows.length != 1 : declared)) {
-          continue;
+          return;
         }
         link = job.address.isEmpty ? '${job.uri}' : job.address;
       }
@@ -534,7 +538,7 @@ final class _LegadoEvaluation {
         link,
         base: externalSearch ? source.endpoint : null,
       );
-      if (request == null) continue;
+      if (request == null) return;
       result.putIfAbsent(
         request.targetKey,
         () => Book(
@@ -556,6 +560,21 @@ final class _LegadoEvaluation {
         ),
       );
     }
+
+    for (final row in evaluator.rows(rows)) {
+      try {
+        collect(row);
+      } on LegadoNeedsDocument catch (pending) {
+        // Title or link depends on a missing document. A failed lookup
+        // cannot create a book pointing back to the search endpoint.
+        if (!_requestRow(pending)) rethrow;
+      }
+    }
+    final lookups = _rowRequests;
+    _rowRequests = null;
+    if (lookups != null && lookups.isNotEmpty) {
+      throw LegadoNeedsDocument(lookups.first, 'list', lookups.toList());
+    }
     return LegadoPage(
       books: selector.startsWith('-')
           ? result.values.toList().reversed.toList()
@@ -569,6 +588,27 @@ final class _LegadoEvaluation {
           ? evaluator.snapshot()
           : const {},
     );
+  }
+
+  Set<String>? _rowRequests;
+
+  // Collect a page in one pass. Replaying one row at a time both exhausts
+  // the generic script limit and reevaluates all earlier rows repeatedly.
+  bool _requestRow(LegadoNeedsDocument pending) {
+    final queue = _rowRequests;
+    if (queue == null || pending.mode != 'ajax' || pending.batch.isNotEmpty) {
+      return false;
+    }
+    final address = pending.address;
+    final budget =
+        int.tryParse(job.documents[LegadoNeedsDocument.listBudget] ?? '') ?? 0;
+    if (address.isNotEmpty &&
+        address.length <= 4096 &&
+        queue.length < budget &&
+        !job.documents.containsKey(pending.skipped)) {
+      queue.add(address);
+    }
+    return true;
   }
 
   // The book URL is evaluated last in Legado. For example, an author
@@ -674,6 +714,9 @@ final class _LegadoEvaluation {
         if (remaining <= 0) break;
       }
       return List.unmodifiable(labels);
+    } on LegadoNeedsDocument catch (pending) {
+      if (!_requestRow(pending)) rethrow;
+      return const [];
     } on FormatException {
       return const [];
     }
@@ -1202,6 +1245,9 @@ final class _LegadoEvaluation {
   }) {
     try {
       return _field(name, value, long: long, single: single);
+    } on LegadoNeedsDocument catch (pending) {
+      if (!_requestRow(pending)) rethrow;
+      return '';
     } on FormatException {
       return '';
     }

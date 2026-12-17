@@ -1085,6 +1085,18 @@ final class LegadoBookClient {
         final zip = zipApproved();
         final fonts = fontsApproved();
         checkUrlScripts();
+        if (job.operation == LegadoOperation.books &&
+            job.source.kind == BookKind.text &&
+            job.source.legado!.listRequests.isNotEmpty) {
+          final enabled =
+              attempt < 3 &&
+              allowDiscoveryNetworkExpansion &&
+              job.uri.origin == job.source.endpoint.origin &&
+              allowPage?.call(job.source, job.uri) == true;
+          documents[LegadoNeedsDocument.listBudget] = enabled
+              ? batch.remaining.toString()
+              : '0';
+        }
         final page = await runLegadoJob(
           job.withDocuments(documents),
           token,
@@ -1179,7 +1191,10 @@ final class LegadoBookClient {
             documents,
             token,
             catalogStep: step,
-            approved: step
+            listDetails: pending.mode == 'list',
+            approved: pending.mode == 'list'
+                ? (target) => _allowListDetail(job.source, target)
+                : step
                 ? (target) =>
                       target.scheme == 'https' &&
                       target.origin == job.source.endpoint.origin &&

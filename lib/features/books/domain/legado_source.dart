@@ -349,6 +349,18 @@ final class LegadoSource {
       r'\binfoMap\b|\b(?:java|source)\s*\.\s*refreshExplore\s*\(',
     ).hasMatch,
   );
+  // Fields run once per result. The selector for the whole page and the
+  // next-page rule have their own request path and must not grant this one.
+  static final _rowField = RegExp(
+    r'^(search|explore)(?:Title|Link|Author|Cover|Category|Description|Latest|WordCount|Updated|Rank)$',
+  );
+  static final _rowAjax = RegExp(r'\bjava\s*\.\s*ajax\s*\(');
+  late final Set<String> listRequests = Set.unmodifiable({
+    for (final field in rules.entries)
+      if (_rowField.hasMatch(field.key) && _rowAjax.hasMatch(field.value))
+        field.key.startsWith('search') ? 'search' : 'explore',
+  });
+
   late final bool walksCatalog = () {
     final rule = rules['chapters'] ?? '';
     return RegExp(r'\bjava\s*\.\s*ajax\s*\(').hasMatch(rule) &&
@@ -460,6 +472,9 @@ final class LegadoSource {
     }
     if (usesExploreChoices) {
       yield '书源可在本机记住发现页的筛选选项，切换后会重新加载分类';
+    }
+    if (listRequests.isNotEmpty) {
+      yield '搜索或发现时，脚本会逐本访问本站公开页面，补充作者、最新章节等信息。每页最多读取 20 个地址，同时最多 3 个，合计最多 3 MB';
     }
     if (walksCatalog) {
       yield '目录脚本可按顺序读取本站公开页面。每次解析最多请求 12 页，合计不超过 3 MB';

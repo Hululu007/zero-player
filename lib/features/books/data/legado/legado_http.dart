@@ -185,7 +185,23 @@ extension _LegadoHttp on LegadoBookClient {
     );
   }
 
-  void _checkFormTarget(Uri target) {
+  bool _allowListDetail(BookSource source, Uri uri) {
+    if (!legadoPublicPage(
+      source,
+      uri,
+      (target) => allowPage?.call(source, target) == true,
+    )) {
+      return false;
+    }
+    try {
+      _checkPublicTarget(uri);
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  void _checkPublicTarget(Uri target) {
     if (LegadoDownloads._unsafe.hasMatch(Uri.decodeComponent(target.path)) ||
         target.queryParametersAll.entries.any(
           (e) =>
@@ -209,7 +225,7 @@ extension _LegadoHttp on LegadoBookClient {
       throw const FormatException('脚本提交表单仅限已确认的搜索入口');
     }
     bool allowed(Uri uri) {
-      _checkFormTarget(uri);
+      _checkPublicTarget(uri);
       return approved(uri);
     }
 
@@ -256,7 +272,7 @@ extension _LegadoHttp on LegadoBookClient {
     search.authorize?.call(source);
     final target = legadoResponseLocation(source, document, formRedirect);
     if (target == null) throw const FormatException('搜索结果跳转地址不可用');
-    _checkFormTarget(target);
+    _checkPublicTarget(target);
     // Only the approved site's public result URL survives the POST.
     // Never carry the form, request options or headers to a redirect.
     final next = LegadoRequest.parse(
