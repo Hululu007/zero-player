@@ -24,6 +24,66 @@ final _searchFingerprints = Expando<String>();
 String _searchFingerprint(BookSource source) =>
     _searchFingerprints[source] ??= jsonEncode(source.toJson());
 
+extension LegadoExploreSelection on BooksRepository {
+  List<LegadoExploreChoice> exploreChoices(BookSource source) {
+    if (source.kind != BookKind.text ||
+        source.legado?.usesExploreChoices != true) {
+      return const [];
+    }
+    final state = client.scriptMemory?.call(source, null);
+    if (state == null) return const [];
+    bool allowed(String label) =>
+        policy.textAllowed(label) &&
+        bookCategoryAllowed(policy, LegadoCategory(label, '/'));
+    final result = <LegadoExploreChoice>[];
+    for (final choice in state.choices) {
+      if (!allowed(choice.title)) continue;
+      final values = choice.values.where(allowed).toList();
+      if (values.isEmpty) continue;
+      result.add(
+        LegadoExploreChoice(
+          choice.title,
+          List.unmodifiable(values),
+          values.contains(choice.selected) ? choice.selected : '',
+        ),
+      );
+    }
+    return result;
+  }
+
+  Future<void> selectExploreChoice(
+    BookSource source,
+    String title,
+    String value,
+    CancellationToken token,
+  ) async {
+    final lease = _DiscoveryLease(this, source, token);
+    try {
+      lease.check();
+      final state = client.scriptMemory?.call(source, null);
+      void check() {
+        lease.check();
+        if (state == null ||
+            !identical(state, client.scriptMemory?.call(source, null)) ||
+            !exploreChoices(source).any(
+              (choice) =>
+                  choice.title == title && choice.values.contains(value),
+            )) {
+          throw const ContentBlocked('该筛选选项已不可用');
+        }
+      }
+
+      check();
+      await state!.choose(title, value, check);
+      _discoveryCursors.removeWhere(
+        (_, cursor) => cursor.sourceId == source.id,
+      );
+    } finally {
+      lease.dispose();
+    }
+  }
+}
+
 /// Discovery always selects from the current, policy-filtered categories.
 extension _BookRepositoryDiscovery on BooksRepository {
   Future<({List<Book> books, int failed})> _find(

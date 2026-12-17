@@ -112,6 +112,8 @@ final class LegadoPage {
     this.batchContent = const {},
     this.illustrations = const [],
     this.categories = const [],
+    this.choices = const [],
+    this.refreshExplore = false,
     this.matches = false,
     this.lastVolume,
     this.separateToc = false,
@@ -125,6 +127,8 @@ final class LegadoPage {
   final List<Uri> illustrations;
   final Map<String, String> batchContent;
   final List<LegadoCategory> categories;
+  final List<LegadoExploreChoice> choices;
+  final bool refreshExplore;
   final bool matches;
   final String? lastVolume;
   final bool separateToc;
@@ -263,9 +267,7 @@ final class _LegadoEvaluation {
       content: renderLegadoPage(job.uri, job.input, job.web!, job.documents),
     ),
     LegadoOperation.address => _address(),
-    LegadoOperation.discovery => LegadoPage(
-      categories: legadoCategories(evaluator.elements(job.address, job.input)),
-    ),
+    LegadoOperation.discovery => _explore(),
     LegadoOperation.matchBookUrl => _matchBookUrl(),
     LegadoOperation.details => _detailBook(),
     LegadoOperation.downloads => _downloads(),
@@ -292,6 +294,30 @@ final class _LegadoEvaluation {
     LegadoOperation.audio => _audio(),
     LegadoOperation.images => _images(),
   };
+
+  LegadoPage _explore() {
+    final raw = evaluator.elements(job.address, job.input);
+    final cache = source.legado!.usesExploreChoices ? evaluator.cache : null;
+    if (cache == null) return LegadoPage(categories: legadoCategories(raw));
+    final info = cache.info;
+    final choices = <String, LegadoExploreChoice>{};
+    final categories = legadoCategories(
+      raw,
+      onChoice: (item) {
+        if (choices.length >= 16) return;
+        final choice = LegadoExploreChoice.parse(item, info);
+        if (choice != null) choices[choice.title] = choice;
+      },
+    );
+    final defaults = cache.saveChoices({
+      for (final option in choices.values) option.title: option.selected,
+    });
+    return LegadoPage(
+      categories: categories,
+      choices: choices.values.toList(),
+      refreshExplore: defaults || cache.refreshExplore,
+    );
+  }
 
   LegadoPage _matchBookUrl() {
     final expression = RegExp(source.legado!.bookUrlPattern);

@@ -27,6 +27,9 @@ import 'package:zero_player/features/books/data/legado/legado_worker.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 import 'package:zero_player/features/books/domain/legado_web_options.dart';
 import 'package:zero_player/features/books/presentation/book_sources_page.dart';
+import 'package:zero_player/features/books/presentation/book_discovery_view.dart';
+
+import 'package:zero_player/features/supervision/domain/supervision_rules.dart';
 
 import '../test_support/publication_catalogue_fixture.dart';
 import '../test_support/legado_illustration_fixture.dart';
@@ -44,6 +47,7 @@ part 'novel_legado_files.dart';
 part 'novel_legado_page_calls.dart';
 part 'novel_legado_big5.dart';
 part 'novel_legado_cache.dart';
+part 'novel_legado_choices.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -170,6 +174,7 @@ void main() {
   _legadoPageCalls();
   _legadoBig5();
   _legadoCache();
+  _legadoChoices();
   _scriptConnections();
   _scriptCodecs();
   testWidgets(

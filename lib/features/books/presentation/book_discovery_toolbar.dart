@@ -149,6 +149,9 @@ extension _BookDiscoveryToolbar on BookDiscoveryViewState {
   Widget _browseHeader(double gutter, {required bool compact}) {
     final theme = Theme.of(context);
     final source = _source?.source;
+    final choices = source == null
+        ? const <LegadoExploreChoice>[]
+        : widget.repository.exploreChoices(source);
     final status =
         _error != null &&
             (_recommended.isNotEmpty || _results[_sourceId]?.isNotEmpty == true)
@@ -226,10 +229,11 @@ extension _BookDiscoveryToolbar on BookDiscoveryViewState {
               padding: const EdgeInsets.only(top: 6, left: 2),
               child: Text(status, style: theme.textTheme.bodySmall),
             ),
-          if (_categories.any(
-            (item) => bookCategoryAllowed(widget.repository.policy, item),
-          ))
-            _categoryBar(compact: compact),
+          if (choices.isNotEmpty ||
+              _categories.any(
+                (item) => bookCategoryAllowed(widget.repository.policy, item),
+              ))
+            _categoryBar(compact: compact, choices: choices),
           if (_groupId != null)
             Padding(
               padding: const EdgeInsets.only(top: 4),
@@ -282,7 +286,55 @@ extension _BookDiscoveryToolbar on BookDiscoveryViewState {
     ),
   ];
 
-  Widget _categoryBar({required bool compact}) {
+  Future<void> _chooseExplore(LegadoExploreChoice choice) async {
+    final source = _source?.source;
+    if (source == null || _busy) return;
+    final options = [
+      for (final value in choice.values) LegadoCategory(value, ''),
+    ];
+    final picked = await showBookCategoryPicker(
+      context,
+      options,
+      options.where((item) => item.title == choice.selected).firstOrNull,
+      title: choice.title,
+    );
+    if (!mounted ||
+        picked == null ||
+        picked.title == choice.selected ||
+        _busy ||
+        _sourceId != source.id) {
+      return;
+    }
+    _token?.cancel();
+    final token = _token = CancellationToken();
+    _updateToolbar(() => _busy = true);
+    try {
+      await widget.repository.selectExploreChoice(
+        source,
+        choice.title,
+        picked.title,
+        token,
+      );
+      if (!mounted || token.isCancelled || _sourceId != source.id) return;
+      _resetCategories();
+      await _load(preferredChoice: picked.title);
+    } on Exception {
+      if (mounted && !token.isCancelled) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('筛选条件已变化，请刷新后重试')));
+      }
+    } finally {
+      if (mounted && identical(token, _token)) {
+        _updateToolbar(() => _busy = false);
+      }
+    }
+  }
+
+  Widget _categoryBar({
+    required bool compact,
+    required List<LegadoExploreChoice> choices,
+  }) {
     final category = _category;
     final visible = [
       for (final item in _categories)
@@ -299,6 +351,23 @@ extension _BookDiscoveryToolbar on BookDiscoveryViewState {
       selected: item == category,
       onSelected: (_) => _selectCategory(item),
     );
+    Widget item(int index) {
+      if (index >= choices.length) return chip(visible[index - choices.length]);
+      final choice = choices[index];
+      return ActionChip(
+        avatar: const Icon(Icons.tune, size: 18),
+        label: Text(
+          choice.selected.isEmpty
+              ? choice.title
+              : '${choice.title} · ${choice.selected}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        onPressed: _busy ? null : () => _chooseExplore(choice),
+      );
+    }
+
+    final count = choices.length + visible.length;
     return Padding(
       padding: const EdgeInsets.only(top: 8),
       child: compact
@@ -308,16 +377,16 @@ extension _BookDiscoveryToolbar on BookDiscoveryViewState {
               height: 32 + MediaQuery.textScalerOf(context).scale(14),
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
-                itemCount: visible.length,
+                itemCount: count,
                 separatorBuilder: (_, _) => const SizedBox(width: 8),
-                itemBuilder: (_, index) => chip(visible[index]),
+                itemBuilder: (_, index) => item(index),
               ),
             )
           : Wrap(
               spacing: 8,
               runSpacing: 4,
               crossAxisAlignment: WrapCrossAlignment.center,
-              children: [for (final item in visible) chip(item)],
+              children: List.generate(count, item),
             ),
     );
   }

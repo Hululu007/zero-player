@@ -206,6 +206,8 @@ const java = (() => {
     legadoCodecBridge +
     r'''),
     ...(batch ? {cacheContent} : {}),
+    refreshExplore: ()=>request('explore','refresh',null),
+    saveExplore: value=>request('explore','save',value),
     cache: Object.freeze({
       get: (key,onlyDisk=false) => request('cache','get',[String(key),!!onlyDisk]),
       getInt: key=>request('cache','getInt',[String(key)]),
@@ -289,6 +291,11 @@ const java = (() => {
 const cookie = Object.freeze({removeCookie: () => ''});
 source.key = source.bookSourceUrl;
 const cache = java.cache;
+const infoMap = typeof __zpInfo === 'object'
+  ? Object.defineProperty(Object.assign(Object.create(null),__zpInfo),'save',
+      {value:()=>java.saveExplore(infoMap),enumerable:false})
+  : undefined;
+source.refreshExplore = java.refreshExplore;
 source.getVariable = java.sourceRead;
 source.setVariable = java.sourceWrite;
 source.getKey = () => source.bookSourceUrl;
@@ -476,6 +483,7 @@ Object? _result(
   return switch (method) {
     'ajax' => documents[value] ?? (throw LegadoNeedsDocument(value)),
     'codec' ||
+    'explore' ||
     'cache' ||
     'sourceRead' ||
     'sourceWrite' ||

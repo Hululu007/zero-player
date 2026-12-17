@@ -3,17 +3,25 @@ import '../../domain/legado_source.dart';
 import 'legado_request.dart';
 import 'legado_rule_tokens.dart';
 
-List<LegadoCategory> legadoCategories(Object? raw) => _categories(
+List<LegadoCategory> legadoCategories(
+  Object? raw, {
+  void Function(Map)? onChoice,
+}) => _categories(
   raw,
   0,
+  onChoice,
 ).where((item) => item.address.isNotEmpty).take(512).toList();
 
-Iterable<LegadoCategory> _categories(Object? raw, int depth) sync* {
+Iterable<LegadoCategory> _categories(
+  Object? raw,
+  int depth,
+  void Function(Map)? onChoice,
+) sync* {
   if (depth > 4) return;
   if (raw is List) {
     var group = '';
     for (final item in raw) {
-      for (final category in _categories(item, depth + 1)) {
+      for (final category in _categories(item, depth + 1, onChoice)) {
         if (category.address.isEmpty) {
           group = category.title;
         } else {
@@ -28,7 +36,14 @@ Iterable<LegadoCategory> _categories(Object? raw, int depth) sync* {
     return;
   }
   if (raw is Map) {
-    final url = raw['url'];
+    if (onChoice != null &&
+        raw['type'] != null &&
+        (raw['chars'] != null || raw['action'] != null)) {
+      onChoice(raw);
+      return;
+    }
+    final url =
+        raw['url'] ?? (onChoice != null && raw.containsKey('url') ? '' : null);
     if (url is String) {
       yield LegadoCategory(
         bookLabel(raw['title'] ?? raw['name']),
@@ -47,7 +62,7 @@ Iterable<LegadoCategory> _categories(Object? raw, int depth) sync* {
     } on FormatException {
       return;
     }
-    yield* _categories(decoded, depth + 1);
+    yield* _categories(decoded, depth + 1, onChoice);
     return;
   }
   if (legadoScriptMarker.matchAsPrefix(text) != null) {

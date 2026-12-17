@@ -9,6 +9,7 @@ import 'package:zero_player/features/books/data/book_legado_cache.dart';
 import 'package:zero_player/features/books/data/book_site_revision.dart';
 import 'package:zero_player/features/books/data/legado/legado_cache.dart';
 import 'package:zero_player/features/books/domain/book.dart';
+import 'package:zero_player/features/books/domain/legado_source.dart';
 
 BookSource _source({String name = '书源', String? code}) =>
     parseBookSourceRecord({
@@ -20,6 +21,53 @@ BookSource _source({String name = '书源', String? code}) =>
     });
 
 void main() {
+  test('discovery choices accept a finite list and refresh-only actions', () {
+    const select = {
+      'title': '分类',
+      'type': 'select',
+      'chars': ['甲', '乙', '乙', '\u202e丙'],
+      'default': '乙',
+      'action': 'java.refreshExplore();',
+    };
+    final initial = LegadoExploreChoice.parse(select, {'分类': '丙'})!;
+    expect(initial.values, ['甲', '乙']);
+    expect(initial.selected, '乙');
+    expect(LegadoExploreChoice.parse(select, {'分类': '甲'})!.selected, '甲');
+    expect(
+      LegadoExploreChoice.parse({...select, 'title': 'constructor'}, {}),
+      isNull,
+    );
+    expect(
+      LegadoExploreChoice.parse({
+        ...select,
+        'action': 'java.refreshExplore();run()',
+      }, {}),
+      isNull,
+    );
+  });
+  test(
+    'saved selections have their own namespace and bounded history',
+    () async {
+      final cache = LegadoCache();
+      final frame = await cache.begin();
+      frame.invoke('put', ['类别', '存储', 0]);
+      expect(
+        frame.saveChoices({'类别': '初始', 'save': '覆盖', '__proto__': '覆盖'}),
+        isTrue,
+      );
+      expect(frame.saveChoices({'类别': '初始'}), isFalse);
+      expect(frame.info, {'类别': '初始'});
+      for (var i = 0; i < 28; i++) {
+        frame.saveChoices({...frame.info, '榜$i': '选项'});
+      }
+      await cache.commit(frame, () {});
+      final after = await cache.begin();
+      expect(after.info, hasLength(24));
+      expect(after.info['榜27'], '选项');
+      expect(after.info.containsKey('类别'), isFalse);
+      expect(after.invoke('get', ['类别']), '存储');
+    },
+  );
   test('cache calls need review and property aliases do not grant it', () {
     final source = _source();
     expect(source.needsScriptReview, isTrue);
@@ -111,6 +159,7 @@ void main() {
       ]);
       old.invoke('putFile', ['../not-a-path', '小说', 0]);
       old.invoke('put', ['plain', 'data', 0]);
+      old.saveChoices({'分类': '推荐'});
       await first.commit(old, () {});
       final saved = await db.rows(
         "SELECT key,value FROM app_meta WHERE key GLOB 'legado_cache_v1:*'",
@@ -118,6 +167,7 @@ void main() {
       expect(saved, hasLength(1));
       expect(jsonEncode(saved), isNot(contains('secret-value')));
       final restored = await open().begin();
+      expect(restored.info, {'分类': '推荐'});
       expect(restored.invoke('getFromMemory', ['ephemeral']), isNull);
       expect(restored.invoke('getFile', ['../not-a-path']), '小说');
       expect(restored.invoke('get', ['plain']), 'data');

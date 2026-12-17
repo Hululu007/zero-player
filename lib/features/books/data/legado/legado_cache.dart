@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../../domain/legado_source.dart';
+
 abstract interface class LegadoCacheStorage {
   Future<String?> load();
   Future<void> save(String data, void Function() check);
@@ -25,6 +27,12 @@ final class LegadoCacheFrame {
       entry.deadline != 0 && entry.deadline <= now;
 
   static void _trim(Map<String, _Entry> data) {
+    final options = data.keys.where((k) => k.startsWith('i')).toList();
+    for (final key in options.take(
+      options.length > 24 ? options.length - 24 : 0,
+    )) {
+      data.remove(key);
+    }
     var length = data.values.fold(0, (sum, entry) => sum + entry.json.length);
     while (data.length > _maxEntries || length > _maxChars) {
       length -= data.remove(data.keys.first)!.json.length;
@@ -55,6 +63,39 @@ final class LegadoCacheFrame {
     }
     final value = _read('s$key');
     return value is String ? value : null;
+  }
+
+  bool refreshExplore = false;
+
+  Map<String, String> get info => {
+    for (final key in _data.keys)
+      if (key.startsWith('i') &&
+          LegadoExploreChoice.text(key.substring(1)) != null)
+        if (_read(key) case String value)
+          if (LegadoExploreChoice.text(value) != null) key.substring(1): value,
+  };
+
+  bool saveChoices(Object? raw) {
+    if (raw is! Map || raw.length > 40) throw const FormatException('发现筛选项过多');
+    var changed = false;
+    for (final pair in raw.entries) {
+      final title = LegadoExploreChoice.text(pair.key);
+      final value = LegadoExploreChoice.text(pair.value);
+      if (title == null ||
+          value == null ||
+          const {
+            'save',
+            '__proto__',
+            'prototype',
+            'constructor',
+          }.contains(title)) {
+        continue;
+      }
+      if (_read('i$title') == value) continue;
+      _replace('i$title', (deadline: 0, json: jsonEncode(value)));
+      changed = true;
+    }
+    return changed;
   }
 
   Object? invoke(String op, Object? args) {
@@ -149,7 +190,7 @@ final class LegadoCache {
       for (final pair in items.entries) {
         final key = pair.key as String;
         if (key.length < 2 ||
-            !'sf'.contains(key[0]) ||
+            !'sfi'.contains(key[0]) ||
             !LegadoCacheFrame._validKey(key.substring(1))) {
           continue;
         }

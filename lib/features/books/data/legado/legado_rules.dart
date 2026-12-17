@@ -276,6 +276,8 @@ final class LegadoRules {
         'result': encode(value),
         '__zpBindings': Map.of(_variables),
         '__zpFields': fields,
+        if (source.legado!.usesExploreChoices && cache != null)
+          '__zpInfo': cache!.info,
         if (batch != null) '__zpBatch': true,
         'baseUrl': uri.toString(),
         'redirectUrl': uri.toString(),
@@ -302,6 +304,15 @@ final class LegadoRules {
       documents: documents,
       select: (method, rule, data) {
         if (method == 'codec') return _codec(rule, data);
+        if (method == 'explore') {
+          final active = cache;
+          if (active == null || !source.legado!.usesExploreChoices) {
+            throw const FormatException('请在书源管理中确认发现页筛选');
+          }
+          if (rule == 'save') active.saveChoices(data);
+          if (rule == 'refresh') active.refreshExplore = true;
+          return null;
+        }
         if (method == 'cache') {
           final active = cache;
           if (active == null || !source.legado!.usesCache) {

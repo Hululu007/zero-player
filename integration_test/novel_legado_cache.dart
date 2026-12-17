@@ -99,7 +99,7 @@ void _legadoCache() {
       );
     },
   );
-  if (Platform.isWindows)
+  if (Platform.isWindows) {
     testWidgets(
       'bundled IDEJIAN latest chapter survives separate catalog request',
       (_) async {
@@ -171,4 +171,5 @@ void _legadoCache() {
         );
       },
     );
+  }
 }

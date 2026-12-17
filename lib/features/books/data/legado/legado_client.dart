@@ -90,41 +90,12 @@ final class LegadoBookClient {
       token.check();
       return parseKuwoCategories(document.legadoText);
     }
-    final categories = <(String, String, String), LegadoCategory>{};
-    Exception? failure;
-    for (final category in spec.categories) {
-      if (denied.contains(category.address)) continue;
-      try {
-        final entries =
-            legadoScriptMarker.matchAsPrefix(category.address) == null
-            ? [category]
-            : (await _run(
-                LegadoJob(
-                  source,
-                  source.endpoint,
-                  LegadoOperation.discovery,
-                  address: category.address,
-                ),
-                token,
-                allowDiscoveryNetworkExpansion: allowDiscoveryNetworkExpansion,
-              )).categories;
-        for (final item in entries) {
-          final grouped = category.group.isEmpty || item.group.isNotEmpty
-              ? item
-              : LegadoCategory(item.title, item.address, group: category.group);
-          categories.putIfAbsent((
-            grouped.group,
-            grouped.title,
-            grouped.address,
-          ), () => grouped);
-        }
-      } on Exception catch (error) {
-        token.check();
-        failure = error;
-      }
-    }
-    if (categories.isEmpty && failure != null) throw failure;
-    return categories.values.toList();
+    return _exploreEntries(
+      source,
+      token,
+      denied,
+      allowDiscoveryNetworkExpansion,
+    );
   }
 
   Future<BookDiscoveryPage> discover(

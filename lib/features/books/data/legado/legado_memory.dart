@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 import '../../domain/book.dart';
+import '../../domain/legado_source.dart';
 import '../book_download_evidence.dart';
 import 'legado_cache.dart';
 
@@ -25,7 +26,10 @@ final class LegadoMemory {
     final state =
         _sources.remove(key) ??
         LegadoSourceMemory(
-          source.legado?.usesCache == true ? storage?.call(source) : null,
+          source.legado?.usesCache == true ||
+                  source.legado?.usesExploreChoices == true
+              ? storage?.call(source)
+              : null,
         );
     if (_sources.length >= 64) _sources.remove(_sources.keys.first);
     return _sources[key] = state;
@@ -36,6 +40,29 @@ final class LegadoSourceMemory {
   LegadoSourceMemory([LegadoCacheStorage? storage])
     : cache = LegadoCache(storage);
   final LegadoCache cache;
+  List<LegadoExploreChoice> choices = const [];
+  int choiceRevision = 0;
+
+  Future<void> choose(String title, String value, void Function() check) async {
+    final revision = choiceRevision;
+    void current() {
+      check();
+      if (revision != choiceRevision ||
+          !choices.any((c) => c.title == title && c.values.contains(value))) {
+        throw const FormatException('筛选条件已变化，请刷新后重试');
+      }
+    }
+
+    current();
+    final frame = await cache.begin();
+    current();
+    frame.saveChoices({title: value});
+    await cache.commit(frame, current);
+    current();
+    choices = const [];
+    choiceRevision++;
+  }
+
   String value = '';
   final _queries = <String, _Query>{};
   final _directories = <String, Uri>{};

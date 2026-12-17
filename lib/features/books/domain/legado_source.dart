@@ -15,6 +15,58 @@ final class LegadoCategory {
       : {'title': title, 'url': address, if (group.isNotEmpty) 'group': group};
 }
 
+/// A finite choice returned by an explore script. No remote action code is
+/// retained or evaluated by the picker.
+final class LegadoExploreChoice {
+  const LegadoExploreChoice(this.title, this.values, this.selected);
+  final String title, selected;
+  final List<String> values;
+
+  static String? text(Object? value) {
+    if (value is! String ||
+        value.isEmpty ||
+        value.length > 80 ||
+        value != value.trim() ||
+        RegExp(r'[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]').hasMatch(value)) {
+      return null;
+    }
+    return value;
+  }
+
+  static LegadoExploreChoice? parse(Map item, Map<String, String> info) {
+    if (!const {'select', 'toggle', 'switch'}.contains(item['type'])) {
+      return null;
+    }
+    final title = text(item['title']);
+    final raw = item['chars'];
+    final action = item['action']?.toString().trim() ?? '';
+    if (title == null ||
+        const {
+          'save',
+          '__proto__',
+          'prototype',
+          'constructor',
+        }.contains(title) ||
+        raw is! List ||
+        raw.isEmpty ||
+        raw.length > 64 ||
+        action.isNotEmpty &&
+            !RegExp(
+              r'^(?:java|source)\s*\.\s*refreshExplore\s*\(\s*\)\s*;?$',
+            ).hasMatch(action)) {
+      return null;
+    }
+    final values = raw.map(text).whereType<String>().toSet();
+    if (values.isEmpty) return null;
+    final selected = [
+      info[title],
+      item['default'],
+      values.first,
+    ].whereType<String>().firstWhere(values.contains);
+    return LegadoExploreChoice(title, List.unmodifiable(values), selected);
+  }
+}
+
 /// The subset of the original source that participates in book and feed requests.
 final class LegadoSource {
   LegadoSource.fromJson(Map data)
@@ -215,6 +267,11 @@ final class LegadoSource {
           r'\bnextChapterUrl\b|\bbook\s*\.\s*(?:tocUrl|getTocUrl)\b',
         ).hasMatch,
       );
+  late final bool usesExploreChoices = [...explore, library].any(
+    RegExp(
+      r'\binfoMap\b|\b(?:java|source)\s*\.\s*refreshExplore\s*\(',
+    ).hasMatch,
+  );
   late final bool usesCache = _code.any(
     RegExp(
       r'\bcache\s*\.\s*(?:put(?:Memory|File)?|get(?:FromMemory|File|Int|Long|Float|Double)?|delete(?:Memory)?)\s*\(',
@@ -263,6 +320,9 @@ final class LegadoSource {
     if (sharesSearch) yield '翻页时会在内存中复用同一次搜索的脚本变量';
     if (readsNavigation) {
       yield '正文脚本可在本次阅读中读取本站目录和下一章的公开地址，用于判断分页边界';
+    }
+    if (usesExploreChoices) {
+      yield '书源可在本机记住发现页的筛选选项，切换后会重新加载分类';
     }
     if (usesCache) {
       yield '书源可在本机缓存搜索、分类和阅读数据。仅此书源可读，停用或替换后失效';

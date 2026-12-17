@@ -365,6 +365,7 @@ final class BookSource {
           legado?.readsResponses == true ||
           legado?.asksBrowser == true ||
           legado?.usesCache == true ||
+          legado?.usesExploreChoices == true ||
           legado?.sharesVariable == true ||
           legado?.readsNavigation == true ||
           legado?.sharesSearch == true);

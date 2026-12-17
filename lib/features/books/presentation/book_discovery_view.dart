@@ -276,7 +276,7 @@ final class BookDiscoveryViewState extends State<BookDiscoveryView> {
     _loadIfReady();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({String? preferredChoice}) async {
     _token?.cancel();
     final token = _token = CancellationToken();
     setState(() {
@@ -317,7 +317,16 @@ final class BookDiscoveryViewState extends State<BookDiscoveryView> {
         setState(() {
           _categorySource = sourceId;
           _categories = categories;
-          _category = categories.firstOrNull;
+          _category = preferredChoice == null
+              ? categories.firstOrNull
+              : categories
+                        .where(
+                          (item) =>
+                              item.title == preferredChoice ||
+                              item.group.contains(preferredChoice),
+                        )
+                        .firstOrNull ??
+                    categories.firstOrNull;
         });
       }
       if (sourceId != null) {
