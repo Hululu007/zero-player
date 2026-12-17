@@ -522,6 +522,7 @@ final class _BookReaderPageState extends State<BookReaderPage>
     BookChapter chapter,
     CancellationToken token,
   ) async {
+    var mixed = <BookChapterSegment>[];
     final result = await _books.withTemporarySourceCertificate(
       widget.book.sourceId,
       _temporaryCertificate,
@@ -530,6 +531,7 @@ final class _BookReaderPageState extends State<BookReaderPage>
         chapter,
         token,
         automatic: _style.automatic,
+        onSegments: (parts) => mixed = parts,
         onPositions: (map) {
           if (!token.isCancelled) _positions = map;
         },
@@ -545,13 +547,15 @@ final class _BookReaderPageState extends State<BookReaderPage>
             token,
           )
         : const <Uri>[];
-    var mixed = <BookChapterSegment>[];
-    if (images.isEmpty && !widget.offlineOnly) {
+    if (mixed.isEmpty &&
+        (images.isEmpty || widget.book.kind == BookKind.text)) {
       try {
         mixed = await _books.mixedReading(
           result.sourceBook,
           result.sourceChapter,
           token,
+          offlineOnly: widget.offlineOnly,
+          expectedText: result.text,
         );
       } on Exception {
         token.check();
@@ -586,7 +590,7 @@ final class _BookReaderPageState extends State<BookReaderPage>
         }
       }
       if (mixed.isNotEmpty) {
-        _mixedSegments = mixed;
+        _mixedSegments = layoutBookIllustrations(mixed);
         _images = mixed
             .whereType<BookImageSegment>()
             .map((part) => part.address)

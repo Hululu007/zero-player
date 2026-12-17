@@ -1018,6 +1018,10 @@ final class BooksRepository {
             if (text == null) return;
             await validate(text.evidence);
             chapterPolicy.prepare(book, chapter, text.body);
+            if (text.segments.isNotEmpty &&
+                !await _completeIllustrations(book, chapter, text, token)) {
+              return;
+            }
             result.add(chapter.id);
           }
 
@@ -1174,8 +1178,10 @@ final class BooksRepository {
   Future<List<BookChapterSegment>> mixedReading(
     Book book,
     BookChapter chapter,
-    CancellationToken token,
-  ) async {
+    CancellationToken token, {
+    bool offlineOnly = false,
+    String? expectedText,
+  }) async {
     token.check();
     if (book.sourceId != 'local') await ensureSourceRiskLoaded();
     if (policy.supervision.enabled) return const [];
@@ -1192,7 +1198,15 @@ final class BooksRepository {
           !proven.segments.any((part) => part is BookImageSegment)) {
         return const [];
       }
-      final source = await _active(book);
+      final images = proven.segments.whereType<BookImageSegment>();
+      if (offlineOnly && images.any((part) => part.digest.isEmpty)) {
+        return const [];
+      }
+      if (expectedText != null && proven.body != expectedText) return const [];
+      final source = offlineOnly
+          ? _sourceAccess.entry(book.sourceId)?.source
+          : await _active(book);
+      if (source == null) return const [];
       token.check();
       requireDownloadEvidence(proven.evidence);
       for (final part in proven.segments) {
@@ -1201,13 +1215,28 @@ final class BooksRepository {
             throw const ContentBlocked();
           case BookImageSegment image:
             source.requestTarget(image.address, media: true);
+            if (_restrictedBookTarget(source, image.address, null)) {
+              throw const ContentBlocked();
+            }
           default:
             break;
         }
       }
       return proven.segments;
     }
+    if (offlineOnly) return const [];
     final parts = await store.mixedReading(book, chapter);
+    if (expectedText != null &&
+        parts.whereType<BookImageSegment>().any(
+          (part) => part.style.isNotEmpty,
+        ) &&
+        parts
+                .whereType<BookTextSegment>()
+                .map((part) => part.text)
+                .join('\n\n') !=
+            expectedText) {
+      return const [];
+    }
     if (!parts.any((part) => part is BookImageSegment)) return const [];
     final source = await _active(book);
     token.check();
@@ -1222,6 +1251,9 @@ final class BooksRepository {
           throw const ContentBlocked();
         case BookImageSegment image:
           source.requestTarget(image.address, media: true);
+          if (_restrictedBookTarget(source, image.address, null)) {
+            throw const ContentBlocked();
+          }
         default:
           break;
       }
@@ -1237,6 +1269,7 @@ final class BooksRepository {
     CancellationToken token, {
     bool automatic = true,
     bool offlineOnly = false,
+    void Function(List<BookChapterSegment>)? onSegments,
     void Function(RebuiltPositions)? onPositions,
   }) async {
     try {
@@ -1249,6 +1282,7 @@ final class BooksRepository {
           offlineOnly: offlineOnly,
           onPositions: onPositions,
           onResolved: (value) => resolved = value,
+          onSegments: onSegments,
         ),
         sourceBook: book,
         sourceChapter: resolved,
@@ -1278,6 +1312,7 @@ final class BooksRepository {
             match,
             token,
             onResolved: (value) => resolved = value,
+            onSegments: onSegments,
           );
         } on Exception {
           token.check();

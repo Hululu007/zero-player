@@ -17,6 +17,7 @@ import 'legado_chapter_scripts.dart';
 import 'legado_content_batch.dart';
 import 'legado_discovery.dart';
 import 'legado_request.dart';
+import 'legado_illustrations.dart';
 import 'legado_search_session.dart';
 import 'legado_rule_tokens.dart';
 import 'legado_rules.dart';
@@ -54,6 +55,7 @@ final class LegadoJob {
     this.page = 1,
     this.volume = '',
     this.discovery = false,
+    this.keepImages = false,
     this.book,
     this.chapter,
     this.chapters = const [],
@@ -66,7 +68,7 @@ final class LegadoJob {
   final LegadoWebOptions? web;
   final String input, address, query, volume;
   final int page;
-  final bool discovery;
+  final bool discovery, keepImages;
   final Book? book;
   final BookChapter? chapter;
   final List<BookChapter> chapters;
@@ -83,6 +85,7 @@ final class LegadoJob {
     page: page,
     volume: volume,
     discovery: discovery,
+    keepImages: keepImages,
     book: book,
     chapter: chapter,
     chapters: chapters,
@@ -99,6 +102,7 @@ final class LegadoPage {
     this.nextContentLinks = const [],
     this.content = '',
     this.batchContent = const {},
+    this.illustrations = const [],
     this.categories = const [],
     this.matches = false,
     this.lastVolume,
@@ -110,6 +114,7 @@ final class LegadoPage {
   final List<String> links;
   final List<String> nextContentLinks;
   final String content;
+  final List<Uri> illustrations;
   final Map<String, String> batchContent;
   final List<LegadoCategory> categories;
   final bool matches;
@@ -652,13 +657,20 @@ final class _LegadoEvaluation {
     return LegadoPage(batchContent: bodies);
   }
 
+  late final _pictures = LegadoIllustrations(source, job.uri);
+
   LegadoPage _content() {
     final root = evaluator.root;
     final rule = rules['content'] ?? '';
     if (rule.isEmpty && isWikiArticle(source, job.uri)) {
       return LegadoPage(content: publicWikiText(job.uri, job.input));
     }
-    final body = evaluator.field(rule, root, long: true);
+    final body = evaluator.field(
+      rule,
+      root,
+      long: true,
+      image: job.keepImages ? _pictures.image : null,
+    );
     final links = _links('nextContent', root);
     final content = job.page == 1 && links.isEmpty ? _cleanContent(body) : body;
     if (content.isEmpty &&
@@ -673,6 +685,7 @@ final class _LegadoEvaluation {
     }
     return LegadoPage(
       content: content,
+      illustrations: job.keepImages ? _pictures.addresses : const [],
       links: links,
       variables: evaluator.snapshot(),
     );
@@ -682,7 +695,14 @@ final class _LegadoEvaluation {
     final parser = context ?? evaluator;
     final rule = rules['replaceContent'] ?? '';
     if (legadoScriptMarker.hasMatch(rule)) {
-      return parser.field(rule, body, long: true);
+      return parser.field(
+        rule,
+        body,
+        long: true,
+        image: job.keepImages
+            ? LegadoIllustrations(source, job.uri).image
+            : null,
+      );
     }
     return parser.cleanContent(body, rule);
   }

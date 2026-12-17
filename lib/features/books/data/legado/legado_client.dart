@@ -5,6 +5,8 @@ import '../../domain/book.dart';
 import '../../domain/book_search.dart';
 import '../../domain/legado_source.dart';
 import '../book_chapter_pages.dart';
+import '../book_mixed_content.dart';
+import 'legado_illustrations.dart';
 import '../book_download_retry.dart';
 import '../book_request_guard.dart';
 import '../book_resource_limits.dart';
@@ -647,6 +649,7 @@ final class LegadoBookClient {
     Book? book,
     BookRequestGuard? requestGuard,
     void Function(String)? onContentTitle,
+    void Function(List<BookChapterSegment>)? onSegments,
   }) async {
     if (chapter.body.isNotEmpty) return chapter.body;
     if (chapter.catalogTitle.isNotEmpty) {
@@ -672,6 +675,8 @@ final class LegadoBookClient {
     }
     var next = _stored(source, chapter.uri, chapter.request);
     final pages = BookChapterPages<LegadoRequest>();
+    final keepImages = onSegments != null && source.kind == BookKind.text;
+    final illustrations = <Uri>[];
     var deferredCleanup = false;
     Document? firstPage;
     var variables = chapter.variables;
@@ -696,6 +701,7 @@ final class LegadoBookClient {
           source,
           document.uri,
           LegadoOperation.content,
+          keepImages: keepImages,
           variables: variables,
           input: document.text,
           page: page,
@@ -717,6 +723,10 @@ final class LegadoBookClient {
         deferredCleanup =
             result.links.isNotEmpty &&
             (source.legado!.rules['replaceContent'] ?? '').isNotEmpty;
+      }
+      illustrations.addAll(result.illustrations);
+      if (illustrations.length > BookResourceLimits.chapterImages) {
+        throw const FormatException('章节插图数量超过限制');
       }
       pages.append(result.content);
       final more = pages.next(
@@ -744,6 +754,14 @@ final class LegadoBookClient {
     // cleaning the whole chapter. A failed later page must never rename it.
     Future<String> finish(String body) async {
       token.check();
+      if (keepImages && illustrations.isNotEmpty) {
+        body = LegadoIllustrations.finish(
+          source,
+          body,
+          illustrations,
+          onSegments,
+        );
+      }
       final first = firstPage;
       if (first == null || onContentTitle == null) return body;
       final title = await _run(
@@ -770,6 +788,7 @@ final class LegadoBookClient {
         source,
         chapter.uri,
         LegadoOperation.cleanContent,
+        keepImages: keepImages,
         variables: variables,
         input: pages.text,
         book: book,

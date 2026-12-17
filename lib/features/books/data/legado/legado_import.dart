@@ -52,6 +52,7 @@ BookSource importLegadoBook(Map raw) {
     if (rename == true || rename is num || _text(rename).isNotEmpty)
       'infoCanRename': '1',
     'contentTitle': _text(_map(raw['ruleContent'])['title']),
+    'imageStyle': _text(_map(raw['ruleContent'])['imageStyle']).toUpperCase(),
     'chapterVip': _text(toc['isVip']),
     'chapterPaid': _text(toc['isPay']),
     'chapterUpdated': _text(toc['updateTime']),
@@ -196,6 +197,10 @@ BookSource importLegadoFeed(Map raw) {
       'explore': legadoCategories(
         raw['sortUrl'],
       ).map((category) => category.toJson()).toList(),
+      if (kind == 'text' && _text(content['imageStyle']).isNotEmpty)
+        'chapterFields': {
+          'imageStyle': _text(content['imageStyle']).toUpperCase(),
+        },
       'headers': legadoHeaders(raw['header'], endpoint),
       'library': raw['jsLib'],
       'rules': {

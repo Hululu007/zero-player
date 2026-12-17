@@ -13,6 +13,55 @@ import 'reader_input.dart';
 typedef ChapterImageLoader =
     Future<List<int>> Function(Uri address, CancellationToken token);
 
+// Fold only the adjoining paragraph into a text-sized illustration. Keep
+// one part per picture so bookmarks and image seeking share the same order.
+final class _InlinePicture extends BookImageSegment {
+  _InlinePicture(BookImageSegment part, this.before, this.after)
+    : super(part.address, style: part.style, digest: part.digest);
+  final String before, after;
+}
+
+List<BookChapterSegment> layoutBookIllustrations(
+  List<BookChapterSegment> parts,
+) {
+  if (!parts.any((part) => part is BookImageSegment && part.style == 'TEXT')) {
+    return parts;
+  }
+  final result = <BookChapterSegment>[];
+  for (var i = 0; i < parts.length; i++) {
+    final part = parts[i];
+    if (part is! BookImageSegment || part.style != 'TEXT') {
+      result.add(part);
+      continue;
+    }
+    var before = '', after = '';
+    if (result.lastOrNull case BookTextSegment previous) {
+      result.removeLast();
+      final split = previous.text.lastIndexOf('\n');
+      if (split >= 0) {
+        result.add(
+          BookTextSegment(previous.text.substring(0, split).trimRight()),
+        );
+      }
+      before = previous.text.substring(split + 1);
+    }
+    result.add(_InlinePicture(part, before, after));
+    if (parts.elementAtOrNull(i + 1) case BookTextSegment next) {
+      i++;
+      final split = next.text.indexOf('\n');
+      after = split < 0 ? next.text : next.text.substring(0, split);
+      result.last = _InlinePicture(part, before, after);
+      if (split >= 0) {
+        result.add(BookTextSegment(next.text.substring(split + 1).trimLeft()));
+      }
+    }
+  }
+  return result;
+}
+
+bool _hasText(BookChapterSegment? part) =>
+    part is BookTextSegment || part is _InlinePicture;
+
 /// Lazily loads an image chapter through the book source's media policy.
 class BookImageChapter extends StatefulWidget {
   const BookImageChapter({
@@ -356,7 +405,9 @@ class BookImageChapterState extends State<BookImageChapter> {
       );
     }
     final part = parts[index];
-    if (part is BookTextSegment) {
+    if (_hasText(part)) {
+      final textStyle =
+          widget.textStyle ?? Theme.of(context).textTheme.bodyLarge;
       final text = Padding(
         padding: const EdgeInsets.symmetric(vertical: 14),
         child: LayoutBuilder(
@@ -366,12 +417,29 @@ class BookImageChapterState extends State<BookImageChapter> {
             ),
             child: MouseRegion(
               cursor: SystemMouseCursors.text,
-              child: Text(
-                part.text,
-                style:
-                    widget.textStyle ?? Theme.of(context).textTheme.bodyLarge,
-                textAlign: widget.textAlign,
-              ),
+              child: part is _InlinePicture
+                  ? Text.rich(
+                      TextSpan(
+                        children: [
+                          TextSpan(text: part.before),
+                          WidgetSpan(
+                            alignment: PlaceholderAlignment.middle,
+                            child: SizedBox.square(
+                              dimension: (textStyle?.fontSize ?? 18) * 1.35,
+                              child: _picture(part, index),
+                            ),
+                          ),
+                          TextSpan(text: part.after),
+                        ],
+                      ),
+                      style: textStyle,
+                      textAlign: widget.textAlign,
+                    )
+                  : Text(
+                      (part as BookTextSegment).text,
+                      style: textStyle,
+                      textAlign: widget.textAlign,
+                    ),
             ),
           ),
         ),
@@ -389,13 +457,18 @@ class BookImageChapterState extends State<BookImageChapter> {
               ),
       );
     }
-    final address = (part as BookImageSegment).address;
+    return _picture(part as BookImageSegment, index);
+  }
+
+  Widget _picture(BookImageSegment part, int index) {
+    final address = part.address;
     return _ChapterImage(
       key: ValueKey('$index:$address'),
       loadImage: widget.loadImage,
       address: address,
       index: _imageNumbers[index],
-      paged: !_scrolling,
+      style: part.style,
+      paged: !_scrolling && part is! _InlinePicture,
       onZoom: _zoom,
       onRetry: () => _actionRevision++,
     );
@@ -442,7 +515,7 @@ class BookImageChapterState extends State<BookImageChapter> {
 
   @override
   Widget build(BuildContext context) {
-    final hasText = _parts.any((part) => part is BookTextSegment);
+    final hasText = _parts.any(_hasText);
     final viewport = _viewport(context);
     return ReaderTapZones(
       horizontal: !_scrolling && widget.mode.horizontal,
@@ -452,7 +525,7 @@ class BookImageChapterState extends State<BookImageChapter> {
       mouseBodyInset: (width) {
         final overText = _scrolling
             ? hasText
-            : _parts.elementAtOrNull(_page) is BookTextSegment;
+            : _hasText(_parts.elementAtOrNull(_page));
         return overText ? readerBodyInset(width, widget.margin) : null;
       },
       onEndSelection: widget.onEndSelection,
@@ -492,7 +565,7 @@ class BookImageChapterState extends State<BookImageChapter> {
       return PageView.builder(
         key: ValueKey(_pager),
         controller: _pager,
-        scrollBehavior: _parts.any((part) => part is BookTextSegment)
+        scrollBehavior: _parts.any(_hasText)
             ? behavior.copyWith(
                 dragDevices: {...behavior.dragDevices}
                   ..remove(PointerDeviceKind.trackpad),
@@ -511,7 +584,7 @@ class BookImageChapterState extends State<BookImageChapter> {
         itemBuilder: _part,
       );
     }
-    final keepAlive = _parts.any((part) => part is BookTextSegment);
+    final keepAlive = _parts.any(_hasText);
     return NotificationListener<ScrollMetricsNotification>(
       onNotification: (_) {
         _scheduleRestore();
@@ -565,6 +638,7 @@ class _ChapterImage extends StatefulWidget {
     required this.address,
     required this.index,
     required this.paged,
+    required this.style,
     required this.onZoom,
     required this.onRetry,
   });
@@ -573,6 +647,7 @@ class _ChapterImage extends StatefulWidget {
   final Uri address;
   final int index;
   final bool paged;
+  final String style;
   final ValueChanged<Uint8List> onZoom;
   final VoidCallback onRetry;
 
@@ -582,9 +657,11 @@ class _ChapterImage extends StatefulWidget {
 
 class _ChapterImageState extends State<_ChapterImage> {
   final _token = CancellationToken();
-  late Future<({Uint8List bytes, double aspect})> _image = _load();
+  late Future<({Uint8List bytes, double aspect, double naturalWidth})> _image =
+      _load();
 
-  Future<({Uint8List bytes, double aspect})> _load() async {
+  Future<({Uint8List bytes, double aspect, double naturalWidth})>
+  _load() async {
     final payload = await widget.loadImage(widget.address, _token);
     final bytes = payload is Uint8List ? payload : Uint8List.fromList(payload);
     _token.check();
@@ -598,7 +675,11 @@ class _ChapterImageState extends State<_ChapterImage> {
           throw const FormatException('章节图片像素超过限制');
         }
         _token.check();
-        return (bytes: bytes, aspect: height / width);
+        return (
+          bytes: bytes,
+          aspect: height / width,
+          naturalWidth: width.toDouble(),
+        );
       } finally {
         descriptor.dispose();
       }
@@ -614,58 +695,97 @@ class _ChapterImageState extends State<_ChapterImage> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      FutureBuilder<({Uint8List bytes, double aspect})>(
-        future: _image,
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return Padding(
-              padding: const EdgeInsets.all(20),
-              child: TextButton.icon(
-                onPressed: () {
-                  widget.onRetry();
-                  setState(() => _image = _load());
-                },
-                icon: const Icon(Icons.refresh),
-                label: Text('第 ${widget.index} 张图片加载失败，重试'),
-              ),
-            );
-          }
-          if (!snapshot.hasData) {
-            return SizedBox(
-              height: MediaQuery.sizeOf(context).height,
-              child: const Center(child: CircularProgressIndicator()),
-            );
-          }
-          final content = snapshot.data!;
-          final bytes = content.bytes;
-          return Semantics(
-            label: '第 ${widget.index} 张章节图片',
-            hint: '长按放大图片；点按两侧翻页，中央打开菜单',
-            onLongPress: () => widget.onZoom(bytes),
-            child: GestureDetector(
-              onLongPress: () => widget.onZoom(bytes),
-              child: LayoutBuilder(
-                builder: (context, constraints) => Image.memory(
+  Widget build(
+    BuildContext context,
+  ) => FutureBuilder<({Uint8List bytes, double aspect, double naturalWidth})>(
+    future: _image,
+    builder: (context, snapshot) {
+      if (widget.style == 'TEXT') {
+        if (snapshot.hasError) {
+          return GestureDetector(
+            onTap: () {
+              widget.onRetry();
+              setState(() => _image = _load());
+            },
+            child: const Icon(Icons.refresh, size: 16, semanticLabel: '重新加载插图'),
+          );
+        }
+        if (!snapshot.hasData) return const SizedBox.shrink();
+        final bytes = snapshot.requireData.bytes;
+        return GestureDetector(
+          onLongPress: () => widget.onZoom(bytes),
+          child: Image.memory(
+            bytes,
+            fit: BoxFit.contain,
+            cacheWidth: 192,
+            semanticLabel: '文中插图',
+          ),
+        );
+      }
+      if (snapshot.hasError) {
+        return Padding(
+          padding: const EdgeInsets.all(20),
+          child: TextButton.icon(
+            onPressed: () {
+              widget.onRetry();
+              setState(() => _image = _load());
+            },
+            icon: const Icon(Icons.refresh),
+            label: Text('第 ${widget.index} 张图片加载失败，重试'),
+          ),
+        );
+      }
+      if (!snapshot.hasData) {
+        return SizedBox(
+          height: MediaQuery.sizeOf(context).height,
+          child: const Center(child: CircularProgressIndicator()),
+        );
+      }
+      final content = snapshot.data!;
+      final bytes = content.bytes;
+      return Semantics(
+        label: '第 ${widget.index} 张章节图片',
+        hint: '长按放大图片；点按两侧翻页，中央打开菜单',
+        onLongPress: () => widget.onZoom(bytes),
+        child: GestureDetector(
+          onLongPress: () => widget.onZoom(bytes),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final natural = const {
+                'DEFAULT',
+                'LEFT',
+                'RIGHT',
+              }.contains(widget.style);
+              final width = natural
+                  ? content.naturalWidth.clamp(1.0, constraints.maxWidth)
+                  : constraints.maxWidth;
+              final alignment = switch (widget.style) {
+                'LEFT' => Alignment.centerLeft,
+                'RIGHT' => Alignment.centerRight,
+                _ => Alignment.center,
+              };
+              return Align(
+                alignment: alignment,
+                child: Image.memory(
                   bytes,
-                  width: constraints.maxWidth,
+                  width: width,
                   height: widget.paged
                       ? constraints.maxHeight
-                      : constraints.maxWidth * content.aspect,
+                      : width * content.aspect,
                   fit: widget.paged ? BoxFit.contain : BoxFit.fitWidth,
-                  cacheWidth:
-                      (constraints.maxWidth *
-                              MediaQuery.devicePixelRatioOf(context))
-                          .ceil()
-                          .clamp(1, 1600),
+                  cacheWidth: (width * MediaQuery.devicePixelRatioOf(context))
+                      .ceil()
+                      .clamp(1, 1600),
                   errorBuilder: (_, _, _) => Padding(
                     padding: const EdgeInsets.all(20),
                     child: Text('第 ${widget.index} 张图片格式无法解码'),
                   ),
                 ),
-              ),
-            ),
-          );
-        },
+              );
+            },
+          ),
+        ),
       );
+    },
+  );
 }

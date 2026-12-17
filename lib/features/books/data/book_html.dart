@@ -32,7 +32,12 @@ dom.Document chapterNavigation(String input) {
   return document;
 }
 
-String plainBookText(dom.Node node, {int? limit, bool own = false}) {
+String plainBookText(
+  dom.Node node, {
+  int? limit,
+  bool own = false,
+  String Function(dom.Element)? image,
+}) {
   final buffer = StringBuffer();
   void append(dom.Node current, int depth) {
     if (depth > 80 && limit == null) {
@@ -51,6 +56,10 @@ String plainBookText(dom.Node node, {int? limit, bool own = false}) {
           value.substring(0, value.length.clamp(0, limit - buffer.length)),
         );
       }
+      return;
+    }
+    if (image != null && current is dom.Element && current.localName == 'img') {
+      buffer.write(image(current));
       return;
     }
     final block =

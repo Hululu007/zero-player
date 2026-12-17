@@ -22,6 +22,7 @@ import 'package:zero_player/features/books/domain/legado_web_options.dart';
 import 'package:zero_player/features/books/presentation/book_sources_page.dart';
 
 import '../test_support/publication_catalogue_fixture.dart';
+import '../test_support/legado_illustration_fixture.dart';
 import '../test_support/verified_temp_directory.dart';
 
 part 'novel_legado_batch.dart';
@@ -142,6 +143,10 @@ void main() {
   _webPages();
   _batchDownloads();
   _metadataDownloads();
+  testWidgets(
+    'Legado inline media downloads and reopens in a private library',
+    (_) => checkLegadoIllustrations(),
+  );
   _reviewedSearch();
   _searchSite();
   testWidgets(

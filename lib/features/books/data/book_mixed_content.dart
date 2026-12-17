@@ -6,6 +6,15 @@ import 'book_html.dart';
 
 sealed class BookChapterSegment {
   const BookChapterSegment();
+
+  Map<String, String> toJson() => switch (this) {
+    BookTextSegment part => {'text': part.text},
+    BookImageSegment part => {
+      'image': part.address.toString(),
+      if (part.style.isNotEmpty) 'style': part.style,
+      if (part.digest.isNotEmpty) 'digest': part.digest,
+    },
+  };
 }
 
 final class BookTextSegment extends BookChapterSegment {
@@ -13,9 +22,11 @@ final class BookTextSegment extends BookChapterSegment {
   final String text;
 }
 
-final class BookImageSegment extends BookChapterSegment {
-  const BookImageSegment(this.address);
+base class BookImageSegment extends BookChapterSegment {
+  const BookImageSegment(this.address, {this.style = '', this.digest = ''});
   final Uri address;
+  final String style;
+  final String digest;
 }
 
 /// Extracts static HTML text and images in DOM order. Script output is outside

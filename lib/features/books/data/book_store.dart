@@ -1121,10 +1121,22 @@ final class BookStore {
     BookDownloadEvidence evidence,
     Future<void> Function() validate, {
     List<BookChapterSegment> segments = const [],
+    Map<Uri, List<int>> illustrations = const {},
     void Function()? checkBeforeCommit,
   }) {
     if (!evidence.describes(book, chapter)) {
       throw const FormatException('离线内容与来源记录不一致');
+    }
+    if (illustrations.isNotEmpty) {
+      final requested = segments
+          .whereType<BookImageSegment>()
+          .map((part) => part.address)
+          .toSet();
+      if (requested.length != illustrations.length ||
+          !requested.containsAll(illustrations.keys) ||
+          evidence.origin.sourceId != book.sourceId) {
+        throw const FormatException('离线插图与章节来源不符');
+      }
     }
     return _writeProven(
       'text',
@@ -1134,16 +1146,11 @@ final class BookStore {
         'body': body,
         'evidence': evidence.toJson(),
         if (segments.isNotEmpty)
-          'segments': [
-            for (final segment in segments)
-              switch (segment) {
-                BookTextSegment text => {'text': text.text},
-                BookImageSegment image => {'image': image.address.toString()},
-              },
-          ],
+          'segments': _encodeSegments(segments, illustrations),
       },
       validate,
       labels: evidence,
+      illustrations: illustrations,
       checkBeforeCommit: checkBeforeCommit,
     );
   }
@@ -1173,19 +1180,7 @@ final class BookStore {
         (rawSegments is! List || rawSegments.length > 5000)) {
       throw const FormatException('离线图文来源记录损坏');
     }
-    final segments = <BookChapterSegment>[];
-    for (final raw in rawSegments as List? ?? const []) {
-      if (raw is! Map || raw.length != 1) {
-        throw const FormatException('离线图文来源记录损坏');
-      }
-      if (raw['text'] is String) {
-        segments.add(BookTextSegment(raw['text'] as String));
-      } else if (raw['image'] is String) {
-        segments.add(BookImageSegment(Uri.parse(raw['image'] as String)));
-      } else {
-        throw const FormatException('离线图文来源记录损坏');
-      }
-    }
+    final segments = _decodeSegments(rawSegments as List? ?? const []);
     return ProvenBookText(value['body'] as String, evidence, segments);
   }
 
@@ -1336,13 +1331,7 @@ final class BookStore {
     final raw = await read(_mixedKey(book, chapter));
     if (raw is! List) return const [];
     try {
-      return [
-        for (final part in raw.cast<Map>())
-          if (part['text'] is String)
-            BookTextSegment(part['text'] as String)
-          else if (part['image'] is String)
-            BookImageSegment(Uri.parse(part['image'] as String)),
-      ];
+      return _decodeSegments(raw);
     } on FormatException {
       return const [];
     } on TypeError {
@@ -1357,13 +1346,7 @@ final class BookStore {
     void Function()? validate,
   }) async {
     if (await isPrivateBook(book.id)) return;
-    final value = jsonEncode([
-      for (final part in parts)
-        switch (part) {
-          BookTextSegment text => {'text': text.text},
-          BookImageSegment image => {'image': image.address.toString()},
-        },
-    ]);
+    final value = jsonEncode([for (final part in parts) part.toJson()]);
     if (utf8.encode(value).length > 512 * 1024) return;
     await db.atomic(() async {
       if (vault.isPrivate(book.id)) return;

@@ -11,6 +11,65 @@ extension _BookStoreProofRecords on BookStore {
     String hash,
   ) => 'books_proven_${type}_record:${book.id}:${chapter.id}:$hash';
 
+  List<Map<String, String>> _encodeSegments(
+    List<BookChapterSegment> segments,
+    Map<Uri, List<int>> images,
+  ) {
+    final hashes = {
+      for (final item in images.entries)
+        item.key: sha256.convert(item.value).toString(),
+    };
+    final result = <Map<String, String>>[];
+    for (final part in segments) {
+      final data = part.toJson();
+      if (part is BookImageSegment && hashes.isNotEmpty) {
+        final hash = hashes[part.address];
+        if (hash == null) throw const FormatException('章节插图未完整下载');
+        data['digest'] = hash;
+      }
+      result.add(data);
+    }
+    return result;
+  }
+
+  List<BookChapterSegment> _decodeSegments(List values) {
+    final parts = <BookChapterSegment>[];
+    for (final raw in values) {
+      if (raw is! Map) throw const FormatException('离线图文来源记录损坏');
+      if (raw.length == 1 && raw['text'] is String) {
+        parts.add(BookTextSegment(raw['text'] as String));
+        continue;
+      }
+      final style = raw['style'] ?? '';
+      final digest = raw['digest'] ?? '';
+      if (raw['image'] is! String ||
+          !const {
+            '',
+            'DEFAULT',
+            'FULL',
+            'LEFT',
+            'RIGHT',
+            'TEXT',
+            'SINGLE',
+          }.contains(style) ||
+          digest is! String ||
+          (digest.isNotEmpty && !BookStore._proofHash.hasMatch(digest)) ||
+          raw.keys.any(
+            (key) => !const {'image', 'digest', 'style'}.contains(key),
+          )) {
+        throw const FormatException('离线图文来源记录损坏');
+      }
+      parts.add(
+        BookImageSegment(
+          Uri.parse(raw['image'] as String),
+          style: style as String,
+          digest: digest,
+        ),
+      );
+    }
+    return parts;
+  }
+
   Future<void> _writeProven(
     String type,
     Book book,
@@ -18,6 +77,7 @@ extension _BookStoreProofRecords on BookStore {
     Map<String, Object?> value,
     Future<void> Function() validate, {
     BookDownloadEvidence? labels,
+    Map<Uri, List<int>> illustrations = const {},
     void Function()? checkBeforeCommit,
   }) async {
     final encoded = jsonEncode(value);
@@ -42,6 +102,17 @@ extension _BookStoreProofRecords on BookStore {
       final private = vault.isPrivate(book.id);
       if (private && !vault.unlocked) throw const VaultLockedException();
       await validate();
+      if (illustrations.isNotEmpty) {
+        await saveOfflineImages(book, chapter, illustrations, validate);
+      } else if (type == 'text' &&
+          book.kind == BookKind.text &&
+          await readBookValue(
+                book,
+                'books_image_offline:${book.id}:${chapter.id}',
+              ) !=
+              null) {
+        await deleteImages(book, chapter);
+      }
       if (private) {
         await vault.write(key, value);
         await vault.write(pointer, reference);

@@ -181,6 +181,7 @@ extension BookStoreOffline on BookStore {
     await db.atomic(() async {
       await _clearRebuiltCatalog(book);
       final text = _textKey(book, chapter);
+      if (book.kind == BookKind.text) await deleteImages(book, chapter);
       final pointer = _provenPointer('text', book, chapter);
       final records = 'books_proven_text_record:${book.id}:${chapter.id}:';
       if (vault.isPrivate(book.id)) {

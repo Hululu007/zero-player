@@ -111,10 +111,11 @@ final class LegadoRules {
     Object? value, {
     bool long = false,
     bool single = false,
+    String Function(dom.Element)? image,
   }) {
     final selected = _evaluate(rule, value, list: false);
     final items = (long ? BookChapterPages.checkedNodes(selected) : selected)
-        .map((item) => _asText(item, long: long))
+        .map((item) => _asText(item, long: long, image: image))
         .where((item) => item.isNotEmpty);
     if (single) return items.firstOrNull ?? '';
     if (long) {
@@ -691,16 +692,22 @@ String _scriptText(Object? value, LegadoScriptBudget budget) {
   return text;
 }
 
-String _asText(Object? value, {bool long = false}) {
+String _asText(
+  Object? value, {
+  bool long = false,
+  String Function(dom.Element)? image,
+}) {
   if (value == null) return '';
   if (value is RegExpMatch) return value[0] ?? '';
   if (value is dom.Node) {
-    return long ? plainBookText(value) : (value.text ?? '').trim();
+    return long
+        ? plainBookText(value, image: image)
+        : (value.text ?? '').trim();
   }
   final text = value is String ? value : '$value';
   if (!long) return text.trim();
   return RegExp(r'<[/!]?[A-Za-z]').hasMatch(text)
-      ? plainBookText(parseBookHtml(text))
+      ? plainBookText(parseBookHtml(text), image: image)
       : plainBookText(dom.Text(text));
 }
 

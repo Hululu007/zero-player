@@ -210,6 +210,25 @@ extension _BookRepositoryMediaAccess on BooksRepository {
     });
   }
 
+  Future<bool> _completeIllustrations(
+    Book book,
+    BookChapter chapter,
+    ProvenBookText text,
+    CancellationToken token,
+  ) async {
+    final seen = <Uri>{};
+    for (final image in text.segments.whereType<BookImageSegment>()) {
+      if (image.style.isEmpty || !seen.add(image.address)) continue;
+      token.check();
+      final bytes = await store.offlineImageBytes(book, chapter, image.address);
+      token.check();
+      if (bytes == null || image.digest != sha256.convert(bytes).toString()) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   Future<List<int>?> _readOfflineChapterImage(
     Book book,
     BookChapter chapter,
@@ -220,12 +239,32 @@ extension _BookRepositoryMediaAccess on BooksRepository {
     final offlineBytes = await store.offlineImageBytes(book, chapter, image);
     if (offlineBytes == null) return null;
     await _authorizeOfflineImages(book, [image], token, chapter);
+    BookDownloadEvidence? proof;
+    if (book.kind == BookKind.text) {
+      final saved = await store.provenText(book, chapter);
+      if (saved != null) {
+        proof = saved.evidence;
+        await downloadGuard.validate(proof);
+        token.check();
+        requireDownloadEvidence(proof);
+        final part = saved.segments
+            .whereType<BookImageSegment>()
+            .where((part) => part.address == image)
+            .firstOrNull;
+        if (part == null ||
+            part.digest.isEmpty ||
+            sha256.convert(offlineBytes).toString() != part.digest) {
+          return null;
+        }
+      }
+    }
     try {
       if (offlineBytes.length > maxBytes) {
         throw const FormatException('章节图片超过大小限制');
       }
       await validateReadableBookImage(image, offlineBytes);
       await _authorizeOfflineImages(book, [image], token, chapter);
+      requireDownloadEvidence(proof);
       return readableBookImageBytes(image, offlineBytes);
     } on FormatException {
       // Preserve damaged offline bytes until a complete replacement commits.

@@ -1,6 +1,51 @@
 part of 'books_repository.dart';
 
 extension _ComicDownload on BooksRepository {
+  Future<Map<Uri, List<int>>> _collectChapterImages(
+    Book book,
+    BookChapter chapter,
+    List<Uri> images,
+    CancellationToken active,
+    BookRequestGuard? guard, {
+    Map<Uri, Document> imageResponses = const {},
+  }) async {
+    final content = <Uri, List<int>>{};
+    var used = 0;
+    final batchSize = parallelism[BookPool.images];
+    for (var index = 0; index < images.length; index += batchSize) {
+      active.check();
+      final remaining = BookResourceLimits.chapterImageBytes - used;
+      if (remaining <= 0) {
+        throw const FormatException('单章图片超过离线空间限制');
+      }
+      final batch = images.skip(index).take(batchSize);
+      final parts = await Future.wait([
+        for (final image in batch)
+          () async {
+            guard?.call(image, null);
+            final bytes = await _guardedChapterImageBytes(
+              book,
+              image,
+              active,
+              chapter: chapter,
+              fresh: true,
+              imageResponse: imageResponses[image],
+              maxBytes: remaining.clamp(1, BookResourceLimits.imageBytes),
+            );
+            return (image, bytes);
+          }(),
+      ]);
+      for (final (image, bytes) in parts) {
+        used += bytes.length;
+        if (used > BookResourceLimits.chapterImageBytes) {
+          throw const FormatException('单章图片超过离线空间限制');
+        }
+        content[image] = bytes;
+      }
+    }
+    return content;
+  }
+
   Future<Set<String>> _reusableComicDownloads(
     Book book,
     Iterable<BookChapter> chapters,
@@ -89,40 +134,14 @@ extension _ComicDownload on BooksRepository {
       if (images.length > BookResourceLimits.chapterImages) {
         throw const FormatException('章节图片数量无效');
       }
-      final content = <Uri, List<int>>{};
-      var used = 0;
-      final batchSize = parallelism[BookPool.images];
-      for (var index = 0; index < images.length; index += batchSize) {
-        active.check();
-        final remaining = BookResourceLimits.chapterImageBytes - used;
-        if (remaining <= 0) {
-          throw const FormatException('单章图片超过离线空间限制');
-        }
-        final batch = images.skip(index).take(batchSize);
-        final parts = await Future.wait([
-          for (final image in batch)
-            () async {
-              guard?.call(image, null);
-              final bytes = await _guardedChapterImageBytes(
-                book,
-                image,
-                active,
-                chapter: chapter,
-                fresh: true,
-                imageResponse: imageResponses[image],
-                maxBytes: remaining.clamp(1, BookResourceLimits.imageBytes),
-              );
-              return (image, bytes);
-            }(),
-        ]);
-        for (final (image, bytes) in parts) {
-          used += bytes.length;
-          if (used > BookResourceLimits.chapterImageBytes) {
-            throw const FormatException('单章图片超过离线空间限制');
-          }
-          content[image] = bytes;
-        }
-      }
+      final content = await _collectChapterImages(
+        book,
+        chapter,
+        images,
+        active,
+        guard,
+        imageResponses: imageResponses,
+      );
       await store.saveOfflineImages(book, chapter, content, () async {
         active.check();
         await _enabledSource(book.kind, book.sourceId);

@@ -44,6 +44,7 @@ extension _BookRepositoryText on BooksRepository {
     bool cacheOnly = false,
     void Function(RebuiltPositions)? onPositions,
     void Function(BookChapter)? onResolved,
+    void Function(List<BookChapterSegment>)? onSegments,
   }) async {
     token.check();
     if (cacheOnly &&
@@ -119,6 +120,14 @@ extension _BookRepositoryText on BooksRepository {
       }
       validate();
       final prepared = chapterPolicy.prepare(book, resolved, text);
+      if (mixed != null &&
+          !policy.supervision.enabled &&
+          !chapterPolicy.hasOverrides &&
+          mixed!.whereType<BookTextSegment>().every(
+            (part) => policy.textAllowed(part.text),
+          )) {
+        onSegments?.call(mixed!);
+      }
       onResolved?.call(resolved);
       return prepared;
     }
@@ -133,7 +142,14 @@ extension _BookRepositoryText on BooksRepository {
         active,
         book: book,
         onContentTitle: useTitle,
-        onSegments: (parts) => mixed = parts,
+        onSegments: (parts) {
+          if (!policy.supervision.enabled &&
+              parts.whereType<BookImageSegment>().every(
+                (part) => !_restrictedBookTarget(source, part.address, null),
+              )) {
+            mixed = parts;
+          }
+        },
         requestGuard: guard,
       );
       if (!sourceAllowed(source)) throw const ContentBlocked();

@@ -26,6 +26,7 @@ import 'bookan_audio_client.dart';
 import 'lit2go_audio_client.dart';
 import 'legado/legado_client.dart';
 import 'legado/legado_rate.dart';
+import 'legado/legado_request.dart' show legadoHeaders;
 import 'legado/legado_css.dart';
 import 'shuyin_audio_client.dart';
 import 'ximalaya_audio_client.dart';
@@ -272,7 +273,13 @@ final class BookClient {
     requestGuard?.call(uri, null);
     return network.get(
       uri,
-      headers: {...mangaWebsiteHeaders(source, uri, media: media)},
+      headers: {
+        if (source.kind == BookKind.text &&
+            source.legado != null &&
+            uri.origin == source.endpoint.origin)
+          ...legadoHeaders(source.legado!.headers, source.endpoint),
+        ...mangaWebsiteHeaders(source, uri, media: media),
+      },
       cancellation: token,
       maxBytes: maxBytes,
       onBytes: onBytes,
@@ -766,6 +773,7 @@ final class BookClient {
         token,
         book: book,
         onContentTitle: onContentTitle,
+        onSegments: onSegments,
         requestGuard: requestGuard,
       );
     }

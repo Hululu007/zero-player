@@ -199,25 +199,35 @@ extension _BookChapterDownload on BooksRepository {
       final segments =
           candidate.sourceId == book.sourceId &&
               mixed != null &&
+              !policy.supervision.enabled &&
               mixed!.whereType<BookTextSegment>().every(
                 (part) => policy.textAllowed(part.text),
               ) &&
-              jsonEncode([
-                    for (final part in mixed!)
-                      switch (part) {
-                        BookTextSegment text => {'text': text.text},
-                        BookImageSegment image => {
-                          'image': image.address.toString(),
-                        },
-                      },
-                  ]).length <=
-                  512 * 1024
+              jsonEncode(mixed).length <= 512 * 1024
           ? mixed!
           : const <BookChapterSegment>[];
+      final pictures = segments
+          .whereType<BookImageSegment>()
+          .where((part) => part.style.isNotEmpty)
+          .map((part) => part.address)
+          .toSet()
+          .toList();
+      if (mixed != null &&
+          mixed!.whereType<BookTextSegment>().isEmpty &&
+          pictures.isEmpty &&
+          source.legado != null) {
+        throw const FormatException('本章没有可保存的正文或插图');
+      }
       void check() {
         active.check();
         authorize();
         requireDownloadEvidence(proof);
+        if (pictures.isNotEmpty && policy.supervision.enabled) {
+          throw const ContentBlocked();
+        }
+        for (final address in pictures) {
+          guard?.call(address, null);
+        }
         chapterPolicy.prepare(book, proof.targetChapter, body);
         if (!segments.whereType<BookTextSegment>().every(
           (part) => policy.textAllowed(part.text),
@@ -232,6 +242,11 @@ extension _BookChapterDownload on BooksRepository {
       active.check();
       // The store validates persisted policy and source revisions in the write
       // transaction. Recheck live permissions and cancellation at commit.
+      check();
+      final images = pictures.isEmpty
+          ? const <Uri, List<int>>{}
+          : await _collectChapterImages(book, chapter, pictures, active, guard);
+      check();
       await store.saveProvenText(
         book,
         chapter,
@@ -243,6 +258,7 @@ extension _BookChapterDownload on BooksRepository {
           check();
         },
         segments: segments,
+        illustrations: images,
         checkBeforeCommit: check,
       );
       active.check();
