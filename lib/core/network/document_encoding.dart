@@ -24,6 +24,25 @@ String encodeDocumentForm(Map<String, String> data, Encoding encoding) =>
           )
           .join('&');
 
+// Unlike a Map, a Legado form can repeat a name and distinguishes "q"
+// from "q=". Preserve those distinctions on disk and on the wire.
+String encodeDocumentFormFields(
+  Iterable<(String, String?)> fields,
+  Encoding encoding,
+) {
+  String encode(String value) => encoding == utf8
+      ? Uri.encodeQueryComponent(value)
+      : encodeDocumentComponent(value, encoding);
+  return fields
+      .map((pair) {
+        final (name, value) = pair;
+        return value == null
+            ? encode(name)
+            : '${encode(name)}=${encode(value)}';
+      })
+      .join('&');
+}
+
 String decodeDocumentText(
   List<int> bytes, {
   String? contentType,

@@ -10,6 +10,7 @@ import 'package:zero_player/core/network/network_target_policy.dart';
 import 'package:zero_player/features/books/data/book_client.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
 import 'package:zero_player/features/books/data/legado/legado_search_session.dart';
+import 'package:zero_player/features/books/data/legado/legado_request.dart';
 
 import '../../test_support/publication_catalogue_fixture.dart';
 
@@ -24,6 +25,81 @@ void main() {
                 as List)
             .cast<Map>();
   });
+  test(
+    'archived static search forms round-trip with duplicates and special characters',
+    () {
+      final source = parseBookSourceRecord({
+        'bookSourceName': '解析回放',
+        'bookSourceUrl': 'https://books.example/',
+        'searchUrl': '/find?q={{key}}',
+        'ruleSearch': {'bookList': 'li', 'name': 'a@text', 'bookUrl': 'a@href'},
+        'ruleContent': {'content': 'p@text'},
+      });
+      const keyword = '书+春&x=2';
+      var checked = 0, repeated = 0;
+      for (final row in rows) {
+        if (!const {
+          '0',
+          'text',
+          '',
+        }.contains((row['bookSourceType'] ?? '0').toString())) {
+          continue;
+        }
+        final url = row['searchUrl'];
+        if (url is! String || !url.contains(',') || !url.contains('{{key}}')) {
+          continue;
+        }
+        Object? data;
+        try {
+          data = jsonDecode(url.substring(url.indexOf(',') + 1));
+        } on FormatException {
+          continue;
+        }
+        if (data is! Map || '${data['method']}'.toUpperCase() != 'POST') {
+          continue;
+        }
+        final body = data['body'];
+        if (body is! String ||
+            !body.contains('{{key}}') ||
+            body.trimLeft().startsWith('{') ||
+            body
+                .replaceAll('{{key}}', '')
+                .replaceAll('{{page}}', '')
+                .contains('{{')) {
+          continue;
+        }
+        // Only replay the form and codec. Never execute archive scripts or
+        // contact a site, and never copy its headers to the fixture.
+        final rule =
+            '/find,${jsonEncode({'method': 'POST', 'charset': data['charset'], 'body': body})}';
+        final request = LegadoRequest.parse(
+          source,
+          source.endpoint,
+          rule,
+          key: keyword,
+          page: 3,
+        );
+        final fields = request.formFields!;
+        expect(
+          fields,
+          hasLength(body.split('&').where((s) => s.isNotEmpty).length),
+        );
+        expect(fields.any((p) => p.$2?.contains(keyword) == true), isTrue);
+        final stored = LegadoRequest.parse(
+          source,
+          source.endpoint,
+          request.reference,
+        );
+        expect(stored.formFields, fields);
+        expect(stored.targetKey, request.targetKey);
+        if (fields.length != request.form!.length) repeated++;
+        checked++;
+      }
+      expect(checked, greaterThanOrEqualTo(838));
+      expect(repeated, greaterThanOrEqualTo(8));
+    },
+  );
+
   test(
     'bundled fixed search and relative book links run against isolated fixture responses',
     () async {

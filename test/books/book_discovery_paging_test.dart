@@ -15,6 +15,59 @@ void main() {
     },
   });
 
+  test(
+    'category filters inspect every form occurrence and fail closed on arrays',
+    () {
+      const normal = LegadoCategory(
+        '历史',
+        '/list,{method:"POST",body:"c=A&page={{page}}"}',
+      );
+      const restricted = LegadoCategory('受限', '/list?c=B');
+      expect(
+        bookDiscoveryCategoryDenied(source, normal, [
+          const LegadoCategory('受限', '/list,{method:"POST",body:"c=B&c=A"}'),
+        ]),
+        isTrue,
+      );
+      for (final body in [
+        '"c=B&c=A&page=2"',
+        '"c=A&c=B&page=2"',
+        '[{"c":"B"}]',
+      ]) {
+        final next = '/list,{method:"POST",body:$body}';
+        expect(
+          bookDiscoveryNextAllowed(source, normal, [restricted], next, 2),
+          isFalse,
+        );
+        expect(
+          bookDiscoveryCategoryDenied(source, LegadoCategory('普通', next), [
+            restricted,
+          ]),
+          isTrue,
+        );
+        expect(
+          bookDiscoveryStaticTargetDenied(
+            source,
+            source.endpoint.resolve('/list'),
+            next,
+            [restricted],
+          ),
+          isTrue,
+        );
+      }
+      expect(
+        bookDiscoveryNextAllowed(
+          source,
+          normal,
+          [],
+          '/list,{method:"POST",body:"c=A&c=A&page=2"}',
+          2,
+        ),
+        isFalse,
+      );
+    },
+  );
+
   test('only a literal page binding can verify a concrete category cursor', () {
     const normal = LegadoCategory(
       '历史',

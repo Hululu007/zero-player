@@ -43,7 +43,129 @@ BookSource _readingQuerySource({String description = '版本甲'}) =>
       },
     });
 
+void _legadoPostDownload() {
+  testWidgets(
+    'dynamic search, repeated fields and nested POST chapter IDs survive a full offline download',
+    (_) async {
+      const bookId = '卷+上 &sort=2';
+      const tag = '书"签+&={{page}}<甲,乙>';
+      final source = parseBookSourceRecord({
+        'bookSourceName': '同站章节接口',
+        'bookSourceUrl': 'https://$_directHost/',
+        'searchUrl':
+            r'''/find,{'method':'POST','body':'{{JSON.stringify({"page_limit":12,"text":String(key),"category":[1,2,3,5],"page":page})}}'}''',
+        'ruleSearch': {
+          'bookList': r'$.results[*]',
+          'name': r'$.title',
+          'bookUrl':
+              r'''/detail,{"method":"POST","body":"s= &s={{$.bookId}}&empty=&flag"}''',
+        },
+        'ruleBookInfo': {
+          'name': r'$.name',
+          'tocUrl':
+              r'''/menu,{"method":"POST","body":{"bookId":"{{$.id}}","page":1}}''',
+        },
+        'ruleToc': {
+          'chapterList': r'$.chapters[*]',
+          'chapterName': r'$.title',
+          'chapterUrl':
+              r'''/reader,{"method":"POST","body":[{"name":"{{$.tag}}","ids":[{{$.serialID}}],"code":"{{$.serialID}}"}]}''',
+        },
+        'ruleContent': {'content': r'$.text'},
+      });
+      final bodies = <String>[];
+      await _withDirectSource(
+        source,
+        (app, sent) async {
+          final token = CancellationToken();
+          final repo = app.books;
+          final book = await _directHit(repo, source, token);
+          final detail = await repo.details(book, token);
+          final chapters = await repo.chapters(detail, token);
+          expect(chapters.map((chapter) => chapter.title), ['第一章', '第二章']);
+          expect(chapters.map((chapter) => chapter.id).toSet(), hasLength(2));
+          final task = app.bookDownloads.start(
+            detail,
+            chapters,
+            const BookDownloadPlan(1, 2, false, fullBook: true, retryCount: 0),
+          );
+          await task.done;
+          expect(
+            task.status,
+            BookDownloadStatus.completed,
+            reason: '${task.error} $sent $bodies',
+          );
+          expect(sent, [
+            'POST /find',
+            'POST /detail',
+            'POST /menu',
+            // A full download independently checks the complete catalog.
+            'POST /detail',
+            'POST /menu',
+            'POST /reader',
+            'POST /reader',
+          ]);
+          expect(jsonDecode(bodies[0]), {
+            'page_limit': 12,
+            'text': '春秋',
+            'category': [1, 2, 3, 5],
+            'page': 1,
+          });
+          expect(
+            bodies[1],
+            's=+&s=${Uri.encodeQueryComponent(bookId)}&empty=&flag',
+          );
+          expect(jsonDecode(bodies[2]), {'bookId': bookId, 'page': 1});
+          expect(bodies.sublist(3, 5), bodies.sublist(1, 3));
+          expect(
+            bodies.skip(5).map(jsonDecode),
+            unorderedEquals([
+              for (final i in [1, 2])
+                [
+                  {
+                    'name': tag,
+                    'ids': [i],
+                    'code': '$i',
+                  },
+                ],
+            ]),
+          );
+          for (final (i, chapter) in chapters.indexed) {
+            final saved = BookChapter.fromJson(chapter.toJson());
+            final offline = await repo.offlineText(detail, saved, token);
+            expect(offline.body, contains('章节${i + 1}正文'));
+          }
+          expect(sent, hasLength(7));
+        },
+        custom: (req, _) async {
+          final text = await utf8.decoder.bind(req).join();
+          bodies.add(text);
+          req.response.headers.contentType = ContentType.json;
+          final data = switch (req.uri.path) {
+            '/find' => {
+              'results': [
+                {'title': '春秋', 'bookId': bookId},
+              ],
+            },
+            '/detail' => {'name': '春秋', 'id': bookId},
+            '/menu' => {
+              'chapters': [
+                for (final i in [1, 2])
+                  {'title': i == 1 ? '第一章' : '第二章', 'serialID': i, 'tag': tag},
+              ],
+            },
+            '/reader' => {'text': '章节${jsonDecode(text)[0]['ids'][0]}正文。' * 24},
+            _ => {},
+          };
+          req.response.write(jsonEncode(data));
+        },
+      );
+    },
+  );
+}
+
 void _legadoReadingQueries() {
+  _legadoPostDownload();
   testWidgets(
     'reviewed reading queries cover listing, details, directory, full download and offline use',
     (_) async {

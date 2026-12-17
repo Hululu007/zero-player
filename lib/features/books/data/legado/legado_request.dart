@@ -10,6 +10,8 @@ import '../../domain/legado_source.dart';
 import '../../domain/legado_web_options.dart';
 import 'legado_encoding.dart';
 
+part 'legado_post_template.dart';
+
 final _optionsStart = RegExp(r',\s*\{(?!\{)');
 final _placeholders = RegExp(r'\{\{(.*?)\}\}', dotAll: true);
 final _staticPlaceholder = RegExp(
@@ -283,6 +285,23 @@ String _responseScript(BookSource source, Map options) {
   throw const FormatException('响应脚本已更新，请刷新目录');
 }
 
+(String, Encoding) _requestCharset(Map options) {
+  final charset = '${options['charset'] ?? 'utf-8'}'
+      .trim()
+      .toLowerCase()
+      .replaceAll('_', '-');
+  final encoding = switch (charset) {
+    '' || 'escape' || 'utf-8' || 'utf8' => utf8,
+    'gbk' || 'gb2312' || 'gb-2312' || 'gb18030' || 'cp936' => gbk,
+    'ascii' => ascii,
+    'latin1' || 'iso-8859-1' => latin1,
+    _ =>
+      legadoCharsets[charset] ??
+          (throw const FormatException('搜索 URL 使用不支持的字符集')),
+  };
+  return (charset, encoding);
+}
+
 typedef LegadoUrlRewrite = String? Function(String code, String address);
 
 final class LegadoRequest {
@@ -292,7 +311,7 @@ final class LegadoRequest {
     this._specificHeaders,
     this.encoding,
     this.web,
-    this.form,
+    this.formFields,
     this.json, {
     this.zip = false,
     this.bodyScript = '',
@@ -331,19 +350,7 @@ final class LegadoRequest {
         ? const {}
         : _requestObject(rule.substring(start + 1), page);
     if (options is! Map) throw const FormatException('Legado URL 请求选项无效');
-    final charset = '${options['charset'] ?? 'utf-8'}'
-        .trim()
-        .toLowerCase()
-        .replaceAll('_', '-');
-    final encoding = switch (charset) {
-      '' || 'escape' || 'utf-8' || 'utf8' => utf8,
-      'gbk' || 'gb2312' || 'gb-2312' || 'gb18030' || 'cp936' => gbk,
-      'ascii' => ascii,
-      'latin1' || 'iso-8859-1' => latin1,
-      _ =>
-        legadoCharsets[charset] ??
-            (throw const FormatException('搜索 URL 使用不支持的字符集')),
-    };
+    final (charset, encoding) = _requestCharset(options);
     final web = source.kind == BookKind.text && !media && source.hasLegadoWeb
         ? LegadoWebOptions.parse(options)
         : null;
@@ -437,13 +444,36 @@ final class LegadoRequest {
     }
     if (method != 'POST') throw const FormatException('Legado 仅支持 GET 和 POST');
     final body = options['body'];
-    final object = body is String && body.trimLeft().startsWith('{')
-        ? _requestObject(body, page)
-        : body;
-    if (object is Map) {
-      final rendered =
-          _renderJson(object, key, page, base, source.endpoint, 0, evaluate)
-              as Map<String, Object?>;
+    final raw = body is String ? body.trim() : '';
+    final dynamicJson =
+        raw.startsWith('{{') &&
+        raw.endsWith('}}') &&
+        raw.substring(2).trimLeft().startsWith('JSON.stringify(');
+    final literal = dynamicJson || options['_zpLiteral'] == true;
+    final Object? object;
+    if (dynamicJson) {
+      if (evaluate == null) throw const FormatException('请求体需要先执行书源表达式');
+      final text = evaluate(raw.substring(2, raw.length - 2).trim());
+      object = jsonDecode(text);
+      if (object is! Map && object is! List) {
+        throw const FormatException('请求体表达式应返回 JSON 对象或数组');
+      }
+    } else if (raw.startsWith('{') || raw.startsWith('[')) {
+      object = _requestObject(raw, page);
+    } else {
+      object = body;
+    }
+    if (object is Map || object is List) {
+      final rendered = _renderJson(
+        object,
+        key,
+        page,
+        base,
+        source.endpoint,
+        0,
+        evaluate,
+        literal,
+      );
       return LegadoRequest._(
         uri,
         headers,
@@ -459,46 +489,48 @@ final class LegadoRequest {
     if (body is! String && body != null) {
       throw const FormatException('Legado POST 请求体无效');
     }
-    // Legacy forms mix literal Chinese fields, percent escapes and template
-    // expressions. Protect the expressions and only encode missing escapes.
-    final Map<String, String> fields;
+    // Only split delimiters from the rule. Raw or decoded placeholder
+    // values (including &, +, =, and another template) are always data.
+    final form = <(String, String?)>[];
     try {
-      final encoded = (body as String? ?? '')
-          .replaceAllMapped(
-            _placeholders,
-            (m) => Uri.encodeQueryComponent(m[0]!, encoding: encoding),
-          )
-          .replaceAllMapped(
+      final encoded = _render(
+        body as String? ?? '',
+        key: key,
+        page: page,
+        base: base,
+        endpoint: source.endpoint,
+        evaluate: evaluate,
+        formEncoding: encoding,
+      );
+      String decode(String text) {
+        final value = Uri.decodeQueryComponent(
+          text.replaceAllMapped(
             RegExp(r'[^\x00-\x7f]+|%(?![0-9a-fA-F]{2})'),
             (m) => encodeDocumentComponent(m[0]!, encoding),
-          );
-      fields = Uri.splitQueryString(encoded, encoding: encoding);
+          ),
+          encoding: encoding,
+        );
+        return charset == 'escape' ? legadoEscape(value) : value;
+      }
+
+      for (final pair in encoded.split('&')) {
+        if (pair.isEmpty) continue;
+        if (form.length >= 40) throw const FormatException('Legado 表单字段过多');
+        final split = pair.indexOf('=');
+        final name = decode(split < 0 ? pair : pair.substring(0, split));
+        if (name.isEmpty) throw const FormatException('Legado 表单字段名为空');
+        form.add((name, split < 0 ? null : decode(pair.substring(split + 1))));
+      }
     } on ArgumentError {
       throw const FormatException('Legado 表单字段编码无效');
     }
-    if (fields.length > 40) throw const FormatException('Legado 表单字段过多');
-    String formValue(String text) =>
-        charset == 'escape' ? legadoEscape(text) : text;
-    final form = {
-      for (final entry in fields.entries)
-        formValue(entry.key): formValue(
-          _render(
-            entry.value,
-            key: key,
-            page: page,
-            base: base,
-            endpoint: source.endpoint,
-            evaluate: evaluate,
-          ),
-        ),
-    };
     return LegadoRequest._(
       uri,
       headers,
       specificHeaders,
       encoding,
       web,
-      form,
+      List.unmodifiable(form),
       null,
       zip: zip,
       bodyScript: bodyScript,
@@ -512,8 +544,19 @@ final class LegadoRequest {
   final LegadoWebOptions? web;
   final bool zip;
   final String bodyScript;
-  final Map<String, String>? form;
-  final Map<String, Object?>? json;
+  final List<(String, String?)>? formFields;
+  // A name-only projection is sufficient for checking sensitive field
+  // names. Submission and category filters must retain all occurrences.
+  late final Map<String, String>? form = formFields == null
+      ? null
+      : Map.unmodifiable({
+          for (final (name, value) in formFields!) name: value ?? '',
+        });
+  bool get simpleForm =>
+      formFields == null ||
+      (formFields!.length == form!.length &&
+          formFields!.every((pair) => pair.$2 != null));
+  final Object? json;
 
   // URL options override the source defaults and are the only headers
   // included in the saved request reference.
@@ -538,10 +581,15 @@ final class LegadoRequest {
         web == null) {
       return '';
     }
-    final data = form;
-    final body = data == null ? json : encodeDocumentForm(data, encoding);
-    return '$uri,${jsonEncode({if (zip) 'type': 'zip', if (bodyScript.isNotEmpty) '_zpBodyId': _bodyId(bodyScript), if (_specificHeaders.isNotEmpty) 'headers': _specificHeaders, if (body != null) 'method': 'POST', 'body': ?body, if (data != null && encoding != utf8) 'charset': encoding.name, ...?web?.toJson()})}';
+    final data = formFields;
+    final body = data == null ? json : encodeDocumentFormFields(data, encoding);
+    return '$uri,${jsonEncode({if (zip) 'type': 'zip', if (bodyScript.isNotEmpty) '_zpBodyId': _bodyId(bodyScript), if (_specificHeaders.isNotEmpty) 'headers': _specificHeaders, if (body != null) 'method': 'POST', 'body': ?body, if (json != null && _containsTemplate(json!)) '_zpLiteral': true, if (data != null && encoding != utf8) 'charset': encoding.name, ...?web?.toJson()})}';
   }
+}
+
+bool _containsTemplate(Object value) {
+  final text = jsonEncode(value);
+  return text.contains('{{') || text.contains('<');
 }
 
 Object? _renderJson(
@@ -552,17 +600,21 @@ Object? _renderJson(
   Uri endpoint,
   int depth,
   String Function(String)? evaluate,
+  bool literal,
 ) {
   if (depth > 12) throw const FormatException('Legado 请求体嵌套过深');
   return switch (data) {
-    String value => _render(
-      value,
-      key: key,
-      page: page,
-      base: base,
-      endpoint: endpoint,
-      evaluate: evaluate,
-    ),
+    String value =>
+      literal
+          ? value
+          : _render(
+              value,
+              key: key,
+              page: page,
+              base: base,
+              endpoint: endpoint,
+              evaluate: evaluate,
+            ),
     Map value => <String, Object?>{
       for (final entry in value.entries)
         entry.key as String: _renderJson(
@@ -573,6 +625,7 @@ Object? _renderJson(
           endpoint,
           depth + 1,
           evaluate,
+          literal,
         ),
     },
     List value =>
@@ -586,6 +639,7 @@ Object? _renderJson(
               endpoint,
               depth + 1,
               evaluate,
+              literal,
             ),
           )
           .toList(),
@@ -600,12 +654,13 @@ String _render(
   required Uri base,
   required Uri endpoint,
   String Function(String)? evaluate,
+  Encoding? formEncoding,
 }) {
   final paging = input.replaceAllMapped(RegExp(r'<([^<>]*)>'), (match) {
     final choices = match[1]!.split(',');
     return choices[(page - 1).clamp(0, choices.length - 1)].trim();
   });
-  return paging.replaceAllMapped(_placeholders, (match) {
+  String resolve(Match match) {
     final expression = match[1]!.replaceAll(RegExp(r'\s+'), '');
     if (const {
       'key',
@@ -626,5 +681,23 @@ String _render(
     if (number != null) return '$number';
     if (evaluate != null) return evaluate(match[1]!.trim());
     throw const FormatException('Legado URL 使用未支持的模板表达式');
+  }
+
+  return paging.replaceAllMapped(_placeholders, (match) {
+    final value = resolve(match);
+    if (formEncoding == null) return value;
+    final expression = match[1]!.trim();
+    if (evaluate != null &&
+        RegExp(
+          r'^(?:java\.encodeURI|encodeURIComponent)\(',
+        ).hasMatch(expression) &&
+        !const {
+          'encodeURIComponent(key)',
+          'java.encodeURI(key)',
+        }.contains(expression.replaceAll(RegExp(r'\s+'), '')) &&
+        !value.contains(RegExp(r'[&=]'))) {
+      return value;
+    }
+    return encodeDocumentComponent(value, formEncoding);
   });
 }

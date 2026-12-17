@@ -1045,7 +1045,7 @@ final class LegadoRules {
 
   String _template(String rule, Object? value, Object? row, int depth) {
     var count = 0, length = 0;
-    return rule.replaceAllMapped(_tokens, (match) {
+    String resolve(Match match) {
       if (++count > 128) throw const FormatException('Legado 模板参数过多');
       final text = match[3] != null
           ? _getVariable(match[3]!)
@@ -1055,7 +1055,13 @@ final class LegadoRules {
         throw const FormatException('Legado 模板结果过长');
       }
       return text;
-    });
+    }
+
+    if (source.kind == BookKind.text) {
+      final post = renderLegadoPostTemplate(rule, _tokens, resolve);
+      if (post != null) return post;
+    }
+    return rule.replaceAllMapped(_tokens, resolve);
   }
 
   String _parameter(String field, Object? value, Object? row, int depth) {

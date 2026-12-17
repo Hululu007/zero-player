@@ -77,12 +77,15 @@ final class DocumentClient {
   /// validate its Location separately before making any new request.
   Future<Document> postJson(
     Uri uri,
-    Map<String, Object?> data, {
+    Object data, {
     Map<String, String> headers = const {},
     int maxBytes = 2 * 1024 * 1024,
     CancellationToken? cancellation,
     bool captureRedirect = false,
   }) async {
+    if (data is! Map<String, Object?> && data is! List<Object?>) {
+      throw const FormatException('JSON 请求体应为对象或数组');
+    }
     final bytes = utf8.encode(jsonEncode(data));
     return _post(
       uri,
@@ -107,6 +110,24 @@ final class DocumentClient {
   }) => _post(
     uri,
     utf8.encode(encodeDocumentForm(data, encoding)),
+    'application/x-www-form-urlencoded;charset=${encoding == utf8 ? 'UTF-8' : encoding.name}',
+    captureRedirect: captureRedirect,
+    headers: headers,
+    maxBytes: maxBytes,
+    cancellation: cancellation,
+  );
+
+  Future<Document> postFormFields(
+    Uri uri,
+    Iterable<(String, String?)> fields, {
+    required Map<String, String> headers,
+    required int maxBytes,
+    required CancellationToken cancellation,
+    required Encoding encoding,
+    required bool captureRedirect,
+  }) => _post(
+    uri,
+    utf8.encode(encodeDocumentFormFields(fields, encoding)),
     'application/x-www-form-urlencoded;charset=${encoding == utf8 ? 'UTF-8' : encoding.name}',
     captureRedirect: captureRedirect,
     headers: headers,

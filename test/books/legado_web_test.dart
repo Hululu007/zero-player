@@ -244,7 +244,7 @@ void main() {
         '/p,{webView:“true”,method:"POST",body:{"text":"“true”"}}',
       );
       expect(parsed.web, isNotNull);
-      expect(parsed.json?['text'], '“true”');
+      expect(parsed.json, {'text': '“true”'});
     },
   );
 

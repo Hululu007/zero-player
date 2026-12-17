@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/core/network/document_client.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
 import 'package:zero_player/features/books/data/legado/legado_request.dart';
+import 'package:zero_player/features/books/data/legado/legado_rules.dart';
 import 'package:zero_player/features/books/data/legado/legado_search_session.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 
@@ -19,6 +20,126 @@ BookSource _source([String search = _mobile]) => parseBookSourceRecord({
 });
 
 void main() {
+  test('catalog variables and row selectors cannot change the POST envelope', () {
+    final source = _source('/find');
+    const id = '003+&other=5';
+    const label = '标题"},{"method":"GET"},{{key}}';
+    final rules = LegadoRules(
+      source,
+      source.endpoint,
+      '',
+      variables: {'bid': id},
+    );
+    final row = {'id': 7, 'name': label};
+    LegadoRequest parse(String raw) {
+      final result = rules.field(raw, row, single: true);
+      return LegadoRequest.parse(source, source.endpoint, result);
+    }
+
+    final form = parse(
+      r'''/reader,{"method":"POST","body":"bookid=@get:{bid}&chapterid={{$.id}}"}''',
+    );
+    expect(form.form, {'bookid': id, 'chapterid': '7'});
+    final wrapped = parse(
+      r'''/reader,{'method':'POST','body':'{"chapterid":{{$.id}},"name":"{{$.name}}","bookid":"@get:{bid}"}'}''',
+    );
+    expect(wrapped.uri, source.endpoint.resolve('/reader'));
+    expect(wrapped.json, {'chapterid': 7, 'name': label, 'bookid': id});
+    expect(wrapped.hasRequestHeaders, isFalse);
+    expect(
+      LegadoRequest.parse(source, wrapped.uri, wrapped.reference).json,
+      wrapped.json,
+    );
+  });
+
+  test(
+    'form order, flags, repeated pages and literal templates survive replay',
+    () {
+      final source = _source('/find');
+      const key = '春+秋&sort=2{{page}}<a,b>';
+      LegadoRequest parse(String rule) =>
+          LegadoRequest.parse(source, source.endpoint, rule, key: key, page: 3);
+      final request = parse(
+        r'''/find,{method:'POST',body:'keyword={{key}}&page=1&over=&flag&orderby=&page={{page}}'}''',
+      );
+      expect(request.formFields, [
+        ('keyword', key),
+        ('page', '1'),
+        ('over', ''),
+        ('flag', null),
+        ('orderby', ''),
+        ('page', '3'),
+      ]);
+      expect(request.simpleForm, isFalse);
+      expect(request.reference, contains('page=1&over=&flag&orderby=&page=3'));
+      expect(parse(request.reference).targetKey, request.targetKey);
+      expect(parse(request.reference).formFields, request.formFields);
+      expect(
+        parse('/find,{method:"POST",body:"page=3"}').resourceKey,
+        isNot(parse('/find,{method:"POST",body:"page=1&page=3"}').resourceKey),
+      );
+      expect(
+        () => parse('/find,{method:"POST",body:"${'q=x&' * 40}q={{key}}"}'),
+        throwsFormatException,
+      );
+    },
+  );
+
+  test('GBK and explicitly escaped expressions bind exactly once', () {
+    final source = _source('/find');
+    final req = LegadoRequest.parse(
+      source,
+      source.endpoint,
+      r'''/find,{method:'POST',charset:'gbk',body:'s= &s={{java.encodeURI(key)}}&q={{encodeURIComponent(key.slice(1))}}'}''',
+      key: '书+&春',
+      evaluate: (code) {
+        expect(code, 'encodeURIComponent(key.slice(1))');
+        return '%2B%26';
+      },
+    );
+    expect(req.formFields, [('s', ' '), ('s', '书+&春'), ('q', '+&')]);
+    expect(req.reference, contains('s=%20&s=%CA%E9%2B%26%B4%BA&q=%2B%26'));
+    expect(
+      LegadoRequest.parse(source, source.endpoint, req.reference).formFields,
+      req.formFields,
+    );
+  });
+
+  test('a JSON expression runs once, its values are never parsed as code', () {
+    final source = _source('/find');
+    final value = [
+      {'text': '{{page}}<a,b>{{key}}', 'page': 3},
+    ];
+    final req = LegadoRequest.parse(
+      source,
+      source.endpoint,
+      r'''/find,{method:"POST",body:"{{JSON.stringify([{text:key,page:page}])}}"}''',
+      page: 3,
+      evaluate: (code) {
+        expect(code, 'JSON.stringify([{text:key,page:page}])');
+        return jsonEncode(value);
+      },
+    );
+    expect(req.json, value);
+    final saved = LegadoRequest.parse(
+      source,
+      source.endpoint,
+      req.reference,
+      evaluate: (_) => fail('evaluated data'),
+    );
+    expect(saved.json, value);
+    expect(saved.targetKey, req.targetKey);
+    expect(
+      () => LegadoRequest.parse(
+        source,
+        source.endpoint,
+        r'''/find,{method:"POST",body:"{{JSON.stringify(key)}}"}''',
+        evaluate: (_) => jsonEncode('q=bad'),
+      ),
+      throwsFormatException,
+    );
+  });
+
   test('mixed raw Chinese and escaped fields survive GB2312 POST replay', () {
     final source = _source('/s,{"webView":true}');
     final request = LegadoRequest.parse(
@@ -192,6 +313,20 @@ void main() {
         session.load(secret, fetch, helper: true),
         throwsFormatException,
       );
+      for (final body in [
+        [
+          {
+            'nested': {'session': 'discard'},
+          },
+        ],
+        'q=1&%74oken=discard&q=2',
+      ]) {
+        final rule = '/q,${jsonEncode({'method': 'POST', 'body': body})}';
+        await expectLater(
+          session.load(session.parse(rule, '', 1), fetch, helper: true),
+          throwsFormatException,
+        );
+      }
       expect(count, 0);
       expect((await session.load(request, fetch, helper: true)).text, 'ok');
       expect((await session.load(request, fetch, helper: false)).text, 'ok');

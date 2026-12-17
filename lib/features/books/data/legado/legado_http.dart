@@ -498,7 +498,7 @@ extension _LegadoHttp on LegadoBookClient {
     if (!sameOrigin && (request.json != null || request.form != null)) {
       throw const FormatException('Legado POST 仅支持来源同源地址');
     }
-    if (request.json case final Map<String, Object?> body) {
+    if (request.json case final body?) {
       return client.postJson(
         uri,
         body,
@@ -508,8 +508,8 @@ extension _LegadoHttp on LegadoBookClient {
         cancellation: token,
       );
     }
-    if (request.form case final Map<String, String> body) {
-      return client.postForm(
+    if (request.formFields case final body?) {
+      return client.postFormFields(
         uri,
         body,
         headers: headers,

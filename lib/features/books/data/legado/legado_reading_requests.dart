@@ -63,7 +63,8 @@ final class _ReadingRequests {
     final source = job.source;
     final data = request.form ?? request.json;
     if (allowed == null ||
-        data == null ||
+        data is! Map<String, Object?> ||
+        !request.simpleForm ||
         request.zip ||
         request.web != null ||
         request.bodyScript.isNotEmpty ||

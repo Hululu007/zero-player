@@ -172,6 +172,15 @@ bool _requestAllowedChecked(
   final base = _request(source, address, 1);
   final expected = _request(source, address, nextPage);
   if (base == null || expected == null) return false;
+  // Arrays and duplicate fields have server-specific binding rules. Allow
+  // pagination only with the exact body rendered by the selected template.
+  if ((target.json is List ||
+          base.json is List ||
+          !target.simpleForm ||
+          !base.simpleForm) &&
+      target.targetKey != expected.targetKey) {
+    return false;
+  }
   // Percent-encoded path separators/dots can have server-specific meanings.
   if (_encodedPathSeparator.hasMatch(_rawPath(target.uri))) return false;
   for (final item in denied) {
@@ -243,10 +252,7 @@ String _rawPath(Uri uri) => uri.toString().split('?').first.split('#').first;
 bool _denies(LegadoRequest restricted, LegadoRequest target) {
   if (restricted.uri.host != target.uri.host ||
       !_restrictedPath(restricted.uri.path, target.uri.path) ||
-      !_fixedContains(
-        _requestParameters(target),
-        _requestParameters(restricted),
-      )) {
+      !_bodyMayMatch(target, restricted)) {
     return false;
   }
   return true;
@@ -260,6 +266,13 @@ bool _deniesBook(
     restricted.uri.host == target.uri.host &&
     (_trimSlash(restricted.uri.path) == _trimSlash(target.uri.path) ||
         (paginated && _restrictedPath(restricted.uri.path, target.uri.path))) &&
+    _bodyMayMatch(target, restricted);
+
+bool _bodyMayMatch(LegadoRequest target, LegadoRequest restricted) =>
+    target.json is List ||
+    restricted.json is List ||
+    // An endpoint may choose either occurrence of a restricted name.
+    restricted.formFields?.length != restricted.form?.length ||
     _fixedContains(_requestParameters(target), _requestParameters(restricted));
 
 String _trimSlash(String path) => path.length > 1 && path.endsWith('/')
@@ -337,8 +350,20 @@ Map<String, Object?> _query(LegadoRequest request) => {
     entry.key: entry.value,
 };
 
-Map<String, Object?> _body(LegadoRequest request) =>
-    request.form ?? request.json ?? const {};
+Map<String, Object?> _body(LegadoRequest request) {
+  if (!request.simpleForm) {
+    final fields = <String, List<String>>{};
+    for (final (key, value) in request.formFields!) {
+      (fields[key] ??= []).add(value ?? '');
+    }
+    return fields;
+  }
+  return switch (request.json) {
+    Map<String, Object?> map => map,
+    List items => {'': items},
+    _ => request.form ?? const {},
+  };
+}
 
 // Servers may read the same discriminator from query, form, or JSON. Merge
 // these only for denial; positive pagination checks keep the original carrier.
