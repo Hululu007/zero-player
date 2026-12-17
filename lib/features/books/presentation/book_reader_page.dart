@@ -54,6 +54,7 @@ import '../data/legado/legado_speech_engine.dart';
 import 'book_online_voice_dialog.dart';
 import 'reader_cleanup_sheet.dart';
 import '../data/books_repository.dart';
+import 'legado_browser.dart';
 import '../data/book_catalog_rebuild.dart';
 import '../data/book_creative_drafts.dart';
 import '../data/book_store.dart';
@@ -526,16 +527,21 @@ final class _BookReaderPageState extends State<BookReaderPage>
     final result = await _books.withTemporarySourceCertificate(
       widget.book.sourceId,
       _temporaryCertificate,
-      () => _books.readWithFallback(
-        widget.book,
-        chapter,
-        token,
-        automatic: _style.automatic,
-        onSegments: (parts) => mixed = parts,
-        onPositions: (map) {
-          if (!token.isCancelled) _positions = map;
-        },
-        offlineOnly: widget.offlineOnly,
+      () => withBookPagePrompt(
+        context,
+        _books,
+        widget.book.sourceId,
+        () => _books.readWithFallback(
+          widget.book,
+          chapter,
+          token,
+          automatic: _style.automatic,
+          onSegments: (parts) => mixed = parts,
+          onPositions: (map) {
+            if (!token.isCancelled) _positions = map;
+          },
+          offlineOnly: widget.offlineOnly,
+        ),
       ),
     );
     if (!mounted || token.isCancelled) return;

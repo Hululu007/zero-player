@@ -104,6 +104,8 @@ BookSource importLegadoBook(Map raw, {bool stageSearchSites = false}) {
           (_text(raw['loginUrl']).isNotEmpty ||
               _text(raw['loginCheckJs']).isNotEmpty))
         'requiresLogin': true,
+      if (kind == 'text' && raw['loginUrl'] is String)
+        'loginPage': raw['loginUrl'],
       if (kind == 'text' && _text(_map(raw['ruleContent'])['webJs']).isNotEmpty)
         'usesBrowser': true,
       if (direct) 'directOnly': true,
@@ -239,6 +241,8 @@ BookSource importLegadoFeed(Map raw) {
           (_text(raw['loginUrl']).isNotEmpty ||
               _text(raw['loginCheckJs']).isNotEmpty))
         'requiresLogin': true,
+      if (kind == 'text' && raw['loginUrl'] is String)
+        'loginPage': raw['loginUrl'],
       if (kind == 'text' &&
           (_text(raw['injectJs']).isNotEmpty ||
               _text(raw['preloadJs']).isNotEmpty))

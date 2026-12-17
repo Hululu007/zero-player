@@ -30,6 +30,7 @@ import '../domain/book_site_audit_clues.dart';
 import '../domain/book_source_category.dart';
 import '../domain/book_source_risk.dart';
 import 'book_links.dart';
+import 'legado_browser.dart';
 
 part 'book_source_group_management.dart';
 part 'book_github_sources.dart';
@@ -1331,6 +1332,8 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
             await copyBookLink(context, source.endpoint);
           case 'probe':
             await _probe(source);
+          case 'login':
+            await _openLoginPage(source);
           case 'membership':
             await _addToGroup({source.id});
           case 'group':
@@ -1359,6 +1362,8 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
       },
       itemBuilder: (_) => [
         const PopupMenuItem(value: 'copy', child: Text('复制渠道链接')),
+        if (source.legadoLoginPage != null)
+          const PopupMenuItem(value: 'login', child: Text('打开书源登录页')),
         const PopupMenuItem(value: 'probe', child: Text('解析检测（执行来源规则）')),
         const PopupMenuItem(value: 'group', child: Text('修改来源标签')),
         const PopupMenuItem(value: 'membership', child: Text('添加到分组')),

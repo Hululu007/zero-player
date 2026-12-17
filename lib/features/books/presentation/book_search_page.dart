@@ -16,6 +16,7 @@ import '../domain/book.dart';
 import '../domain/book_search.dart';
 import 'book_cover.dart';
 import 'book_links.dart';
+import 'legado_browser.dart';
 import 'book_source_favorite.dart';
 import 'book_source_group_picker.dart';
 
@@ -311,7 +312,13 @@ class _BookSearchPageState extends State<BookSearchPage> {
         (id, _) => !_nextPage.containsKey(id) && !_failedPage.containsKey(id),
       );
       final retried = <String>{};
-      await repository.find(
+      if (!mounted) return;
+      final interactive = retry?.length == 1
+          ? retry!.single
+          : _scoped
+          ? widget.sourceId
+          : null;
+      Future<void> search() => repository.find(
         widget.kind,
         _query,
         token,
@@ -336,6 +343,9 @@ class _BookSearchPageState extends State<BookSearchPage> {
             RemoteFailure(kind: FailureKind.timeout) ||
             TimeoutException() => '站点响应超时',
             RemoteFailure() => '网络连接失败',
+            FormatException(message: '需要打开书源网页，请单独搜索该书源或在书源管理中检测') =>
+              '需要打开网页，请单独重试此书源',
+            FormatException(message: '未确认重新读取书源网页') => '已取消重新读取网页',
             FormatException() => '书源规则或返回内容不兼容',
             _ => '请求未完成',
           };
@@ -380,6 +390,7 @@ class _BookSearchPageState extends State<BookSearchPage> {
           _update(update, token, retrying: retry != null);
         },
       );
+      await withBookPagePrompt(context, repository, interactive, search);
       if (mounted && !token.isCancelled && retry != null) {
         setState(() {
           final removed = retry.difference(retried);

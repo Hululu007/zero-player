@@ -39,9 +39,10 @@ final class LegadoNeedsDocument implements Exception {
   final ({String html, String script, bool cacheFirst, String id})? render;
   final List<String> batch;
   final String address, mode;
+  bool get browser => mode == 'browser' || mode == 'awaitBrowser';
   String get key => render != null
       ? '\x00render:${render!.id}'
-      : mode == 'head' || mode == 'get'
+      : browser || mode == 'head' || mode == 'get'
       ? '\x00$mode:$address'
       : address;
   String get metadata => '\x00meta:$key';
@@ -215,6 +216,13 @@ const java = (() => {
     head: (url,headers) => connection(url,'head',headers),
     post: (url,body,headers={}) => java.connect(String(url)+','+
       stringify({method:'POST',body,headers})),
+    startBrowser: (url,title,html=null) => {
+      request('browser',String(url),html == null);
+    },
+    startBrowserAwait: (url,title,refetch=true,html=null) => {
+      const data = request('awaitBrowser',String(url),html == null && refetch === true);
+      return Object.freeze({body:()=>data.body, url:()=>data.url, toString:()=>data.body});
+    },
     webView: (html,url,js,cacheFirst=false) =>
       request('webView',String(url??''),[String(html??''),String(js??''),!!cacheFirst]),
     ajax: url => request('ajax', String(Array.isArray(url) ? url[0] : url)),
@@ -379,6 +387,18 @@ Object? _result(
 ) {
   if ((method == 'ajax' || method == 'response') && value.contains('\x00')) {
     throw const FormatException('脚本地址不能包含控制字符');
+  }
+  if (method == 'browser' || method == 'awaitBrowser') {
+    if (request.length != 3 ||
+        request[2] != true ||
+        value.length > 2048 ||
+        value.contains('\x00')) {
+      throw const FormatException('仅支持打开本站网页，无法读取浏览器内容');
+    }
+    final pending = LegadoNeedsDocument(value, method);
+    final saved = documents[pending.key];
+    if (saved == null) throw pending;
+    return method == 'browser' ? null : jsonDecode(saved);
   }
   if (method == 'webView' && request.length == 3) {
     if (request[2] case [String html, String script, bool cache]) {

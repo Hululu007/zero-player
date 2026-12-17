@@ -20,6 +20,31 @@ extension BookCatalogVisibility on BooksRepository {
               adultBookHost(host) ||
               _sourceAccess.assessedAdult('', host)));
 
+  bool canOpenLegadoPage(BookSource source, Uri target, {bool login = false}) {
+    if (closing ||
+        source.kind != BookKind.text ||
+        legadoUserPage(source.endpoint, source.endpoint, target.toString()) !=
+            target ||
+        !policy.textAllowed(target.toString()) ||
+        !policy.textAllowed(Uri.decodeComponent(target.toString()))) {
+      return false;
+    }
+    if (!login) {
+      return source.legado?.asksBrowser == true &&
+          _allowLegadoPage(source, target);
+    }
+    final current = _sourceAccess.entry(source.id);
+    return current != null &&
+        current.enabled &&
+        (!source.needsScriptReview || current.rulesReviewed) &&
+        target == source.legadoLoginPage &&
+        sourceEntryAllowed(current) &&
+        novelServiceAllowed(target.host) &&
+        !_restrictedBookTarget(source, target, null) &&
+        bookDownloadSourceFingerprint(source) ==
+            bookDownloadSourceFingerprint(current.source);
+  }
+
   /// Evaluates one catalog snapshot without opening chapter bodies.
   List<BookChapter> visibleCatalogChapters(
     Book book,

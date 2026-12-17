@@ -72,6 +72,62 @@ Uri legacyBookUri(Uri uri, {bool legacyQueryEncoding = false}) => publicBookUri(
   legacyQueryEncoding: legacyQueryEncoding,
 );
 
+// External navigation must be a literal HTTPS page on the source itself.
+// Keep search parameters, never a form, script, redirect or login credential.
+Uri? legadoUserPage(Uri endpoint, Uri base, Object? address) {
+  if (address is! String) return null;
+  final raw = address.trim();
+  if (raw.isEmpty ||
+      raw.length > 2048 ||
+      raw.startsWith('//') ||
+      !RegExp(
+        r'^(?:https?://|/|\./|[a-z0-9_-]+[./])',
+        caseSensitive: false,
+      ).hasMatch(raw) ||
+      RegExp(r'[\x00-\x20\\{}<>"#@,]').hasMatch(raw)) {
+    return null;
+  }
+  try {
+    final target = legacyBookUri(base.resolve(raw));
+    if (target.origin != endpoint.origin ||
+        RegExp(
+          r'[\\{}<>"@,;\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]',
+        ).hasMatch(Uri.decodeComponent(target.toString()))) {
+      return null;
+    }
+    for (final pair in target.queryParametersAll.entries) {
+      if (!const {
+            'q',
+            'keyword',
+            'key',
+            'searchkey',
+            'word',
+            'wd',
+            'page',
+            'id',
+            'bookid',
+            'chapterid',
+            'type',
+            'lang',
+            'action',
+            'mod',
+          }.contains(pair.key.toLowerCase()) ||
+          pair.value.length != 1 ||
+          !RegExp(
+            r'^[\p{L}\p{N} _.~-]{0,128}$',
+            unicode: true,
+          ).hasMatch(pair.value.single)) {
+        return null;
+      }
+    }
+    return target;
+  } on FormatException {
+    return null;
+  } on ArgumentError {
+    return null;
+  }
+}
+
 // The ordinary rolling shelf window and the complete transfer catalogue have
 // different jobs. Never truncate a download plan to the shelf window.
 const bookChapterCatalogLimit = 24000;
@@ -299,12 +355,15 @@ final class BookSource {
       format == BookFormat.html &&
       (legado?.rules['downloadUrls'] ?? '').isNotEmpty;
 
+  Uri? get legadoLoginPage => kind == BookKind.text ? legado?.loginPage : null;
+
   bool get hasLegadoHelpers =>
       kind == BookKind.text &&
       (hasLegadoDownloads ||
           legado?.separateReading == true ||
           legado?.usesRuleCipher == true ||
           legado?.readsResponses == true ||
+          legado?.asksBrowser == true ||
           legado?.sharesVariable == true ||
           legado?.readsNavigation == true ||
           legado?.sharesSearch == true);
@@ -517,6 +576,12 @@ bool _manmanComicRule(Map data) {
 
 Map _repairedLegadoRules(Map data) {
   var legado = _comicLegadoRules(data);
+  if (legado.containsKey('loginPage')) {
+    final endpoint = Uri.parse(data['url'] as String);
+    final page = legadoUserPage(endpoint, endpoint, legado['loginPage']);
+    legado = Map.of(legado)..remove('loginPage');
+    if (page != null) legado['loginPage'] = page.toString();
+  }
   legado = repairDushuLegadoSource(data, legado);
   legado = repairKuwoLegadoSource(data, legado);
   legado = repairYuqueLegadoSource(data, legado);

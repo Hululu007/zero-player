@@ -26,6 +26,7 @@ import 'legado_request.dart';
 import 'legado_rate.dart';
 import 'kuwo_discovery.dart';
 import 'legado_rule_tokens.dart';
+import 'legado_browser.dart';
 import 'legado_script.dart';
 import 'legado_search_session.dart';
 import 'legado_subscription.dart';
@@ -1140,6 +1141,15 @@ final class LegadoBookClient {
         }
         if (attempt >= 3 || documents.containsKey(pending.key)) {
           throw const FormatException('Legado 脚本请求超过限制');
+        }
+        if (pending.browser) {
+          documents[pending.key] = await _browserCall(
+            job,
+            pending,
+            token,
+            requestGuard,
+          );
+          continue;
         }
         if (pending.render != null) {
           documents[pending.key] = await _renderCall(

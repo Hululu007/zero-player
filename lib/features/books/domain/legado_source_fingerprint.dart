@@ -16,6 +16,7 @@ String legadoSourceFingerprint(LegadoSource source) => sha256
               ..remove('chapterFields')
               ..remove('concurrentRate')
               ..remove('requiresLogin')
+              ..remove('loginPage')
               ..remove('usesBrowser'),
           ),
         ),

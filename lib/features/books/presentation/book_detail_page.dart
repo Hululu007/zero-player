@@ -18,6 +18,7 @@ import 'book_export_format_dialog.dart';
 import '../data/book_catalog_rebuild.dart';
 import 'book_rebuild_dialog.dart';
 import '../data/books_repository.dart';
+import 'legado_browser.dart';
 import '../data/book_download_coordinator.dart';
 import '../data/book_shelf_lists.dart';
 import '../domain/book.dart';
@@ -292,7 +293,18 @@ final class _BookDetailPageState extends State<_BookDetailContent> {
     }
   }
 
-  Future<void> _load(CancellationToken token, {bool refresh = false}) async {
+  Future<void> _load(CancellationToken token, {bool refresh = false}) =>
+      withBookPagePrompt(
+        context,
+        _books,
+        _book.sourceId,
+        () => _loadBook(token, refresh: refresh),
+      );
+
+  Future<void> _loadBook(
+    CancellationToken token, {
+    required bool refresh,
+  }) async {
     // Detail policy must settle before showing cached titles or starting a
     // chapter request. Local metadata can be read while it settles.
     final book = _book;

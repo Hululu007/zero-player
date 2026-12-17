@@ -17,6 +17,24 @@ List<String> legadoReviewReasons(BookSourceEntry entry) {
 }
 
 extension _LegadoSourceReview on _BookSourcesPageState {
+  Future<void> _openLoginPage(BookSource source) => _run(() async {
+    final target = source.legadoLoginPage;
+    if (!mounted || target == null) return;
+    final token = _token = CancellationToken();
+    try {
+      await confirmBookPage(
+        context,
+        _services.books,
+        source,
+        target,
+        token,
+        login: true,
+      );
+    } finally {
+      if (identical(token, _token)) _token = null;
+    }
+  }, protected: true);
+
   Future<void> _probe(BookSource source) async {
     final current = _entries.where((e) => e.source.id == source.id).firstOrNull;
     if (current != null &&
@@ -35,11 +53,16 @@ extension _LegadoSourceReview on _BookSourcesPageState {
       final token = _token = CancellationToken();
       setStateIfMounted(() {});
       try {
-        await _services.books.probe(
-          source,
-          query,
-          token,
-          reviewedSearch: source.needsScriptReview ? current : null,
+        await withBookPagePrompt(
+          context,
+          _services.books,
+          source.id,
+          () => _services.books.probe(
+            source,
+            query,
+            token,
+            reviewedSearch: source.needsScriptReview ? current : null,
+          ),
         );
       } finally {
         if (identical(token, _token)) setStateIfMounted(() => _token = null);

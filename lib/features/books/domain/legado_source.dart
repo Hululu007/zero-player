@@ -23,6 +23,9 @@ final class LegadoSource {
       originalHost = _string(data['originalHost'], 253),
       separateReading = data['separateReading'] == true,
       requiresLogin = data['requiresLogin'] == true,
+      loginPage = data['loginPage'] is String
+          ? Uri.tryParse(data['loginPage'] as String)
+          : null,
       usesBrowser = data['usesBrowser'] == true,
       webFile = data['webFile'] == true,
       directOnly = data['directOnly'] == true,
@@ -37,6 +40,7 @@ final class LegadoSource {
 
   final String search, library, comment, bookUrlPattern;
   final bool enabledExplore, requiresLogin, usesBrowser, directOnly;
+  final Uri? loginPage;
   final String originalHost;
   final bool separateReading, webFile;
 
@@ -215,6 +219,9 @@ final class LegadoSource {
     RegExp(r'\bsource\s*\.\s*(?:set|get)Variable\s*\(').hasMatch,
   );
 
+  late final bool asksBrowser = _code.any(
+    RegExp(r'\bjava\s*\.\s*startBrowser(?:Await)?\s*\(').hasMatch,
+  );
   late final bool callsWebView = _code.any(
     RegExp(r'\bjava\s*\.\s*webView\s*\(').hasMatch,
   );
@@ -254,6 +261,9 @@ final class LegadoSource {
     }
     if (sharesVariable) {
       yield '脚本可在内存中暂存一项数据，供本书源后续搜索和阅读时使用';
+    }
+    if (asksBrowser) {
+      yield '书源可能请求打开本站网页。每次都由你确认，浏览器的登录状态不会传给书源';
     }
     if (callsWebView) {
       yield '书源可在后台解析本站网页或规则提供的 HTML，不会读取浏览器的登录状态';
@@ -327,6 +337,7 @@ final class LegadoSource {
     if (originalHost.isNotEmpty) 'originalHost': originalHost,
     if (separateReading) 'separateReading': true,
     if (requiresLogin) 'requiresLogin': true,
+    if (loginPage != null) 'loginPage': loginPage.toString(),
     if (usesBrowser) 'usesBrowser': true,
     if (webFile) 'webFile': true,
     if (directOnly) 'directOnly': true,
