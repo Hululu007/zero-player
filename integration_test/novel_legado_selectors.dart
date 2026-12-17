@@ -1,6 +1,115 @@
 part of 'novel_legado_native_test.dart';
 
+void _scriptFieldCases() {
+  testWidgets(
+    'quoted JSON and HTML fields and regex group URLs download distinct chapters',
+    (_) async {
+      const host = 'catalog.fixture.example';
+      final source = parseBookSourceRecord({
+        'bookSourceName': '混合字段',
+        'bookSourceUrl': 'https://$host',
+        'searchUrl': '/search',
+        'ruleSearch': {
+          'bookList': r'$.items[*]',
+          'name': r'@put:{"bid":"$.id"}$.name',
+          'bookUrl':
+              r"""@js:baseUrl.replace('/search','/book/@get:{bid}/{{$.slug}}')""",
+        },
+        'ruleBookInfo': {
+          'intro': 'p@text',
+          'tocUrl': r"""@js:"/index/{{@@a@data-id}}/list" """,
+        },
+        'ruleToc': {
+          'chapterList': r':row\[(\d+)\|([^\]|]+)\|(\w+)(?:\|(\w+))?\]',
+          'chapterName': r'@put:{"row":"$1"}$2@js:##{{book.name}}',
+          'chapterUrl': r"""@js:
+          var bid=baseUrl.match(/\d+/);
+          java.put('bid',bid);
+          '/$3?row=@get:{row}&v=$4'""",
+        },
+        'ruleContent': {
+          'content':
+              r"""p@text<js>java.get('bid')==='78' ? result.replace(/##/g,'##') : ''##提示词</js>""",
+        },
+      });
+      await _verifySelectorDownload(host, source, (req) async {
+        final r = req.response;
+        r.headers.contentType = req.uri.path == '/search'
+            ? ContentType.json
+            : ContentType.html;
+        final payload = switch (req.uri.path) {
+          '/search' => '{"items":[{"id":78,"slug":"spring","name":"春秋"}]}',
+          '/book/78/spring' => '<p>故事简介</p><a data-id="78">目录</a>',
+          '/index/78/list' => 'row[1|春秋第一章|first|new]row[2|春秋第二章|second]',
+          '/first'
+              when req.uri.queryParameters['row'] == '1' &&
+                  req.uri.queryParameters['v'] == 'new' =>
+            '<p>第一章提示词正文</p><p>末段</p>',
+          '/second'
+              when req.uri.queryParameters['row'] == '2' &&
+                  req.uri.queryParameters['v'] == '' =>
+            '<p>第二章正文</p><p>末段</p>',
+          _ => null,
+        };
+        if (payload == null) {
+          r.statusCode = 404;
+        } else {
+          r.write(payload);
+        }
+        await r.close();
+      });
+    },
+  );
+  testWidgets(
+    'script slots remain values in quoted, template and bare expressions',
+    (_) async {
+      const raw =
+          r'''a'";java.ajax('/never'); // ${1+2} ` @get:{other} {{$.id}} $1\''';
+      final source = parseBookSourceRecord({
+        'bookSourceName': '脚本内数据',
+        'bookSourceUrl': 'https://catalog.fixture.example',
+        'searchUrl': '/find',
+        'ruleContent': {
+          'content': r'''@js:
+        // Example: '{{$.id}}' and @get:{other} must not rewrite comments.
+        const got=java.getString('$.text');
+        const a='left{{$.text}}right'.slice(4,-5);
+        const b="prefix:\"@get:{tag}\"";
+        const c=`name:{{$.text}}/${1+2}`;
+        const pairs=java.getElements(':key=(a|b)(z)?','key=a key=bz');
+        const n={{$.id}};
+        const id='{{$.id}}';
+        const f=!{{$.flag}};
+        const z='{{$.empty}}';
+        (pairs.size()===2 && pairs[0][2]==='' && pairs[1][1]==='b' &&
+          a===got && b==='prefix:"'+got+'"' && c==='name:'+got+'/3' &&
+          n===7 && id==='7' && f && z==='' && 'x'.replace(/(x)/,'$1')==='x') ? '字段正确' : '字段错误';
+      ''',
+        },
+      });
+      final value = '$raw\n第二行';
+      final page = await runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.content,
+          input: jsonEncode({
+            'text': value,
+            'id': 7,
+            'flag': false,
+            'empty': null,
+          }),
+          variables: {'tag': value, 'other': '错误'},
+        ),
+        CancellationToken(),
+      );
+      expect(page.content, '字段正确');
+    },
+  );
+}
+
 void _legadoSelectors() {
+  _scriptFieldCases();
   _scriptSelectors();
   _detailRequests();
   testWidgets(

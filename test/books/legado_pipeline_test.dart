@@ -318,6 +318,41 @@ void main() {
       expect(page.books.last.title, '乙');
     },
   );
+  test(
+    'regex row links bind variables and groups together without a second expansion',
+    () async {
+      final source = _source(
+        toc: {
+          'chapterList': r':entry\[(\d+)/([^\]|]+)(?:\|([^\]]+))?\]',
+          'chapterName': r'@put:{"item":"$1"}$2',
+          'chapterUrl': r'/read/@get:{id}/$1?part=@get:{item}&v=$3',
+          'updateTime': r'@get:{title}/$1/@get:{suffix}',
+        },
+      );
+      final page = await runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.toc,
+          input: 'entry[12/甲|a]entry[13/乙]',
+          variables: const {'id': 'book', 'suffix': r'$2'},
+        ),
+        CancellationToken(),
+      );
+      expect(page.chapters.map((c) => c.uri.path), [
+        '/read/book/12',
+        '/read/book/13',
+      ]);
+      expect(page.chapters.map((c) => c.uri.query), [
+        'part=12&v=a',
+        'part=13&v=',
+      ]);
+      expect(page.chapters.map((c) => c.updatedLabel), [
+        r'甲/12/$2',
+        r'乙/13/$2',
+      ]);
+    },
+  );
   test('row variables and exclusion indexes resolve the right book', () async {
     final source = _source(
       search: {

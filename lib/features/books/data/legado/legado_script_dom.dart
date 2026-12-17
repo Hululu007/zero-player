@@ -32,10 +32,13 @@ final class LegadoScriptDom {
         throw const FormatException('Legado 脚本节点过多');
       }
       // Nested JSON arrays need no node wrapping.
-      return [for (final item in value) item is dom.Node ? encode(item) : item];
+      return [
+        for (final item in value)
+          item is dom.Node || item is RegExpMatch ? encode(item) : item,
+      ];
     }
     if (value is RegExpMatch) {
-      return [for (var i = 0; i <= value.groupCount; i++) value[i]];
+      return [for (var i = 0; i <= value.groupCount; i++) value[i] ?? ''];
     }
     return value;
   }

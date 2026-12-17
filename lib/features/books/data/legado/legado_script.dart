@@ -407,7 +407,8 @@ const java = (() => {
     hexEncodeToString: value => request('hexEncode',String(value)),
     hexDecodeToString: value => request('hexDecode', String(value)),
     md5Encode: value => request('md5', String(value)),
-    put: (key, value) => (store[key] = value),
+    // String.match returns an array, while AnalyzeRule.put stores text.
+    put: (key, value) => (store[key] = Array.isArray(value) ? String(value) : value),
     get: (key,...args) => {
       if (!args.length) {
         if (key === 'bookName' && book.name) return book.name;
