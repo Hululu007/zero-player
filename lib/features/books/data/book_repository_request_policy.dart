@@ -219,7 +219,9 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
     bool allowDisabled = false,
     bool invalidationIsBlocked = false,
   }) async {
-    if (source.format != BookFormat.html && source.kind != BookKind.comic) {
+    if (source.format != BookFormat.html &&
+        source.kind != BookKind.comic &&
+        !source.isLegadoTextFeed) {
       return _withModuleRequest(
         source.kind,
         cancellation,

@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'package:html/dom.dart' as dom;
 
 import '../../../../core/network/cancellation_token.dart';
+import '../../../sources/domain/video_source.dart' show stableId;
 import '../../domain/book.dart';
 import '../../domain/legado_source.dart';
 import '../book_chapter_pages.dart';
@@ -178,6 +179,8 @@ final class _LegadoEvaluation {
         variables: job.variables,
         listLimit: job.operation == LegadoOperation.toc
             ? bookTransferCatalogLimit + 1
+            : job.operation == LegadoOperation.articles
+            ? 5001
             : 5000,
       );
 
@@ -496,39 +499,57 @@ final class _LegadoEvaluation {
   LegadoPage _articles() {
     final root = evaluator.root;
     final result = <String, BookChapter>{};
-    for (final row in evaluator.rows(
-      evaluator.elements(rules['articles'] ?? '', root).take(500).toList(),
-    )) {
+    final rule = rules['articles'] ?? '';
+    final rows = evaluator.elements(
+      rule.replaceFirst(RegExp(r'^[-+]'), ''),
+      root,
+    );
+    if (rows.length > 5000) throw const FormatException('订阅单页超过 5000 篇，未完整加载');
+    final paging = rules['nextArticles']?.toUpperCase() == 'PAGE';
+    final next = paging ? const <String>[] : _links('nextArticles', root);
+    for (final row in evaluator.rows(rows)) {
       final title = bookLabel(_field('articleTitle', row));
       if (title.isEmpty) continue;
+      final date = bookLabel(_optional('articleDate', row));
       final media =
           source.kind == BookKind.audio && (rules['content'] ?? '').isEmpty;
+      final summary = source.kind == BookKind.text
+          ? _optional('articleDescription', row, long: true)
+          : '';
+      final description = (rules['content'] ?? '').isEmpty ? summary : '';
+      final link = _link('articleLink', row);
       final request = _request(
-        _link('articleLink', row),
+        link,
         media: media,
         comicChapter: source.kind == BookKind.comic,
       );
-      if (request == null) continue;
-      final description =
-          (rules['content'] ?? '').isEmpty && source.kind == BookKind.text
-          ? _optional('articleDescription', row, long: true)
-          : '';
+      // Text-only feeds may provide the whole article without a hyperlink.
+      // A local fragment identifies the row without manufacturing a new URL.
+      if (request == null && (link.isNotEmpty || description.isEmpty)) continue;
+      final uri =
+          request?.uri ??
+          (job.book?.uri ?? job.uri).replace(
+            fragment: stableId('$title\n$date\n$description'),
+          );
       result.putIfAbsent(
-        request.targetKey,
+        request?.targetKey ?? uri.toString(),
         () => BookChapter(
           title,
-          request.uri,
+          uri,
           body: description,
-          request: request.reference,
+          request: request?.reference ?? '',
+          updatedLabel: date,
           variables: evaluator.snapshot(delta: true),
         ),
       );
     }
+    final articles = result.isEmpty
+        ? publishedSubscription(source, job.uri, root, job.input)
+        : result.values.toList();
     return LegadoPage(
-      chapters: result.isEmpty
-          ? publishedSubscription(source, job.uri, root, job.input)
-          : result.values.toList(),
-      links: _links('nextArticles', root),
+      chapters: rule.startsWith('-') ? articles.reversed.toList() : articles,
+      links: next,
+      variables: evaluator.snapshot(),
     );
   }
 
@@ -711,7 +732,7 @@ final class _LegadoEvaluation {
     if (name == 'nextContent' && job.operation == LegadoOperation.content) {
       return evaluator.chapterLinks(rule, document);
     }
-    if (name == 'nextToc') {
+    if (name == 'nextToc' || name == 'nextArticles') {
       // Ordinary fields are limited to 4096 characters and twelve links.
       // A directory page may instead list every page of a long novel.
       return evaluator

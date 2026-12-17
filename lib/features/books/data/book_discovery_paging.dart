@@ -71,7 +71,9 @@ bool bookDiscoveryStaticTargetDenied(
   String? reference,
   Iterable<LegadoCategory> denied,
 ) {
-  if (source.format != BookFormat.html) return false;
+  if (source.format != BookFormat.html && !source.isLegadoTextFeed) {
+    return false;
+  }
   try {
     final known = <(LegadoRequest, bool)>[];
     for (final category in denied) {

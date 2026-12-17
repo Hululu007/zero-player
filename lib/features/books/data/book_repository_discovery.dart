@@ -196,6 +196,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
               interactive ? searchPages[source.id] ?? page : page,
               address,
               interactive,
+              field,
             );
             final certificate = _aggregateCertificate(source, certificatePins);
             final temporary = temporaryCertificates[source.id];
@@ -209,7 +210,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
                 !await _blocked(source.id) &&
                 _currentSearchEntry(entry)) {
               final allowEpisodeMatches =
-                  source.kind == BookKind.audio &&
+                  (source.kind == BookKind.audio || source.isLegadoTextFeed) &&
                   source.format == BookFormat.feed &&
                   field == BookSearchField.all;
               books = found
@@ -268,6 +269,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
     int page,
     Uri? address,
     bool interactive,
+    BookSearchField field,
   ) async {
     final request = CancellationToken();
     final unlink = parent.listen(request.cancel);
@@ -282,6 +284,7 @@ extension _BookRepositoryDiscovery on BooksRepository {
         category: category,
         page: page,
         bookAddress: address,
+        field: field,
       );
       request.check();
       return found;
@@ -405,10 +408,12 @@ extension _BookRepositoryDiscovery on BooksRepository {
     Uri? bookAddress,
     bool allowDisabled = false,
     BookSourceEntry? reviewedSearch,
+    BookSearchField field = BookSearchField.all,
   }) async {
     final isDiscovery =
         bookAddress == null &&
         (query.isEmpty ||
+            source.isLegadoTextFeed ||
             (source.format == BookFormat.html &&
                 source.legado != null &&
                 source.legado!.search.isEmpty));
@@ -505,7 +510,15 @@ extension _BookRepositoryDiscovery on BooksRepository {
         throw const ContentBlocked('该分页无法验证分类范围');
       }
       final List<Book> result;
-      if (query.isEmpty && bookAddress == null) {
+      if (source.isLegadoTextFeed && query.isNotEmpty) {
+        result = await _feedMatches(
+          source,
+          query,
+          lease,
+          selection.selected,
+          field,
+        );
+      } else if (query.isEmpty && bookAddress == null) {
         result = (await client.discover(
           source,
           lease.token,
@@ -529,6 +542,63 @@ extension _BookRepositoryDiscovery on BooksRepository {
     } finally {
       lease.dispose();
     }
+  }
+
+  Future<List<Book>> _feedMatches(
+    BookSource source,
+    String query,
+    _DiscoveryLease lease,
+    LegadoCategory? category,
+    BookSearchField field,
+  ) async {
+    final feeds = await client.books(
+      source,
+      '',
+      lease.token,
+      category: category,
+      allowDiscoveryNetworkExpansion: !policy.filterAdult,
+    );
+    lease.check();
+    if (field != BookSearchField.all) return feeds;
+    final match = BookSearchQuery(query, field);
+    final term = bookIdentity(query);
+    final result = <Book>[];
+    for (final feed in feeds.where(bookAllowed)) {
+      if (match.rank(feed) != null) {
+        result.add(feed);
+        continue;
+      }
+      if (term.isEmpty) continue;
+      final articles = await _withBookRequestGuard(
+        source,
+        feed,
+        lease.token,
+        (active, guard) =>
+            client.chapters(source, feed, active, requestGuard: guard),
+        allowDisabled: lease.allowDisabled,
+      );
+      lease.check();
+      final item = visibleCatalogChapters(
+        feed,
+        articles,
+      ).where((c) => bookIdentity(c.title).contains(term)).firstOrNull;
+      if (item != null) {
+        result.add(
+          feed.withDetails(
+            Book(
+              source.id,
+              source.kind,
+              feed.title,
+              '',
+              feed.uri,
+              latestChapter: item.title,
+              updatedLabel: item.updatedLabel,
+            ),
+          ),
+        );
+      }
+    }
+    return result;
   }
 
   Future<_DiscoverySelection> _discoverySelection(
@@ -572,7 +642,9 @@ extension _BookRepositoryDiscovery on BooksRepository {
     final empty =
         categories.isNotEmpty && allowed.isEmpty ||
         (categories.isEmpty &&
-            source.format == BookFormat.html &&
+            (source.format == BookFormat.html ||
+                source.isLegadoTextFeed &&
+                    source.legado!.categories.isNotEmpty) &&
             source.legado != null);
     return _DiscoverySelection(allowed, selected, empty, denied);
   }

@@ -159,6 +159,14 @@ BookSource importLegadoFeed(Map raw) {
     'mediaHosts': raw['mediaHosts'],
     'legado': {
       'search': address,
+      if (kind == 'text' &&
+          (_text(raw['loginUrl']).isNotEmpty ||
+              _text(raw['loginCheckJs']).isNotEmpty))
+        'requiresLogin': true,
+      if (kind == 'text' &&
+          (_text(raw['injectJs']).isNotEmpty ||
+              _text(raw['preloadJs']).isNotEmpty))
+        'usesBrowser': true,
       'explore': legadoCategories(
         raw['sortUrl'],
       ).map((category) => category.toJson()).toList(),
@@ -167,6 +175,8 @@ BookSource importLegadoFeed(Map raw) {
       'rules': {
         'articles': articles,
         'articleTitle': _text(raw['ruleTitle']),
+        if (_text(raw['rulePubDate']).isNotEmpty)
+          'articleDate': _text(raw['rulePubDate']),
         'articleLink': _text(raw['ruleLink']),
         'articleDescription': _text(raw['ruleDescription']),
         'nextArticles': _text(raw['ruleNextPage']),

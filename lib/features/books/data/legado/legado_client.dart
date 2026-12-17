@@ -29,7 +29,10 @@ final class LegadoBookClient {
     bool allowDiscoveryNetworkExpansion = true,
   }) async {
     final spec = source.legado!;
-    if (!spec.enabledExplore || source.format == BookFormat.feed) return [];
+    if (!spec.enabledExplore ||
+        (source.format == BookFormat.feed && !source.isLegadoTextFeed)) {
+      return [];
+    }
     final denied = <String>{};
     if (allowCategory != null) {
       for (final category in spec.categories) {
@@ -148,20 +151,80 @@ final class LegadoBookClient {
     return (books: parsed.books, next: next);
   }
 
+  Future<Book> feedBook(
+    BookSource source,
+    CancellationToken token, {
+    LegadoCategory? category,
+    bool allowDiscoveryNetworkExpansion = true,
+    BookRequestGuard? requestGuard,
+  }) async {
+    final spec = source.legado!;
+    final choice =
+        category ??
+        (source.isLegadoTextFeed ? spec.categories.firstOrNull : null);
+    final variables = <String, String>{};
+    final request = await _firstAddress(
+      source,
+      [choice?.address ?? spec.search],
+      token,
+      variables: variables,
+      requestGuard: requestGuard,
+      allowDiscoveryNetworkExpansion: allowDiscoveryNetworkExpansion,
+    );
+    if (request == null) throw const FormatException('订阅未提供可用的分类地址');
+    final group = choice?.title ?? '';
+    final title = group.isEmpty || spec.categories.length < 2
+        ? source.name
+        : bookLabel('${source.name} · $group');
+    return Book(
+      source.id,
+      source.kind,
+      title,
+      '',
+      request.uri,
+      category: group,
+      request: request.reference,
+      variables: variables,
+    );
+  }
+
   Future<Document> feedDocument(
     BookSource source,
     CancellationToken token, {
+    Book? selected,
     BookRequestGuard? requestGuard,
+    bool allowRedirects = true,
   }) async {
-    final address = source.legado!.search;
-    final request = await _firstAddress(
+    final book =
+        selected ?? await feedBook(source, token, requestGuard: requestGuard);
+    return _fetch(
       source,
-      [address],
+      _stored(source, book.uri, book.request),
       token,
       requestGuard: requestGuard,
+      allowRedirects: allowRedirects,
     );
-    if (request == null) throw const FormatException('Legado 订阅未提供可用地址');
-    return _fetch(source, request, token, requestGuard: requestGuard);
+  }
+
+  String? _feedTemplate(BookSource source, Book book, LegadoRequest first) {
+    final spec = source.legado!;
+    if (spec.rules['nextArticles']?.toUpperCase() != 'PAGE') return null;
+    final candidates = [
+      for (final entry in spec.categories)
+        if (entry.title == book.category) entry,
+      if (book.category.isEmpty) LegadoCategory('', spec.search),
+    ];
+    for (final entry in candidates) {
+      if (!entry.paginated) continue;
+      if (legadoScriptMarker.hasMatch(entry.address) ||
+          needsLegadoExpression(entry.address)) {
+        if (candidates.length == 1) return entry.address;
+        continue;
+      }
+      final candidate = _link(source, source.endpoint, entry.address, 1);
+      if (candidate?.targetKey == first.targetKey) return entry.address;
+    }
+    return null;
   }
 
   Future<List<Book>> books(
@@ -176,15 +239,16 @@ final class LegadoBookClient {
   }) async {
     final spec = source.legado!;
     if (source.format == BookFormat.feed) {
-      final book = Book(
-        source.id,
-        source.kind,
-        source.name,
-        '',
-        source.endpoint,
-      );
+      final book = source.isLegadoTextFeed
+          ? await feedBook(
+              source,
+              token,
+              category: category,
+              allowDiscoveryNetworkExpansion: allowDiscoveryNetworkExpansion,
+            )
+          : Book(source.id, source.kind, source.name, '', source.endpoint);
       final key = bookIdentity(query);
-      if (key.isEmpty || bookIdentity(source.name).contains(key)) return [book];
+      if (key.isEmpty || bookIdentity(book.title).contains(key)) return [book];
       final articles = await chapters(source, book, token);
       return articles.any((item) => bookIdentity(item.title).contains(key))
           ? [book]
@@ -324,7 +388,12 @@ final class LegadoBookClient {
     int pageConcurrency = 4,
   }) async {
     final articles = source.format == BookFormat.feed;
-    final first = articles
+    final first =
+        articles &&
+            (!source.isLegadoTextFeed ||
+                (book.uri == source.endpoint &&
+                    book.request.isEmpty &&
+                    book.category.isEmpty))
         ? await _firstAddress(
             source,
             [source.legado!.search, ...source.legado!.explore],
@@ -333,6 +402,9 @@ final class LegadoBookClient {
           )
         : _stored(source, book.uri, book.request);
     if (first == null) return [];
+    final feedTemplate = source.isLegadoTextFeed
+        ? _feedTemplate(source, book, first)
+        : null;
     final chapters = <String, BookChapter>{};
     final scheduled = <String>{first.targetKey};
     final queue = <LegadoRequest>[first];
@@ -386,6 +458,7 @@ final class LegadoBookClient {
           throw FormatException('目录第$page页没有可解析的章节，未覆盖原目录');
         }
         volume = result.lastVolume ?? volume;
+        final previousCount = chapters.length;
         for (final item in result.chapters) {
           if (chapters.containsKey(item.id)) continue;
           if (chapters.length == bookTransferCatalogLimit) {
@@ -400,6 +473,24 @@ final class LegadoBookClient {
             }
           }
           chapters[item.id] = item;
+        }
+        if (feedTemplate != null && chapters.length > previousCount) {
+          final bindings = Map.of(variables);
+          final more = await _firstAddress(
+            source,
+            [feedTemplate],
+            token,
+            variables: bindings,
+            page: page + 1,
+            requestGuard: requestGuard,
+          );
+          if (more != null && scheduled.add(more.targetKey)) {
+            if (queue.length >= BookChapterPages.maxPages) {
+              throw const FormatException('订阅分页超过安全上限，未完整加载');
+            }
+            queue.add(more);
+            variables = bindings;
+          }
         }
         for (final address in result.links) {
           if (address.startsWith('#') ||
@@ -730,6 +821,7 @@ final class LegadoBookClient {
                   source.endpoint,
                   LegadoOperation.address,
                   address: address,
+                  variables: variables ?? const {},
                   query: query,
                   page: page,
                 ),

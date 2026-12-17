@@ -215,7 +215,7 @@ final class BookClient {
     bool Function(LegadoCategory)? allowCategory,
     void Function(LegadoCategory)? onDenied,
     bool allowDiscoveryNetworkExpansion = true,
-  }) => _hasLegadoRules(source)
+  }) => _hasLegadoRules(source) || source.isLegadoTextFeed
       ? _legado.categories(
           source,
           token,
@@ -326,7 +326,16 @@ final class BookClient {
       return (books: books, next: null);
     }
     if (source.format != BookFormat.html) {
-      return (books: await books(source, '', token), next: null);
+      return (
+        books: await books(
+          source,
+          '',
+          token,
+          category: category,
+          allowDiscoveryNetworkExpansion: allowDiscoveryNetworkExpansion,
+        ),
+        next: null,
+      );
     }
     final path =
         cursor ??
@@ -406,7 +415,12 @@ final class BookClient {
       return listing.where((book) => match.rank(book) != null).toList();
     }
     if (source.format == BookFormat.feed) {
-      final feed = await _feed(source, token);
+      final feed = await _feed(
+        source,
+        token,
+        category: category,
+        allowDiscoveryNetworkExpansion: allowDiscoveryNetworkExpansion,
+      );
       final book = feed.$1;
       final text = bookIdentity(
         '${book.title} ${book.author} ${book.description}',
@@ -701,7 +715,12 @@ final class BookClient {
       );
     }
     if (source.format == BookFormat.feed) {
-      return (await _feed(source, token, requestGuard: requestGuard)).$2;
+      return (await _feed(
+        source,
+        token,
+        book: book,
+        requestGuard: requestGuard,
+      )).$2;
     }
     return _nativeChapters(source, book, token, requestGuard);
   }
@@ -725,7 +744,12 @@ final class BookClient {
     }
     if (source.format == BookFormat.feed) {
       if (chapter.body.isNotEmpty) return chapter.body;
-      final feed = await _feed(source, token);
+      final feed = await _feed(
+        source,
+        token,
+        book: book,
+        requestGuard: requestGuard,
+      );
       final body = feed.$2.where((c) => c.id == chapter.id).firstOrNull?.body;
       if (body == null || body.isEmpty) {
         throw const FormatException('订阅未提供该篇正文');
@@ -1003,8 +1027,21 @@ final class BookClient {
   Future<(Book, List<BookChapter>)> _feed(
     BookSource source,
     CancellationToken token, {
+    Book? book,
+    LegadoCategory? category,
     BookRequestGuard? requestGuard,
+    bool allowDiscoveryNetworkExpansion = true,
   }) async {
+    final selected = source.isLegadoTextFeed
+        ? book ??
+              await _legado.feedBook(
+                source,
+                token,
+                category: category,
+                requestGuard: requestGuard,
+                allowDiscoveryNetworkExpansion: allowDiscoveryNetworkExpansion,
+              )
+        : null;
     final response = source.legado == null
         ? await fetch(
             source,
@@ -1012,11 +1049,22 @@ final class BookClient {
             token,
             requestGuard: requestGuard,
           )
-        : await _legado.feedDocument(source, token, requestGuard: requestGuard);
-    return _parseFeed(source, response);
+        : await _legado.feedDocument(
+            source,
+            token,
+            selected: selected,
+            requestGuard: requestGuard,
+            allowRedirects:
+                !source.isLegadoTextFeed || allowDiscoveryNetworkExpansion,
+          );
+    return _parseFeed(source, response, selected: selected);
   }
 
-  (Book, List<BookChapter>) _parseFeed(BookSource source, Document response) {
+  (Book, List<BookChapter>) _parseFeed(
+    BookSource source,
+    Document response, {
+    Book? selected,
+  }) {
     final raw = response.text;
     if (RegExp(r'<!\s*(DOCTYPE|ENTITY)', caseSensitive: false).hasMatch(raw)) {
       throw const FormatException('订阅不能包含 XML 实体或文档类型声明');
@@ -1039,7 +1087,10 @@ final class BookClient {
       source.kind,
       title,
       author,
-      source.endpoint,
+      selected?.uri ?? source.endpoint,
+      request: selected?.request ?? '',
+      variables: selected?.variables ?? const {},
+      category: selected?.category ?? '',
       description: bookLabel(
         plainBookText(
           parseBookHtml(field(channel, atom ? 'subtitle' : 'description')),
@@ -1097,12 +1148,27 @@ final class BookClient {
           field(entry, 'link'),
           name,
         ].firstWhere((value) => value.trim().isNotEmpty);
-        final uri = source.endpoint.replace(
+        final uri = book.uri.replace(
           fragment: base64Url.encode(
             utf8.encode(id.length > 512 ? id.substring(0, 512) : id),
           ),
         );
-        items.putIfAbsent(uri, () => BookChapter(name, uri, body: body));
+        final published = atom
+            ? field(entry, 'published')
+            : field(entry, 'pubDate');
+        items.putIfAbsent(
+          uri,
+          () => BookChapter(
+            name,
+            uri,
+            body: body,
+            updatedLabel: source.isLegadoTextFeed
+                ? bookLabel(
+                    published.isNotEmpty ? published : field(entry, 'updated'),
+                  )
+                : '',
+          ),
+        );
       }
     }
     return (book, items.values.toList());

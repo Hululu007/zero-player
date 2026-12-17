@@ -212,6 +212,9 @@ final class BookSource {
     );
   }
 
+  bool get isLegadoTextFeed =>
+      kind == BookKind.text && format == BookFormat.feed && legado != null;
+
   bool get hasDiscovery =>
       format != BookFormat.html ||
       discover.isNotEmpty ||
