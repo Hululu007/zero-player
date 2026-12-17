@@ -60,7 +60,7 @@ String _normalize(String raw) {
   return result.toString();
 }
 
-typedef _Query = ({JsonPath path, String? method});
+typedef _Query = ({JsonPath path, String? method, bool plural});
 
 /// A directory can apply the same name and URL expressions thousands of times.
 final class LegadoJsonPaths {
@@ -71,7 +71,15 @@ final class LegadoJsonPaths {
     final suffix = _method.firstMatch(normalized);
     if (suffix != null) normalized = normalized.substring(0, suffix.start);
     try {
-      return (path: JsonPath(normalized), method: suffix?[1]);
+      return (
+        path: JsonPath(normalized),
+        method: suffix?[1],
+        // Inspect the source path, before rewriting a dot-number as a
+        // key/index union. Quoted punctuation does not change cardinality.
+        plural: _segments
+            .allMatches(rule.replaceFirst(_prefix, ''))
+            .any((m) => m[1] != null),
+      );
     } on FormatException {
       throw const LegadoJsonSyntax();
     }
@@ -91,21 +99,57 @@ final class LegadoJsonPaths {
 
   Object? readObject(String rule, Object? data, int limit) {
     final query = _query(rule);
-    if (query.method != null) {
-      final values = read(rule, data, limit);
-      return query.method == 'keys' ? values.toList() : values.firstOrNull;
-    }
-    final matches = query.path.readValues(data).take(limit + 1).toList();
-    final plural = _segments
-        .allMatches(rule.replaceFirst(_prefix, ''))
-        .any((m) => m[1] != null);
-    final result = plural || matches.length > 1 ? matches : matches.firstOrNull;
+    final matches = _matches(query, data, limit);
+    final result = query.plural
+        ? matches.take(limit + 1).toList()
+        : matches.firstOrNull;
     if (result is List && result.length > limit) {
       throw const FormatException('Legado 脚本 JSON 列表过长');
     }
     return result;
   }
 
+  // Jayway applies a terminal function to each JSONPath match. In
+  // particular, a wildcard over volumes does not collapse the volumes
+  // before computing each volume's chapter count.
+  Iterable<Object?> _matches(_Query query, Object? data, int limit) {
+    final values = query.path.readValues(data);
+    if (query.method == null) return values;
+    return values.map(
+      (value) => switch (query.method) {
+        'keys' when value is Map => value.keys.take(limit + 1).toList(),
+        'length' || 'size' => switch (value) {
+          List v => v.length,
+          Map v => v.length,
+          _ => null,
+        },
+        'first' when value is List => value.firstOrNull,
+        'last' when value is List => value.lastOrNull,
+        _ => null,
+      },
+    );
+  }
+
+  /// AnalyzeByJSonPath.getList accepts a list, whereas getString and
+  /// getStringList can also consume a single object or scalar. A wrapper
+  /// object must not suppress the second branch of data||data.books.
+  Iterable<Object?> readText(
+    String rule,
+    Object? data,
+    int limit, {
+    required bool rows,
+  }) {
+    final query = _query(rule);
+    final matches = _matches(query, data, limit);
+    // Indefinite selectors already produce the row sequence. Expanding
+    // its members again would split [title, url] into two unrelated rows.
+    if (query.plural) return matches.take(limit);
+    final value = matches.firstOrNull;
+    if (value is List) return value.take(limit);
+    return rows || value == null ? const [] : [value];
+  }
+
+  // Other media types retain their existing flat URL list semantics.
   Iterable<Object?> read(String rule, Object? data, int limit) {
     final query = _query(rule);
     final matches = query.path.readValues(data).take(limit);

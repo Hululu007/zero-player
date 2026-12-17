@@ -207,9 +207,13 @@ final class LegadoRules {
       ? input
       : _parse(input, keepNavigation: !chapterContent, markup: _markup);
   final _paths = LegadoJsonPaths();
-  Iterable<Object?> _json(String rule, Object? value, int limit) {
+  Iterable<Object?> _json(String rule, Object? value, {required bool list}) {
+    final limit = list ? listLimit : _fieldLimit;
     final target = value is String ? _parse(value) : value;
     if (target is dom.Node) return const [];
+    if (source.kind == BookKind.text) {
+      return _paths.readText(rule, target, limit, rows: list);
+    }
     return _paths.read(rule, target, limit);
   }
 
@@ -967,7 +971,7 @@ final class LegadoRules {
         !lower.startsWith('@xpath:')) {
       final decoded = _parse(target);
       if (decoded is Map || decoded is List) {
-        return _json(rule, decoded, list ? listLimit : _fieldLimit);
+        return _json(rule, decoded, list: list);
       }
     }
     if (lower.startsWith('@json:') ||
@@ -976,7 +980,7 @@ final class LegadoRules {
         rule == r'$' ||
         rule.startsWith(r'$.') ||
         rule.startsWith(r'$[')) {
-      return _json(rule, target, list ? listLimit : _fieldLimit);
+      return _json(rule, target, list: list);
     }
     if (lower.startsWith('@xpath:') ||
         rule.startsWith('/') ||
