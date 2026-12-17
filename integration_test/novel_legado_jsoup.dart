@@ -2,6 +2,7 @@ part of 'novel_legado_native_test.dart';
 
 void _legadoJsoup() {
   _legadoHtmlFields();
+  _legadoMarkupDownload();
   testWidgets(
     'Jsoup grouped fields retain one complete body through search, navigation and offline download',
     (_) async {
@@ -355,6 +356,70 @@ void _legadoHtmlFields() {
             }),
           );
         },
+      );
+    },
+  );
+}
+
+void _legadoMarkupDownload() {
+  testWidgets(
+    'all exposes inert source markup to rules, html and saved content exclude page code',
+    (_) async {
+      const host = 'markup.fixture.example';
+      final source = parseBookSourceRecord({
+        'bookSourceName': '标记与样式',
+        'bookSourceUrl': 'https://$host/',
+        'searchUrl': '/find?q={{key}}',
+        'ruleSearch': {
+          'bookList': '.hit',
+          'name': r'''script@all##<script>title="([^"]+)"</script>##$1###''',
+          'bookUrl': 'a@href',
+        },
+        'ruleBookInfo': {'intro': '#intro@all'},
+        'ruleToc': {
+          'chapterList': 'ol li',
+          'chapterName':
+              r'''@js:java.getString("script@all", false).match(/chapter="([^"]+)"/)[1]''',
+          'chapterUrl': 'a@href',
+        },
+        'ruleContent': {
+          'content': r'''style@all&&#nr_content@all
+@js:
+const styles=java.getStringList("style@all");
+const clean=java.getString("#nr_content@html",false);
+const all=java.getString("#nr_content@all",false);
+if (styles.size() !== 1 || !styles.first().includes("data-name") ||
+    !result.includes("unused()") || clean.includes("unused()") ||
+    !all.includes("unused()") || result.includes("隐藏")) throw Error("selection");
+const label=result.match(/data-name="([^"]+)"/)[1];
+clean.replace("章节名",label)''',
+        },
+      });
+      final paths = <String>[];
+      await _verifySelectorDownload(host, source, (req) async {
+        final path = req.uri.path;
+        paths.add(path);
+        req.response.headers.contentType = ContentType.html;
+        req.response.write(switch (path) {
+          '/find' =>
+            '<div class="hit"><script>title="春秋"</script><a href="/book">书目</a></div>',
+          '/book' =>
+            '''<div id="intro">故事简介<script src="/latest">unused()</script></div>
+          <ol><li><script>chapter="第一章"</script><a href="/first">阅读</a></li>
+          <li><script>chapter="第二章"</script><a href="/second">阅读</a></li></ol>''',
+          '/first' || '/second' =>
+            '''<style data-name="${path == '/first' ? '第一章' : '第二章'}">body{background:url(/latest)}</style>
+          <article id="nr_content"><p>章节名正文</p><b hidden>隐藏</b>
+          <script>fetch("/latest"); unused()</script><p>末段</p></article>''',
+          _ => 'unexpected',
+        });
+        await req.response.close();
+      });
+      expect(
+        paths.where(
+          (p) => !const {'/find', '/book', '/first', '/second'}.contains(p),
+        ),
+        isEmpty,
       );
     },
   );

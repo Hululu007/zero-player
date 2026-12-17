@@ -62,7 +62,7 @@ Iterable<String> _strings(Iterable<dom.Node> nodes, String field) sync* {
   if (name == 'html' || name == 'all') {
     final joined = StringBuffer();
     for (final node in BookChapterPages.checkedNodes(nodes)) {
-      final html = _extract(node, field);
+      final html = _extract(name == 'html' ? _withoutData(node) : node, field);
       if (html.isEmpty) continue;
       if (joined.isNotEmpty) joined.writeln();
       if (joined.length + html.length > BookChapterPages.maxBytes) {
@@ -81,6 +81,22 @@ Iterable<String> _strings(Iterable<dom.Node> nodes, String field) sync* {
       yield value;
     }
   }
+}
+
+// Jsoup removes nested script/style before returning the selected outer
+// markup. Never edit the caller's tree: another field can request @all.
+dom.Node _withoutData(dom.Node node) {
+  List<dom.Element> data(dom.Node root) => switch (root) {
+    dom.Element element => element.querySelectorAll('script,style'),
+    dom.Document doc => doc.querySelectorAll('script,style'),
+    _ => const [],
+  };
+  if (data(node).isEmpty) return node;
+  final copy = node.clone(true);
+  for (final e in data(copy)) {
+    e.remove();
+  }
+  return copy;
 }
 
 bool _isExtraction(String suffix) =>

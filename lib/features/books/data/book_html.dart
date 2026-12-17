@@ -3,10 +3,15 @@ import 'package:html/parser.dart' as html;
 
 import 'book_chapter_pages.dart';
 
-dom.Document parseBookHtml(String input, {bool keepNavigation = false}) {
+dom.Document parseBookHtml(
+  String input, {
+  bool keepNavigation = false,
+  bool keepDataNodes = false,
+}) {
   final document = html.parse(input);
+  final dataNodes = keepDataNodes ? '' : 'script, style, ';
   for (final node in document.querySelectorAll(
-    'script, style, iframe, object, embed, template, noscript, svg, '
+    '${dataNodes}iframe, object, embed, template, noscript, svg, '
     '[hidden], [aria-hidden="true"]${keepNavigation ? '' : ', form, nav'}',
   )) {
     node.remove();
@@ -23,10 +28,21 @@ final _leadingArrows = RegExp(r'^[»›→>《〈\s]+');
 
 /// Some sites reuse the "next page" button for the next chapter on the
 /// last page. Keep element positions intact for indexed source selectors.
-dom.Document chapterNavigation(String input) {
-  final document = parseBookHtml(input, keepNavigation: true);
+dom.Document chapterNavigation(String input, {bool keepDataNodes = false}) {
+  final document = parseBookHtml(
+    input,
+    keepNavigation: true,
+    keepDataNodes: keepDataNodes,
+  );
   for (final link in document.querySelectorAll('a[href]')) {
-    final label = link.text.trim().replaceFirst(_leadingArrows, '');
+    var visible = link;
+    if (keepDataNodes && link.querySelector('script,style') != null) {
+      visible = link.clone(true);
+      for (final node in visible.querySelectorAll('script,style')) {
+        node.remove();
+      }
+    }
+    final label = visible.text.trim().replaceFirst(_leadingArrows, '');
     if (_chapterLabel.hasMatch(label)) link.attributes.remove('href');
   }
   return document;

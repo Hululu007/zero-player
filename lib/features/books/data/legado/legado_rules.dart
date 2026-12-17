@@ -11,6 +11,7 @@ import 'legado_content_batch.dart';
 import 'legado_cache.dart';
 import 'legado_css.dart';
 import 'legado_html.dart';
+import 'legado_markup.dart';
 import 'legado_request.dart';
 import 'legado_replacement_pattern.dart';
 import 'legado_fonts.dart';
@@ -76,6 +77,7 @@ final class LegadoRules {
   final LegadoReplay replay;
   final LegadoScriptCodec _codec;
   final _replace = _FieldReplacement();
+  late final _markup = source.kind == BookKind.text ? LegadoMarkup() : null;
   final LegadoZip? zip;
   final LegadoFonts? fonts;
   final BookSource source;
@@ -181,10 +183,11 @@ final class LegadoRules {
   // Navigation may need a second copy of the page, with chapter links
   // filtered from "next page" buttons. It shares the original response.
   dom.Document? _navigation;
-  dom.Document navigation({required bool chapterPage}) =>
-      _navigation ??= chapterPage
-      ? chapterNavigation(input)
-      : parseBookHtml(input, keepNavigation: true);
+  dom.Document navigation({required bool chapterPage}) => _navigation ??=
+      _markup?.parse(input, keepNavigation: true, chapterLinks: chapterPage) ??
+      (chapterPage
+          ? chapterNavigation(input)
+          : parseBookHtml(input, keepNavigation: true));
 
   bool _page(Object? value) =>
       identical(value, root) ||
@@ -192,7 +195,7 @@ final class LegadoRules {
 
   late final Object? root = zip != null && input.startsWith('504b0304')
       ? input
-      : _parse(input, keepNavigation: !chapterContent);
+      : _parse(input, keepNavigation: !chapterContent, markup: _markup);
   final _paths = LegadoJsonPaths();
   Iterable<Object?> _json(String rule, Object? value, int limit) {
     final target = value is String ? _parse(value) : value;
@@ -232,8 +235,9 @@ final class LegadoRules {
   // AnalyzeRule.getElement keeps selected elements together for bookInfo.init
   // and setContent. Field selectors then use their combined document order.
   final _groups = Expando<dom.Document>();
+  final _markupGroups = Expando<dom.Document>();
 
-  Object? _selectorTarget(Object? value) {
+  Object? _selectorTarget(Object? value, {bool data = false}) {
     if (source.kind != BookKind.text ||
         value is! List ||
         value.isEmpty ||
@@ -242,16 +246,20 @@ final class LegadoRules {
       return value;
     }
     if (value.length == 1) return value.first;
-    final cached = _groups[value];
+    final groups = data ? _markupGroups : _groups;
+    final cached = groups[value];
     if (cached != null) return cached;
     final budget = LegadoScriptBudget();
     final html = StringBuffer();
     for (final node in BookChapterPages.checkedNodes(value)) {
-      html.writeln(budget.convert(node));
+      html.writeln(
+        budget.convert(data ? _markup!.scope(node as dom.Element) : node),
+      );
     }
-    return _groups[value] = parseBookHtml(
+    return groups[value] = parseBookHtml(
       html.toString(),
       keepNavigation: true,
+      keepDataNodes: data,
     );
   }
 
@@ -656,7 +664,9 @@ final class LegadoRules {
         (bare.startsWith('##') ||
             bare.startsWith('@@##') ||
             bare.startsWith(':'));
-    var target = value is String && !useString ? _parse(value) : value;
+    var target = value is String && !useString
+        ? _parse(value, markup: _markup)
+        : value;
     if (method == 'node') {
       if (value is String && target is dom.Document) {
         target =
@@ -938,7 +948,8 @@ final class LegadoRules {
     if (lower.startsWith('https://') || lower.startsWith('http://')) {
       return [rule];
     }
-    final target = _selectorTarget(value);
+    final data = !list && _markup != null && LegadoMarkup.readsData(rule);
+    final target = _selectorTarget(value, data: data);
     if (target is String &&
         RegExp(r'^\s*[\[{]').hasMatch(target) &&
         !lower.startsWith('@css:') &&
@@ -976,7 +987,11 @@ final class LegadoRules {
       }
       return [rule];
     }
-    final node = target is dom.Node ? target : parseBookHtml(_asText(target));
+    final node = target is dom.Node
+        ? data
+              ? _markup.scope(target)
+              : target
+        : parseBookHtml(_asText(target), keepDataNodes: data);
     final selector = rule.replaceFirst(
       RegExp(r'^(?:@css:|@@)', caseSensitive: false),
       '',
@@ -1175,7 +1190,11 @@ final class LegadoRules {
   }
 }
 
-Object? _parse(String input, {bool keepNavigation = false}) {
+Object? _parse(
+  String input, {
+  bool keepNavigation = false,
+  LegadoMarkup? markup,
+}) {
   final value = input.trimLeft();
   if (value.startsWith('{') || value.startsWith('[')) {
     try {
@@ -1184,7 +1203,8 @@ Object? _parse(String input, {bool keepNavigation = false}) {
       // HTML responses sometimes begin with a literal bracket.
     }
   }
-  return parseBookHtml(input, keepNavigation: keepNavigation);
+  return markup?.parse(input, keepNavigation: keepNavigation) ??
+      parseBookHtml(input, keepNavigation: keepNavigation);
 }
 
 Iterable<Object?> _values(Object? value) => value is List ? value : [value];
