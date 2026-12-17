@@ -73,6 +73,7 @@ import 'book_store.dart';
 import 'book_catalog_rebuild.dart';
 import 'book_catalog_window.dart';
 import 'local_book_library.dart';
+import 'legado/legado_content_batch.dart';
 import 'qidian_catalog.dart';
 import 'ximalaya_audio_client.dart';
 
@@ -80,6 +81,7 @@ export 'book_source_import_plan.dart' show BookImportChanges;
 
 part 'book_comic_download.dart';
 part 'book_chapter_download.dart';
+part 'book_legado_batch.dart';
 part 'book_direct_text.dart';
 part 'book_repository_discovery.dart';
 part 'book_repository_certificates.dart';
@@ -110,15 +112,6 @@ typedef BookEditionUpdate = ({
   int total,
   int eligible,
   bool failed,
-});
-typedef BookSearchUpdate = ({
-  String? sourceId,
-  List<Book> books,
-  int completed,
-  int total,
-  bool failed,
-  bool certificateFailed,
-  int? latencyMs,
 });
 
 final class BooksRepository {

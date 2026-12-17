@@ -158,6 +158,23 @@ final class BookClient {
   );
   Lit2GoAudioClient get _lit2go => Lit2GoAudioClient(network);
 
+  Future<Map<String, String>> legadoBatch(
+    BookSource source,
+    Book book,
+    List<BookChapter> items,
+    CancellationToken token, {
+    required BookRequestGuard requestGuard,
+  }) {
+    _requireNovelSource(source);
+    return _legado.contentBatch(
+      source,
+      book,
+      items,
+      token,
+      requestGuard: requestGuard,
+    );
+  }
+
   Future<Book> details(
     BookSource source,
     Book book,

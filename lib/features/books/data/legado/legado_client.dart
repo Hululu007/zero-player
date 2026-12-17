@@ -8,6 +8,7 @@ import '../book_chapter_pages.dart';
 import '../book_download_retry.dart';
 import '../book_request_guard.dart';
 import '../book_resource_limits.dart';
+import 'legado_content_batch.dart';
 import 'legado_request.dart';
 import 'kuwo_discovery.dart';
 import 'legado_rule_tokens.dart';
@@ -545,7 +546,8 @@ final class LegadoBookClient {
       }
     }
     if (book.kind == BookKind.text &&
-        (spec.rules.values.any(
+        (source.hasLegadoBatch ||
+            spec.rules.values.any(
               (r) =>
                   r.contains('chapter.index') ||
                   r.contains('durChapterIndex') ||
@@ -591,6 +593,39 @@ final class LegadoBookClient {
     );
     final details = result.books.firstOrNull;
     return details == null ? book : book.withDetails(details);
+  }
+
+  Future<Map<String, String>> contentBatch(
+    BookSource source,
+    Book book,
+    List<BookChapter> items,
+    CancellationToken token, {
+    required BookRequestGuard requestGuard,
+  }) async {
+    if (!source.hasLegadoBatch ||
+        items.isEmpty ||
+        items.length > LegadoContentBatch.maxChapters) {
+      return const {};
+    }
+    for (final item in items) {
+      final checked = _stored(source, item.uri, item.request);
+      requestGuard(checked.uri, checked.reference);
+    }
+    final base = source.requestTarget(book.uri);
+    final result = await _run(
+      LegadoJob(
+        source,
+        base,
+        LegadoOperation.contentBatch,
+        book: book,
+        chapter: items.first,
+        chapters: items,
+      ),
+      token,
+      requestGuard: requestGuard,
+    );
+    token.check();
+    return result.batchContent;
   }
 
   Future<String> text(

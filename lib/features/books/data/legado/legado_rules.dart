@@ -8,6 +8,7 @@ import '../../domain/book.dart';
 import '../../domain/legado_source.dart';
 import '../book_chapter_pages.dart';
 import '../book_html.dart';
+import 'legado_content_batch.dart';
 import 'legado_css.dart';
 import 'legado_request.dart';
 import 'legado_rule_tokens.dart';
@@ -182,6 +183,7 @@ final class LegadoRules {
     Object? value, {
     Object? row,
     List<Object?> fields = const [],
+    LegadoContentBatch? batch,
   }) {
     final literal = code.trim();
     if (source.legado!.library.isEmpty &&
@@ -204,6 +206,7 @@ final class LegadoRules {
             : nodes.encode(value),
         '__zpBindings': Map.of(_variables),
         '__zpFields': fields,
+        if (batch != null) '__zpBatch': true,
         'baseUrl': uri.toString(),
         'redirectUrl': uri.toString(),
         'key': key,
@@ -240,6 +243,9 @@ final class LegadoRules {
       bindings: _variables,
       documents: documents,
       select: (method, rule, data) {
+        if (method == 'cacheContent' && batch != null) {
+          return batch.save(rule, data);
+        }
         if (method == 't2s') {
           return han?.simplify(rule) ??
               (throw const FormatException('书源缺少繁简转换表'));

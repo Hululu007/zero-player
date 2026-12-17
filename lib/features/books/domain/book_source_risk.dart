@@ -222,7 +222,11 @@ bool knownUnavailableBookRule(BookSource source) =>
 bool _hasKnownRemoteCodeRule(BookSource source) {
   final legado = source.legado;
   if (legado == null) return false;
-  final fragments = [legado.library, ...legado.rules.values];
+  final fragments = [
+    legado.library,
+    ...legado.rules.values,
+    ...legado.chapterFields.values,
+  ];
   return fragments.any(
     (rule) =>
         rule.contains('global.wesrc') &&

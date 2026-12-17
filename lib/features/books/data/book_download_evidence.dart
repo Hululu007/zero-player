@@ -16,6 +16,12 @@ String bookDownloadSourceFingerprint(BookSource source) =>
         .convert(utf8.encode(jsonEncode(source.toJson())))
         .toString();
 
+// A previous search-only confirmation does not cover batch scripts.
+String bookScriptApprovalKey(BookSource source) {
+  final fingerprint = bookDownloadSourceFingerprint(source);
+  return source.hasLegadoBatch ? 'batch-v1:$fingerprint' : fingerprint;
+}
+
 final class BookDownloadEvidence {
   const BookDownloadEvidence({
     required this.target,

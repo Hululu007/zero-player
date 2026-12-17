@@ -149,12 +149,12 @@ final class BookSourceEditor {
               entry.health != old.health) {
             throw const ContentBlocked('书源已更新，请重新确认');
           }
-          if (entry.source.needsSearchReview) {
+          if (entry.source.needsScriptReview) {
             final fingerprint = bookDownloadSourceFingerprint(entry.source);
             if (fingerprint != bookDownloadSourceFingerprint(old.source)) {
               throw const ContentBlocked('书源已更新，请重新确认');
             }
-            reviews[entry.source.id] = fingerprint;
+            reviews[entry.source.id] = bookScriptApprovalKey(entry.source);
           }
         }
       }

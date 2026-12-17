@@ -12,6 +12,7 @@ import '../book_chapter_pages.dart';
 import '../book_html.dart';
 import '../book_resource_limits.dart';
 import 'legado_chapter_scripts.dart';
+import 'legado_content_batch.dart';
 import 'legado_discovery.dart';
 import 'legado_request.dart';
 import 'legado_rule_tokens.dart';
@@ -28,6 +29,7 @@ enum LegadoOperation {
   books,
   toc,
   formatToc,
+  contentBatch,
   content,
   cleanContent,
   articles,
@@ -88,6 +90,7 @@ final class LegadoPage {
     this.links = const [],
     this.nextContentLinks = const [],
     this.content = '',
+    this.batchContent = const {},
     this.categories = const [],
     this.matches = false,
     this.lastVolume,
@@ -99,6 +102,7 @@ final class LegadoPage {
   final List<String> links;
   final List<String> nextContentLinks;
   final String content;
+  final Map<String, String> batchContent;
   final List<LegadoCategory> categories;
   final bool matches;
   final String? lastVolume;
@@ -206,6 +210,7 @@ final class _LegadoEvaluation {
     LegadoOperation.formatToc => LegadoPage(
       chapters: formatLegadoTitles(job.chapters, rules['formatJs'] ?? ''),
     ),
+    LegadoOperation.contentBatch => _batch(),
     LegadoOperation.content => _content(),
     LegadoOperation.cleanContent => LegadoPage(
       content: _cleanContent(job.input),
@@ -562,6 +567,43 @@ final class _LegadoEvaluation {
     );
   }
 
+  LegadoPage _batch() {
+    final batch = LegadoContentBatch(job.uri, job.chapters);
+    evaluator.script(
+      legadoBatchScript(rules['contentBatch'] ?? ''),
+      batch.rows,
+      batch: batch,
+    );
+    final bodies = <String, String>{};
+    var total = 0;
+    for (final item in job.chapters) {
+      final body = batch.saved[item.id];
+      if (body == null) continue;
+      try {
+        final part = LegadoRules(
+          source,
+          item.uri,
+          body,
+          book: job.book,
+          chapter: item,
+          han: evaluator.han,
+          documents: job.documents,
+        );
+        final clean = _cleanContent(body, part);
+        if (clean.isEmpty || clean.length > BookChapterPages.maxLength) {
+          continue;
+        }
+        total += clean.length;
+        if (total > LegadoContentBatch.maxCharacters) break;
+        bodies[item.id] = clean;
+      } on FormatException {
+        // A bad per-chapter replacement can still use ordinary extraction.
+        continue;
+      }
+    }
+    return LegadoPage(batchContent: bodies);
+  }
+
   LegadoPage _content() {
     final root = evaluator.root;
     final rule = rules['content'] ?? '';
@@ -588,12 +630,13 @@ final class _LegadoEvaluation {
     );
   }
 
-  String _cleanContent(String body) {
+  String _cleanContent(String body, [LegadoRules? context]) {
+    final parser = context ?? evaluator;
     final rule = rules['replaceContent'] ?? '';
     if (legadoScriptMarker.hasMatch(rule)) {
-      return evaluator.field(rule, body, long: true);
+      return parser.field(rule, body, long: true);
     }
-    return evaluator.cleanContent(body, rule);
+    return parser.cleanContent(body, rule);
   }
 
   LegadoPage _audio() {

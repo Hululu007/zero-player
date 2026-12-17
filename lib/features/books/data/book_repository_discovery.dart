@@ -1,5 +1,15 @@
 part of 'books_repository.dart';
 
+typedef BookSearchUpdate = ({
+  String? sourceId,
+  List<Book> books,
+  int completed,
+  int total,
+  bool failed,
+  bool certificateFailed,
+  int? latencyMs,
+});
+
 Uri? _bookAddress(String query) {
   final uri = Uri.tryParse(query);
   if (uri == null ||

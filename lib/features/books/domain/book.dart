@@ -239,6 +239,13 @@ final class BookSource {
       format == BookFormat.html &&
       (legado?.scriptedSearchPost == true || alternateLegadoSearch != null);
 
+  bool get hasLegadoBatch =>
+      kind == BookKind.text &&
+      format == BookFormat.html &&
+      (legado?.rules['contentBatch'] ?? '').isNotEmpty;
+
+  bool get needsScriptReview => needsSearchReview || hasLegadoBatch;
+
   bool get hasSearchPages =>
       kind == BookKind.text &&
       format == BookFormat.html &&

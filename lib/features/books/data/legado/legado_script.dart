@@ -17,7 +17,7 @@ final class LegadoNeedsDocument implements Exception {
 }
 
 const _bridge = r'''
-var __zpLegadoBindings, org;
+var __zpLegadoBindings, org, chapters;
 const java = (() => {
   // Keep the native channel private. Only JSON values from the allow-listed
   // helpers cross it, even if a rule redefines JSON.stringify.
@@ -122,8 +122,30 @@ const java = (() => {
     selectFirst:{value:function(rule){return this.select(rule).first()}}
   });
   result = revive(result);
+  const batch = typeof __zpBatch !== 'undefined' && __zpBatch === true && Array.isArray(result);
+  let cacheContent;
+  if (batch) {
+    chapters = result;
+    const members = new Map();
+    chapters.forEach((item, i) => {
+      members.set(item,i);
+      item.getTitle=()=>item.title;
+      item.getUrl=()=>item.url;
+      item.getAbsoluteURL=()=>item.absoluteUrl;
+      item.getIndex=()=>item.index;
+      item.getVariable=key=>item.variables[key] ?? '';
+    });
+    chapter=chapters.first();
+    cacheContent=(target,body)=>{
+      if (typeof body !== 'string') return false;
+      const id=members.has(target) ? 'row:'+members.get(target)
+          : typeof target==='string' ? 'url:'+target : '';
+      return !!id && request('cacheContent',id,body);
+    };
+  }
   org = {jsoup:{Jsoup:{parse:html=>revive(request('parse',String(html),null))}}};
   return Object.freeze({
+    ...(batch ? {cacheContent} : {}),
     ajaxAll: urls => list(Array.from(urls).slice(0,3).map(url=>request('ajax',String(url)))),
     connect: url => Object.freeze({body:()=>request('ajax',String(url))}),
     post: (url,body,headers={}) => java.connect(String(url)+','+
@@ -181,7 +203,7 @@ source.getKey = () => source.bookSourceUrl;
 source.getTag = () => source.bookSourceName;
 for(const target of [source,book,chapter]){
   target.putVariable = java.put;
-  target.getVariable = key => java.get(key ?? 'source.variable');
+  target.getVariable ??= key => java.get(key ?? 'source.variable');
 }
 book.getBookUrl = () => book.bookUrl;
 chapter.getTitle = () => chapter.title;
@@ -278,6 +300,7 @@ Object? _result(
 ) {
   return switch (method) {
     'ajax' => documents[value] ?? (throw LegadoNeedsDocument(value)),
+    'cacheContent' ||
     't2s' ||
     'src' ||
     'row' ||

@@ -138,6 +138,7 @@ bool knownUntrustedBookRule(BookSource source) {
     legacy.library,
     ...legacy.categories.map((category) => category.address),
     ...legacy.rules.values,
+    ...legacy.chapterFields.values,
   ];
   for (final rule in executable) {
     if (rule.contains('eval') &&

@@ -165,8 +165,9 @@ extension _BookChapterDownload on BooksRepository {
     BookDownloadEvidence evidence,
     CancellationToken token,
     void Function() authorize,
-    Future<void> Function() validate,
-  ) async {
+    Future<void> Function() validate, {
+    String? batchBody,
+  }) async {
     await _withBookRequestGuard(source, candidate, token, (
       active,
       guard,
@@ -175,16 +176,18 @@ extension _BookChapterDownload on BooksRepository {
       // fallback cannot be relabelled as a verified B→A download.
       final freshChapter = part.forDownload();
       List<BookChapterSegment>? mixed;
-      final body = downloadText == null
-          ? await client.text(
-              source,
-              freshChapter,
-              active,
-              book: candidate,
-              onSegments: (segments) => mixed = segments,
-              requestGuard: guard,
-            )
-          : await downloadText!(source, candidate, freshChapter, active);
+      final body =
+          batchBody ??
+          (downloadText == null
+              ? await client.text(
+                  source,
+                  freshChapter,
+                  active,
+                  book: candidate,
+                  onSegments: (segments) => mixed = segments,
+                  requestGuard: guard,
+                )
+              : await downloadText!(source, candidate, freshChapter, active));
       active.check();
       authorize();
       chapterPolicy.prepare(book, chapter, body);

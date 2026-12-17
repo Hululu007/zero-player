@@ -66,6 +66,9 @@ final class LegadoSource {
     if (requiresLogin) yield '含登录配置，仅尝试公开内容，不会自动登录';
     final code = [search, ...explore, ...evaluationRules.values, library];
     if (usesBrowser || code.any(_web.hasMatch)) yield '部分请求需要浏览器，静态解析可能不完整';
+    if ((rules['contentBatch'] ?? '').isNotEmpty) {
+      yield '下载时会执行批量正文脚本，可向本站请求多章内容，缺少的章节会逐章补齐';
+    }
     if (chapterFields.containsKey('formatJs')) yield '使用脚本整理目录标题';
     if (library.isNotEmpty ||
         chapterFields.containsKey('preUpdateJs') ||

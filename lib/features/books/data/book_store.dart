@@ -78,7 +78,7 @@ final class BookSourceEntry {
     this.checkedAt, {
     this.subscriptionId,
     this.fromCatalog = false,
-    this.searchReviewed = false,
+    this.rulesReviewed = false,
     this.retired = false,
   });
   final BookSource source;
@@ -88,7 +88,8 @@ final class BookSourceEntry {
   final String? subscriptionId;
   final bool fromCatalog;
   // Local consent is deliberately absent from BookSource.toJson/imports.
-  final bool searchReviewed;
+  final bool rulesReviewed;
+  bool get searchReviewed => rulesReviewed && source.needsSearchReview;
   // Historical rules are needed to assess imports, never for new connections.
   final bool retired;
 
@@ -101,7 +102,7 @@ final class BookSourceEntry {
     checkedAt,
     subscriptionId: subscriptionId,
     fromCatalog: fromCatalog,
-    searchReviewed: searchReviewed,
+    rulesReviewed: rulesReviewed,
     retired: retired,
   );
 }
@@ -430,10 +431,10 @@ final class BookStore {
         ? state['subscription'] as String
         : null,
     fromCatalog: !source.builtin && state['catalog'] == true,
-    searchReviewed:
+    rulesReviewed:
         state['enabled'] == true &&
-        source.needsSearchReview &&
-        state['reviewedScriptSearch'] == bookDownloadSourceFingerprint(source),
+        source.needsScriptReview &&
+        state['reviewedScriptSearch'] == bookScriptApprovalKey(source),
     retired: _retired(state, source),
   );
 
@@ -559,7 +560,7 @@ final class BookStore {
     final rule = next.legado;
     final previous = old.source.legado;
     if (next.endpoint != old.source.endpoint) return true;
-    if (next.needsSearchReview &&
+    if (next.needsScriptReview &&
         bookDownloadSourceFingerprint(next) !=
             bookDownloadSourceFingerprint(old.source)) {
       return true;
@@ -593,11 +594,11 @@ final class BookStore {
                         _requiresReview(source, previous)
                     ? false
                     : previous?.enabled ?? false,
-                if (previous?.searchReviewed == true &&
-                    source.needsSearchReview &&
+                if (previous?.rulesReviewed == true &&
+                    source.needsScriptReview &&
                     bookDownloadSourceFingerprint(previous!.source) ==
                         bookDownloadSourceFingerprint(source))
-                  'reviewedScriptSearch': bookDownloadSourceFingerprint(source),
+                  'reviewedScriptSearch': bookScriptApprovalKey(source),
                 'favorite': previous?.favorite ?? false,
                 if (previous != null) 'group': previous.group,
                 'subscription': ?subscriptionId,

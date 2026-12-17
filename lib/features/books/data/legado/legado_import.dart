@@ -221,6 +221,7 @@ Map<String, String> _modernBookRules(Map raw) {
     'chapterVolume': _text(toc['isVolume']),
     'nextToc': _text(toc['nextTocUrl']),
     'content': _text(content['content']),
+    'contentBatch': _text(content['contentBatch']),
     'nextContent': _text(content['nextContentUrl']),
     'replaceContent': _text(content['replaceRegex']),
   };

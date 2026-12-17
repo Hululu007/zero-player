@@ -19,6 +19,16 @@ void main() {
     for (final moved in [
       _variant(old, rules: {'searchList': fragment, 'content': 'p@text'}),
       _variant(old, rules: {'infoInit': fragment, 'content': 'p@text'}),
+      _variant(old, rules: {'contentBatch': fragment, 'content': 'p@text'}),
+      for (final field in ['formatJs', 'preUpdateJs'])
+        BookSource.fromJson({
+          ...old.toJson(),
+          'legado': {
+            ...old.legado!.toJson(),
+            'rules': {'content': 'p@text'},
+            'chapterFields': {field: fragment},
+          },
+        }),
       _variant(old, search: fragment, rules: {'content': 'p@text'}),
       _variant(old, library: fragment, rules: {'content': 'p@text'}),
       _variant(
