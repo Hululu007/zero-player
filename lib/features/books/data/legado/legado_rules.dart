@@ -1,7 +1,6 @@
 import 'dart:convert';
 
 import 'package:html/dom.dart' as dom;
-import 'package:json_path/json_path.dart';
 
 import '../../domain/book.dart';
 import '../../domain/legado_source.dart';
@@ -10,6 +9,7 @@ import '../book_html.dart';
 import 'legado_content_batch.dart';
 import 'legado_cache.dart';
 import 'legado_css.dart';
+import 'legado_json.dart';
 import 'legado_rule_tokens.dart';
 import 'legado_script.dart';
 import 'legado_script_budget.dart';
@@ -127,6 +127,13 @@ final class LegadoRules {
   }
 
   late final Object? root = _parse(input, keepNavigation: !chapterContent);
+  final _paths = LegadoJsonPaths();
+  Iterable<Object?> _json(String rule, Object? value, int limit) {
+    final target = value is String ? _parse(value) : value;
+    if (target is dom.Node) return const [];
+    return _paths.read(rule, target, limit);
+  }
+
   final _variables = <String, String>{};
   static final _get = RegExp(r'@get:\{([^{}]+)\}', caseSensitive: false);
   static final _capture = RegExp(r'\$(\d{1,2})');
@@ -489,6 +496,26 @@ final class LegadoRules {
         ? _replacementPart(parts[2], value, original, depth)
         : '';
     if (pattern.isEmpty) return selected;
+    // getString performs a newline-sensitive replacement on the joined field.
+    // Lists (especially chapter and download links) retain separate entries.
+    if (!list &&
+        !stringList &&
+        (pattern.contains(r'\n') || pattern.contains('\n'))) {
+      final input = StringBuffer();
+      for (final item in selected.take(_fieldLimit)) {
+        final text = _asText(item);
+        if (text.isEmpty) continue;
+        if (input.isNotEmpty) input.writeln();
+        if (input.length + text.length > BookChapterPages.maxLength) {
+          throw const FormatException('Legado 替换输入超过大小限制');
+        }
+        input.write(text);
+      }
+      if (input.isEmpty) return const [];
+      return [
+        _replace(input.toString(), pattern, replacement, parts.length > 3),
+      ];
+    }
     return selected
         .take(list ? listLimit : _fieldLimit)
         .map(
@@ -514,6 +541,7 @@ final class LegadoRules {
         value,
         row: row,
         list: list,
+        stringList: stringList,
         depth: depth + 1,
       );
       if (stringList) {
@@ -641,6 +669,7 @@ final class LegadoRules {
     if (lower.startsWith('@json:') ||
         value is Map ||
         value is List ||
+        rule == r'$' ||
         rule.startsWith(r'$.') ||
         rule.startsWith(r'$[')) {
       return _json(rule, value, list ? listLimit : _fieldLimit);
@@ -687,14 +716,19 @@ final class LegadoRules {
   ) sync* {
     final groups = <List<Object?>>[];
     for (final part in parts) {
-      final results =
-          _evaluate(part, value, row: row, list: list, depth: depth + 1)
-              .where(
-                (item) =>
-                    item != null && (item is! String || item.trim().isNotEmpty),
-              )
-              .take(list ? listLimit : _fieldLimit)
-              .toList();
+      List<Object?> results;
+      try {
+        results = _evaluate(part, value, row: row, list: list, depth: depth + 1)
+            .where(
+              (item) =>
+                  item != null && (item is! String || item.trim().isNotEmpty),
+            )
+            .take(list ? listLimit : _fieldLimit)
+            .toList();
+      } on LegadoJsonSyntax {
+        if (operator != '||') rethrow;
+        continue;
+      }
       if (results.isEmpty) continue;
       if (operator == '||') {
         yield* results;
@@ -845,21 +879,6 @@ Object? _parse(String input, {bool keepNavigation = false}) {
   return parseBookHtml(input, keepNavigation: keepNavigation);
 }
 
-Iterable<Object?> _json(String rule, Object? value, int limit) {
-  var path = rule
-      .replaceFirst(RegExp(r'^@json:', caseSensitive: false), '')
-      .trim();
-  if (!path.startsWith(r'$')) {
-    path = path.startsWith('[') ? '\$$path' : '\$.$path';
-  }
-  path = path == r'$.' ? r'$' : path.replaceAll('.[', '[');
-  final target = value is String ? _parse(value) : value;
-  if (target is dom.Node) return const [];
-  return JsonPath(
-    path,
-  ).read(target).take(limit).expand((match) => _values(match.value));
-}
-
 Iterable<Object?> _values(Object? value) => value is List ? value : [value];
 
 String _scriptText(Object? value, LegadoScriptBudget budget) {
@@ -885,7 +904,7 @@ String _asText(
         ? plainBookText(value, image: image)
         : (value.text ?? '').trim();
   }
-  final text = value is String ? value : '$value';
+  final text = value is Map || value is List ? jsonEncode(value) : '$value';
   if (!long) return text.trim();
   return RegExp(r'<[/!]?[A-Za-z]').hasMatch(text)
       ? plainBookText(parseBookHtml(text), image: image)

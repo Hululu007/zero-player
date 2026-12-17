@@ -25,6 +25,98 @@ Future<LegadoPage> parse(BookSource s, LegadoOperation op, String input) =>
 
 void main() {
   test(
+    'scalar replacements see joined values while URL lists stay separate',
+    () {
+      final s = source();
+      final r = LegadoRules(
+        s,
+        s.endpoint,
+        r'''{"LastChapter":"归来","UpdateTime":"昨日","links":["/p1","/p2"]}''',
+      );
+      expect(r.field(r'$.LastChapter&&$.UpdateTime##\n##•', r.root), '归来•昨日');
+      expect(
+        r.field(r'{{$.LastChapter&&$.UpdateTime##\n##•}}', r.root),
+        '归来•昨日',
+      );
+      expect(r.chapterLinks(r'$.links[*]##\n##•', r.root), ['/p1', '/p2']);
+    },
+  );
+
+  test(
+    'recursive JSON filters keep chapters in order across multiple volumes',
+    () async {
+      final s = source(
+        toc: {
+          'chapterList': r'$..[?(@.hasContent)]',
+          'chapterName': r'$.name',
+          'chapterUrl': r'/chapter/{{$.id}}',
+        },
+      );
+      final page = await parse(s, LegadoOperation.toc, '''{"parts":[
+      {"chapters":[{"hasContent":1,"name":"一","id":1},{"name":"分卷"}]},
+      {"chapters":[{"hasContent":1,"name":"二","id":2},{"hasContent":1,"name":"三","id":3}]}
+    ]}''');
+      expect(page.chapters.map((c) => c.uri.path), [
+        '/chapter/1',
+        '/chapter/2',
+        '/chapter/3',
+      ]);
+    },
+  );
+  test(
+    'JSON fallback after HTML, bare filters, and nonstandard child steps',
+    () async {
+      final s = source(
+        search: {
+          'bookList': r'class.story-item@a||$.list[*]',
+          'name': r'text||$.title',
+          'bookUrl': r'href||$.link',
+          'kind': r'$.styles[*]name||||$.styles',
+        },
+      );
+      final page = await parse(
+        s,
+        LegadoOperation.books,
+        r'''{"list":[{"title":"甲","link":"/book/1","styles":[{"name":"文学"}]}]}''',
+      );
+      expect(page.books.single.category, '文学');
+      expect(page.books.single.uri.path, '/book/1');
+      final r = LegadoRules(
+        s,
+        s.endpoint,
+        r'''[{"title":"甲","rating":8.5},{"title":"乙","rating":6},{"idx":2}]''',
+      );
+      expect(r.elements('.[?(@.title)]', r.root), hasLength(2));
+      expect(r.field(r'$[?(@.rating>=8.2)].title', r.root), '甲');
+      expect(r.field(r'$.1.title', r.root), '乙');
+      expect(r.field(r'$.[0].title', r.root), '甲');
+      expect(r.field(r"$['bad.[key]']", {'bad.[key]': '值'}), '值');
+      expect(
+        r.field(r'$..chapterGroup.1.*.name', {
+          'chapterGroup': {
+            '1': [
+              {'name': '卷一'},
+            ],
+          },
+        }),
+        '卷一',
+      );
+    },
+  );
+  test('JSON objects retain valid JSON for subsequent Legado rules', () {
+    final s = source();
+    final r = LegadoRules(
+      s,
+      s.endpoint,
+      r'''{"data":{"name":"甲","books":["一","二"]}}''',
+    );
+    expect(r.field(r'$.data', r.root), r'''{"name":"甲","books":["一","二"]}''');
+    expect(r.field(r'$.data.books.length()', r.root), '2');
+    expect(r.field(r'$.data.books.last()', r.root), '二');
+    expect(r.field(r'$.data.keys()', r.root), 'name\nbooks');
+  });
+
+  test(
     'XPath search fields run against each row, even for relative paths',
     () async {
       final s = source(
