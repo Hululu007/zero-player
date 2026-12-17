@@ -59,7 +59,10 @@ extension _LegadoChapterPages on LegadoBookClient {
         keepImages: keepImages,
         getNextPage: !indexed,
         variables: variables,
-        input: input,
+        input: operation == LegadoOperation.cleanContent
+            ? firstPage.legadoText
+            : input,
+        cleanupText: operation == LegadoOperation.cleanContent ? input : null,
         page: page,
         book: book,
         chapter: chapter,
@@ -132,10 +135,10 @@ extension _LegadoChapterPages on LegadoBookClient {
         throw const FormatException('Legado 规则未提取到正文');
       }
       if (page == 1) {
-        if (supplement || readTitle) firstPage = document;
         deferredCleanup =
             (supplement || result.links.isNotEmpty) &&
             (source.legado!.rules['replaceContent'] ?? '').isNotEmpty;
+        if (supplement || readTitle || deferredCleanup) firstPage = document;
       }
       append(result);
       final more = pages.next(

@@ -27,6 +27,7 @@ import 'legado_script_codec.dart';
 import 'legado_script_text.dart';
 import 'legado_subscription.dart';
 import 'legado_zip.dart';
+import 'legado_fonts.dart';
 
 enum LegadoOperation {
   renderPage,
@@ -55,6 +56,7 @@ final class LegadoJob {
     this.uri,
     this.operation, {
     this.input = '',
+    this.cleanupText,
     this.web,
     this.address = '',
     this.query = '',
@@ -76,6 +78,7 @@ final class LegadoJob {
   final LegadoOperation operation;
   final LegadoWebOptions? web;
   final String input, address, query, volume;
+  final String? cleanupText;
   final int page;
   final bool discovery, keepImages, getNextPage;
   final Book? book;
@@ -89,6 +92,7 @@ final class LegadoJob {
     uri,
     operation,
     input: input,
+    cleanupText: cleanupText,
     web: web,
     address: address,
     query: query,
@@ -150,6 +154,7 @@ Future<LegadoPage> runLegadoJob(
   void Function(LegadoCacheFrame)? onCacheUpdate,
   bool allowRuleCipher = false,
   bool allowZip = false,
+  bool allowFonts = false,
   List<String>? replayIds,
 }) async {
   token.check();
@@ -184,7 +189,10 @@ Future<LegadoPage> runLegadoJob(
       job,
       table,
       allowRuleCipher && job.source.hasLegadoHelpers && spec.usesRuleCipher,
-      allowZip && job.source.hasLegadoHelpers && spec.usesZip,
+      (
+        zip: allowZip && job.source.hasLegadoHelpers && spec.usesZip,
+        fonts: allowFonts && job.source.hasLegadoHelpers && spec.usesFonts,
+      ),
       replayIds ?? <String>[],
       cache,
     ), onError: receiver.sendPort);
@@ -217,17 +225,17 @@ void _work(
     LegadoJob,
     (String, String),
     bool,
-    bool,
+    ({bool zip, bool fonts}),
     List<String>,
     LegadoCacheFrame?,
   )
   message,
 ) {
-  final (port, job, table, approved, zip, ids, cache) = message;
+  final (port, job, table, approved, access, ids, cache) = message;
   final codec = LegadoScriptCodec(approved: approved, ids: ids);
   Object result;
   try {
-    final evaluation = _LegadoEvaluation(job, table, codec, cache, zip);
+    final evaluation = _LegadoEvaluation(job, table, codec, cache, access);
     result = (evaluation.run(), evaluation.evaluator.sourceUpdate, cache);
   } on LegadoNeedsDocument catch (error) {
     result = (error, codec.ids);
@@ -247,7 +255,7 @@ final class _LegadoEvaluation {
     (String, String) table,
     LegadoScriptCodec codec,
     LegadoCacheFrame? cache,
-    bool allowZip,
+    ({bool zip, bool fonts}) access,
   ) : source = job.source,
       rules = job.source.legado!.evaluationRules,
       evaluator = LegadoRules(
@@ -256,7 +264,8 @@ final class _LegadoEvaluation {
         job.input,
         han: table == ('', '') ? null : LegadoHanText(table),
         codec: codec,
-        zip: allowZip ? LegadoZip() : null,
+        zip: access.zip ? LegadoZip() : null,
+        fonts: access.fonts ? LegadoFonts() : null,
         cache: cache,
         chapterContent:
             job.operation == LegadoOperation.content ||
@@ -310,7 +319,7 @@ final class _LegadoEvaluation {
       ),
     ),
     LegadoOperation.cleanContent => LegadoPage(
-      content: _cleanContent(job.input),
+      content: _cleanContent(job.cleanupText ?? job.input),
     ),
     LegadoOperation.articles => _articles(),
     LegadoOperation.audio => _audio(),
@@ -918,6 +927,8 @@ final class _LegadoEvaluation {
           chapter: item,
           han: evaluator.han,
           cache: evaluator.cache,
+          fonts: evaluator.fonts,
+          zip: evaluator.zip,
           documents: job.documents,
         );
         final clean = _cleanContent(body, part);
@@ -995,6 +1006,9 @@ final class _LegadoEvaluation {
       return parser.field(
         rule,
         body,
+        // AnalyzeRule keeps the first response as src, while result is
+        // the extracted (and possibly paginated) chapter body.
+        sourceRow: parser.root,
         long: true,
         image: job.keepImages
             ? LegadoIllustrations(source, job.uri).image

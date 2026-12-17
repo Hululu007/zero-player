@@ -10,6 +10,7 @@ import '../book_html.dart';
 import 'legado_content_batch.dart';
 import 'legado_cache.dart';
 import 'legado_css.dart';
+import 'legado_fonts.dart';
 import 'legado_json.dart';
 import 'legado_rule_tokens.dart';
 import 'legado_script.dart';
@@ -37,6 +38,7 @@ final class LegadoRules {
     this.han,
     this.cache,
     this.zip,
+    this.fonts,
     LegadoScriptCodec? codec,
     Map<String, String> variables = const {},
   }) : _codec = codec ?? LegadoScriptCodec() {
@@ -61,6 +63,7 @@ final class LegadoRules {
 
   final LegadoScriptCodec _codec;
   final LegadoZip? zip;
+  final LegadoFonts? fonts;
   final BookSource source;
   final Uri uri;
   final String input, key;
@@ -282,12 +285,14 @@ final class LegadoRules {
     bool long = false,
     bool single = false,
     bool stringList = false,
+    Object? sourceRow,
     String Function(dom.Element)? image,
   }) {
     final selected = _evaluate(
       rule,
       value,
       list: false,
+      row: sourceRow,
       stringList: stringList,
     );
     final items = (long ? BookChapterPages.checkedNodes(selected) : selected)
@@ -425,6 +430,11 @@ final class LegadoRules {
       documents: documents,
       select: (method, rule, data) {
         if (method == 'codec') return _codec(rule, data);
+        if (method == 'ttf') {
+          final bridge = fonts;
+          if (bridge == null) throw const FormatException('请在书源管理中确认字体读取');
+          return bridge.invoke(rule, data, documents);
+        }
         if (method == 'zip') {
           final reader = zip;
           if (reader == null) throw const FormatException('请在书源管理中确认 ZIP 读取');

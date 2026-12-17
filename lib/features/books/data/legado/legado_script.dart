@@ -43,7 +43,11 @@ final class LegadoNeedsDocument implements Exception {
   bool get browser => mode == 'browser' || mode == 'awaitBrowser';
   String get key => render != null
       ? '\x00render:${render!.id}'
-      : browser || mode == 'head' || mode == 'get' || mode == 'zip'
+      : browser ||
+            mode == 'head' ||
+            mode == 'get' ||
+            mode == 'zip' ||
+            mode == 'font'
       ? '\x00$mode:$address'
       : address;
   String get metadata => '\x00meta:$key';
@@ -222,7 +226,27 @@ const java = (() => {
     return Object.freeze({...raw, raw:()=>raw, statusCode:code, url:finalUrl,
       body:()=>data.body, toString:()=>data.body, contentType:()=>header('content-type')});
   };
+  const fontIds = new WeakMap();
+  const queryTTF = (data, useCache=true) => {
+    if (data == null) return null;
+    const id=request('ttf','open',[ArrayBuffer.isView(data)?Array.from(data):data,!!useCache]);
+    if (id == null) return null;
+    const call=(op,v)=>request('ttf',op,[id,v]);
+    const font=Object.freeze({
+      getGlyfIdByUnicode:code=>call('glyph',code),
+      getGlyfByUnicode:code=>call('shape',code),
+      getGlyfById:index=>call('byId',index),
+      getUnicodeByGlyf:shape=>call('unicode',shape),
+      isBlankUnicode:code=>call('blank',code)
+    });
+    fontIds.set(font,id);
+    return font;
+  };
   return Object.freeze({
+    queryTTF,queryBase64TTF:queryTTF,
+    replaceFont:(text,from,to,filter=false)=>
+      fontIds.has(from) && fontIds.has(to) ?
+        request('ttf','replace',[fontIds.get(from),fontIds.get(to),String(text),!!filter]) : text,
     ...(''' +
     legadoCodecBridge +
     r'''),
@@ -520,6 +544,7 @@ Object? _result(
   }
   return switch (method) {
     'ajax' => documents[value] ?? (throw LegadoNeedsDocument(value)),
+    'ttf' ||
     'zip' ||
     'codec' ||
     'bookState' ||

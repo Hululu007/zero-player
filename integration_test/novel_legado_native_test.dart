@@ -36,6 +36,7 @@ import 'package:zero_player/features/supervision/domain/supervision_rules.dart';
 
 import '../test_support/publication_catalogue_fixture.dart';
 import '../test_support/legado_illustration_fixture.dart';
+import '../test_support/legado_font_fixture.dart';
 import '../test_support/verified_temp_directory.dart';
 
 part 'novel_legado_batch.dart';
@@ -52,6 +53,7 @@ part 'novel_legado_big5.dart';
 part 'novel_legado_cache.dart';
 part 'novel_legado_choices.dart';
 part 'novel_legado_zip.dart';
+part 'novel_legado_fonts.dart';
 part 'novel_legado_selectors.dart';
 part 'novel_legado_paging.dart';
 part 'novel_legado_headers.dart';
@@ -183,6 +185,7 @@ void main() {
   _legadoCache();
   _legadoChoices();
   _legadoZip();
+  _legadoFonts();
   _legadoSelectors();
   _legadoPaging();
   _legadoHeaders();

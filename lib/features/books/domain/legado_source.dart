@@ -267,6 +267,11 @@ final class LegadoSource {
     ...evaluationRules.values,
     library,
   ];
+  late final bool usesFonts = _code.any(
+    RegExp(
+      r'\bjava\s*\.\s*(?:queryTTF|queryBase64TTF|replaceFont)\s*\(',
+    ).hasMatch,
+  );
   late final bool usesZip = _code.any(
     RegExp(r'\bjava\s*\.\s*getZip(?:String|ByteArray)Content\s*\(').hasMatch,
   );
@@ -388,6 +393,9 @@ final class LegadoSource {
       yield '会在隔离环境中运行请求头脚本，仅允许设置本站的公开请求头，不读取登录状态。脚本出错时使用默认请求头';
     } else if (skippedHeader) {
       yield '已忽略可能涉及登录、签名、设备标识或格式异常的请求头脚本，部分页面可能无法加载';
+    }
+    if (usesFonts) {
+      yield '脚本可读取内嵌或本站的 TrueType 字体，用字形匹配还原正文。单份最多 1 MiB，匹配结果可能有误';
     }
     if (usesZip) {
       yield '脚本可读取本站 ZIP 中的指定文件。压缩包最多 1 MiB，条目只在内存解压，不执行其中的文件';
