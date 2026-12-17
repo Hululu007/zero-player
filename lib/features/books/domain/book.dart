@@ -843,15 +843,14 @@ final class BookChapter {
     }
   }
 
-  int get variableSize {
-    var size = 0;
-    for (final scope in [catalogVariables, chapterVariables]) {
-      for (final pair in scope.entries) {
-        size += pair.key.length + pair.value.length;
-      }
-    }
-    return size;
-  }
+  static int _variableSize(Map<String, String> scope) => scope.entries.fold(
+    0,
+    (size, pair) => size + pair.key.length + pair.value.length,
+  );
+
+  int get chapterVariableSize => _variableSize(chapterVariables);
+  int get catalogVariableSize => _variableSize(catalogVariables);
+  int get variableSize => chapterVariableSize + catalogVariableSize;
 
   final Map<String, String> chapterVariables;
   // Existing callers read the values visible on this chapter, including
@@ -931,20 +930,63 @@ final class BookChapter {
     if (updatedLabel.isNotEmpty) 'updated': updatedLabel,
     'nextChapterId': ?nextChapterId,
   };
-  factory BookChapter.fromJson(Map data) => BookChapter(
-    bookLabel(data['title']),
-    Uri.parse(data['url'] as String),
-    variables: legadoVariables(data['variables']),
-    request: data['request'] as String? ?? '',
-    catalogVariables: legadoVariables(data['catalogVariables']),
-    volume: bookLabel(data['volume']),
-    catalogTitle: bookLabel(data['catalogTitle']),
-    index: data['index'] as int?,
-    isVip: data['vip'] == true,
-    isPaid: data['paid'] == true,
-    updatedLabel: bookLabel(data['updated']),
-    nextChapterId: data['nextChapterId'] as String?,
-  );
+  // A standalone chapter always carries its full context. Shelf rows can
+  // refer to the first row with the same snapshot in this exact list.
+  // Rebuild references on every write so edits and reordering stay local.
+  static List<Map<String, Object?>> encodeCatalog(List<BookChapter> chapters) {
+    final indices = Map<Map<String, String>, int>.identity();
+    final rows = <Map<String, Object?>>[];
+    for (final chapter in chapters) {
+      final row = chapter.toJson();
+      final scope = chapter.catalogVariables;
+      if (scope.isNotEmpty) {
+        final first = indices.putIfAbsent(scope, () => rows.length);
+        if (first != rows.length) row['catalogVariables'] = first;
+      }
+      rows.add(row);
+    }
+    return rows;
+  }
+
+  static List<BookChapter> decodeCatalog(List rows) {
+    final scopes = <int, Map<String, String>>{};
+    final chapters = <BookChapter>[];
+    for (final (index, row) in rows.indexed) {
+      if (row is! Map) continue;
+      final saved = row['catalogVariables'];
+      if (saved is int) {
+        // Only an earlier, fully validated map can be used. No recursion
+        // or reference to another catalog is possible.
+        final scope = scopes[saved];
+        if (scope == null) throw const FormatException('目录变量引用无效');
+        chapters.add(BookChapter._fromRow(row, scope));
+      } else {
+        final chapter = BookChapter.fromJson(row);
+        if (saved is Map) scopes[index] = chapter.catalogVariables;
+        chapters.add(chapter);
+      }
+    }
+    return chapters;
+  }
+
+  factory BookChapter.fromJson(Map data) =>
+      BookChapter._fromRow(data, legadoVariables(data['catalogVariables']));
+
+  factory BookChapter._fromRow(Map data, Map<String, String> scope) =>
+      BookChapter(
+        bookLabel(data['title']),
+        Uri.parse(data['url'] as String),
+        variables: legadoVariables(data['variables']),
+        request: data['request'] as String? ?? '',
+        catalogVariables: scope,
+        volume: bookLabel(data['volume']),
+        catalogTitle: bookLabel(data['catalogTitle']),
+        index: data['index'] as int?,
+        isVip: data['vip'] == true,
+        isPaid: data['paid'] == true,
+        updatedLabel: bookLabel(data['updated']),
+        nextChapterId: data['nextChapterId'] as String?,
+      );
 }
 
 List<BookChapter> withChapterBoundaries(

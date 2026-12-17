@@ -151,14 +151,15 @@ const java = (() => {
   bindVariables(chapter,store);
   const original = Object.freeze({__zpCurrentRow:true});
   let current = original;
-  let raw;
+  const pageInput = typeof __zpPageInput !== 'undefined' ? result : undefined;
+  let raw = pageInput;
   Object.defineProperty(globalThis, 'src', {
     get: () => raw === undefined ? (raw = revive(request('src','',null))) : raw,
     set: value => {raw=value;}, configurable:true
   });
   const dateText = (value, pattern='yyyy/MM/dd HH:mm', offset=null) =>
     request('dateText',String(pattern),[Number(value),offset]);
-  const elements=new WeakSet();
+  const elements=new WeakMap();
   const list = (items, parent=null, offset=0) => {
     const unique = xs => list([...new Set(xs)]);
     const range = (start,end) => {
@@ -171,8 +172,11 @@ const java = (() => {
       if(parent)parent(offset+i,count);
       items.splice(i,count);
     };
+    const grouped = () => items.length > 1 && items.every(v=>elements.has(v));
+    const collect = name => request('group',name,items.map(v=>elements.get(v).__zpElementId));
     const setter = (name,args) => {
       if(args.length){for(const v of items)v[name](args[0]);return items;}
+      if(grouped())return collect(name);
       return items.map(v=>v[name]()).join(name==='text'?' ':'\n');
     };
     const values = xs => Object.defineProperty(list(xs),'toString',{
@@ -189,14 +193,14 @@ const java = (() => {
         erase(0,items.length);
       }},
       text:{value:(...args)=>setter('text',args)},
-      eachText:{value:()=>values(items.map(v=>v.text()).filter(t=>t.trim()))},
-      eachAttr:{value:key=>values(items.filter(v=>v.hasAttr(key)).map(v=>v.attr(key)))},
+      eachText:{value:()=>values((grouped()?collect('eachText'):items.map(v=>v.text())).filter(t=>t.trim()))},
+      eachAttr:{value:key=>values(grouped()?collect('attr:'+key):items.filter(v=>v.hasAttr(key)).map(v=>v.attr(key)))},
       attr:{value:key=>items.find(v=>v.hasAttr(key))?.attr(key) ?? ''},
       hasClass:{value:key=>items.some(v=>v.hasClass(key))},
       hasAttr:{value:key=>items.some(v=>v.hasAttr(key))},
       eq:{value:i=>list(i>=0 && i<items.length ? [items[i]] : [])},
       html:{value:(...args)=>setter('html',args)},
-      outerHtml:{value:()=>items.map(v=>v.outerHtml()).join('\n')},
+      outerHtml:{value:()=>grouped()?collect('outerHtml'):items.map(v=>v.outerHtml()).join('\n')},
       parents:{value:()=>unique(items.flatMap(v=>v.parents()))},
       select:{value:rule=>unique(items.flatMap(v=>v.select(rule)))},
       selectFirst:{value:rule=>items.select(rule).first()??null},
@@ -253,43 +257,56 @@ const java = (() => {
     if (Array.isArray(value)) return list(value.map(v=>element(v)));
     return element(value);
   }
+  // All wrappers share the same methods. A large TOC used to allocate
+  // dozens of closures per link before the first chapter was even read.
+  const read = (obj,key) => node(elements.get(obj),key);
+  function content(obj,name,args) {
+    if (!args.length) return read(obj,name);
+    request('editNode',name,[elements.get(obj),String(args[0]??'')]);
+    return obj;
+  }
+  const elementMethods = Object.freeze({
+    __proto__:String.prototype,
+    toJSON(){return elements.get(this)},
+    toString(){return this.outerHtml()}, valueOf(){return this.outerHtml()},
+    outerHtml(){return read(this,'outerHtml')},
+    get length(){return this.outerHtml().length},
+    text(...args){return content(this,'text',args)},
+    ownText(){return read(this,'ownText')},
+    html(...args){return content(this,'html',args)},
+    wholeText(){return read(this,'wholeText')},
+    wholeOwnText(){return read(this,'wholeOwnText')},
+    getWholeText(){return this.wholeText()},
+    textNodes(){return revive(read(this,'textNodes'))},
+    attr(name){return read(this,'attr:'+name)},
+    id(){return this.attr('id')},
+    className(){return this.attr('class')}, tagName(){return read(this,'tag')},
+    hasClass(name){return this.className().split(/\s+/).includes(String(name))},
+    hasAttr(name){return read(this,'has:'+name)},
+    getElementsByClass(name){return getElements('class.'+name,elements.get(this))},
+    getElementsByTag(name){return getElements('tag.'+name,elements.get(this))},
+    getElementById(name){return getElements('id.'+name,elements.get(this)).first() ?? null},
+    parents(){return revive(read(this,'parents'))}, body(){return revive(read(this,'body'))},
+    head(){return revive(read(this,'head'))}, title(){return read(this,'title')},
+    parent(){return revive(read(this,'parent'))}, parentNode(){return this.parent()},
+    nextElementSibling(){return revive(read(this,'next'))},
+    previousElementSibling(){return revive(read(this,'prev'))},
+    children(){return revive(read(this,'children'))}, child(i){return this.children()[i]},
+    select(rule){
+      const ids=request('select',String(rule),elements.get(this));
+      return list(ids.map(id=>handles.get(id) ?? element({__zpElementId:id})));
+    },
+    selectFirst(rule){return this.select(rule).first()??null},
+    is(rule){return read(this,'is:'+rule)},
+    remove(){read(this,'remove');return this}
+  });
   function element(v) {
     if (!v || typeof v !== 'object' || !Number.isInteger(v.__zpElementId) ||
         Object.keys(v).length !== 1) return v;
     const id = v.__zpElementId;
     if (handles.has(id)) return handles.get(id);
-    const read = key => node(v,key);
-    const content = (name,args) => {
-      if (!args.length)return read(name);
-      request('editNode',name,[v,String(args[0]??'')]);
-      return obj;
-    };
-    const select = rule => revive(request('select',String(rule),v));
-    const outerHtml = () => read('outerHtml');
-    const obj = Object.freeze({
-      __proto__: String.prototype,
-      toJSON:()=>v, toString:outerHtml, valueOf:outerHtml, outerHtml,
-      get length(){return outerHtml().length},
-      text:(...args)=>content('text',args), ownText:()=>read('ownText'), html:(...args)=>content('html',args),
-      wholeText:()=>read('wholeText'), wholeOwnText:()=>read('wholeOwnText'),
-      getWholeText:()=>read('wholeText'), textNodes:()=>revive(read('textNodes')),
-      attr:name=>read('attr:'+name), id:()=>read('attr:id'),
-      className:()=>read('attr:class'), tagName:()=>read('tag'),
-      hasClass:name=>obj.className().split(/\s+/).includes(String(name)),
-      hasAttr:name=>read('has:'+name),
-      getElementsByClass:name=>getElements('class.'+name,v),
-      getElementsByTag:name=>getElements('tag.'+name,v),
-      getElementById:name=>getElements('id.'+name,v).first() ?? null,
-      parents:()=>revive(read('parents')),body:()=>revive(read('body')),
-      head:()=>revive(read('head')), title:()=>read('title'),
-      parent:()=>revive(read('parent')), parentNode:()=>revive(read('parent')),
-      nextElementSibling:()=>revive(read('next')),
-      previousElementSibling:()=>revive(read('prev')),
-      children:()=>revive(read('children')), child:i=>obj.children()[i],
-      select, selectFirst:rule=>select(rule).first()??null,
-      is:rule=>read('is:'+rule), remove:()=>{read('remove');return obj;}
-    });
-    elements.add(obj);
+    const obj = Object.freeze(Object.create(elementMethods));
+    elements.set(obj,v);
     handles.set(id,obj);
     return obj;
   }
@@ -329,7 +346,9 @@ const java = (() => {
       return !!id && request('cacheContent',id,body);
     };
   }
-  org = {jsoup:{Jsoup:{parse:html=>revive(request('parse',String(html),null))}}};
+  org = {jsoup:{Jsoup:{parse:html=>revive(
+    pageInput !== undefined && html === pageInput
+      ? request('parsePage','',null) : request('parse',String(html),null))}}};
   globalThis.importClass = type => {
     if(type!==org.jsoup.Jsoup)throw new TypeError('Unsupported class');
     globalThis.Jsoup=type;
@@ -604,7 +623,11 @@ Object? runLegadoScript(
           request[1] is! String) {
         throw const FormatException('Legado 脚本辅助调用超过限制或参数无效');
       }
-      if (budget.chargeJson(request) > 3 * 1024 * 1024) {
+      // Charge an in-memory page clone just like the full parse request.
+      final data = request[0] == 'parsePage'
+          ? ['parse', context['result'], null]
+          : request;
+      if (budget.chargeJson(data) > 3 * 1024 * 1024) {
         throw const FormatException('Legado 脚本辅助数据超过限制');
       }
       final result = switch (request[0]) {
@@ -782,7 +805,9 @@ Object? _result(
     'src' ||
     'row' ||
     'parse' ||
+    'parsePage' ||
     'editNode' ||
+    'group' ||
     'select' ||
     'node' ||
     'string' ||

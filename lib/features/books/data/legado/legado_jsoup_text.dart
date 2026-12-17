@@ -110,6 +110,23 @@ String legadoElementText(
   bool whole = false,
 }) {
   if (node is dom.Text) return whole ? node.data : _normalize(node.data);
+  // Most chapter labels are a single text node with no whitespace to
+  // normalize. They are also tested repeatedly by :matches and :not.
+  if (node is dom.Element &&
+      node.localName != 'script' &&
+      node.localName != 'style' &&
+      node.localName != 'br' &&
+      node.nodes.length == 1 &&
+      node.nodes.first is dom.Text) {
+    final text = (node.nodes.first as dom.Text).data;
+    if (text.length > BookChapterPages.maxBytes) {
+      throw const BookChapterPageException(BookChapterPages.tooLarge);
+    }
+    if (whole) return text;
+    if (!_space.hasMatch(text) && !_invisible.hasMatch(text)) {
+      return legadoTrimText(text);
+    }
+  }
   final output = StringBuffer();
   var space = true;
   void gap() {

@@ -26,7 +26,7 @@ extension BookStoreShelfActions on BookStore {
           !offline && retained != null
               ? {
                   'book': book.toJson(),
-                  'chapters': retained.chapters.map((c) => c.toJson()).toList(),
+                  'chapters': BookChapter.encodeCatalog(retained.chapters),
                 }
               : null,
         );

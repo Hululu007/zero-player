@@ -81,13 +81,25 @@ final class LegadoRules {
               : _variables,
         );
 
+  Map<String, String>? _previousScope;
+  Map<String, String> _previousSnapshot = const {};
+
   Map<String, String> catalogSnapshot() {
     final parent = _bookScope;
     if (parent == null || parent.isEmpty) return const {};
-    return legadoVariables({
+    // Share the filtered immutable map until a book value really changes.
+    final previous = _previousScope;
+    if (previous != null &&
+        previous.length == parent.length &&
+        parent.entries.every((entry) => previous[entry.key] == entry.value)) {
+      return _previousSnapshot;
+    }
+    final snapshot = legadoVariables({
       for (final entry in parent.entries)
         if (book?.variables[entry.key] != entry.value) entry.key: entry.value,
     });
+    _previousScope = Map.of(parent);
+    return _previousSnapshot = snapshot;
   }
 
   final LegadoReplay replay;
@@ -562,6 +574,12 @@ final class LegadoRules {
     final budget = LegadoScriptBudget();
     final nodes = LegadoScriptDom(budget);
     final original = row ?? value;
+    final pageInput =
+        source.kind == BookKind.text &&
+        !chapterContent &&
+        value is dom.Document &&
+        identical(value, original) &&
+        identical(value, root);
     Object? encode(Object? data) => _page(data) ? input : nodes.encode(data);
     final scopedBook =
         source.kind == BookKind.text &&
@@ -579,6 +597,7 @@ final class LegadoRules {
         // Legado passes the response text into an initial JS block, even
         // for JSON. Only selected rows and intermediate values are objects.
         'result': encode(value),
+        if (pageInput) '__zpPageInput': true,
         if (jsonRows) '__zpJsonRows': true,
         if (scopedBook != null)
           '__zpBookState':
@@ -701,8 +720,10 @@ final class LegadoRules {
               (throw const FormatException('书源缺少繁简转换表'));
         }
         if (method == 'src' || method == 'row') return encode(original);
+        if (method == 'parsePage' && pageInput) return nodes.copy(value);
         if (method == 'parse') return nodes.parse(rule);
         if (method == 'editNode') return nodes.update(rule, data);
+        if (method == 'group') return nodes.group(rule, data);
         final target = data is Map && data['__zpCurrentRow'] == true
             ? original
             : nodes.decode(data);
@@ -719,7 +740,9 @@ final class LegadoRules {
     LegadoScriptDom nodes,
   ) {
     final budget = nodes.budget;
-    if (method == 'select') return nodes.select(rule, value, listLimit);
+    if (method == 'select') {
+      return nodes.select(rule, value, listLimit, idsOnly: true);
+    }
     if (rule.length > 1024 ||
         legadoPut.hasMatch(rule) ||
         legadoFieldMarker.hasMatch(rule) ||

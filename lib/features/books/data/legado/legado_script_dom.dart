@@ -17,17 +17,16 @@ final class LegadoScriptDom {
   final _ids = Map<dom.Node, int>.identity();
   final _copies = Set<dom.Document>.identity();
 
-  Object? encode(Object? value) {
-    if (value is dom.Node) {
-      final id = _ids.putIfAbsent(value, () {
-        if (_nodes.length >= LegadoScriptBudget.maxNodes) {
-          throw const FormatException('Legado 脚本节点过多');
-        }
-        _nodes.add(value);
-        return _nodes.length - 1;
-      });
-      return {_key: id};
+  int _id(dom.Node node) => _ids.putIfAbsent(node, () {
+    if (_nodes.length >= LegadoScriptBudget.maxNodes) {
+      throw const FormatException('Legado 脚本节点过多');
     }
+    _nodes.add(node);
+    return _nodes.length - 1;
+  });
+
+  Object? encode(Object? value) {
+    if (value is dom.Node) return {_key: _id(value)};
     if (value is List) {
       if (value.length > LegadoScriptBudget.maxNodes) {
         throw const FormatException('Legado 脚本节点过多');
@@ -60,6 +59,15 @@ final class LegadoScriptDom {
     return _nodes[id];
   }
 
+  // Jsoup.parse(src) may edit its own copy, never the page from which it
+  // was selected. Check the original tree before recursively cloning it.
+  Object? copy(dom.Document source) {
+    budget.checkNode(source);
+    final clone = source.clone(true);
+    _copies.add(clone);
+    return encode(clone);
+  }
+
   Object? parse(String html) {
     final copy = parseBookHtml(html, keepNavigation: true);
     budget.checkNode(copy);
@@ -69,14 +77,21 @@ final class LegadoScriptDom {
 
   // Jsoup.select accepts CSS directly. In particular, :matches and [n]
   // are not Legado regex modes or position suffixes here.
-  Object? select(String css, Object? target, int limit) {
+  Object? select(
+    String css,
+    Object? target,
+    int limit, {
+    bool idsOnly = false,
+  }) {
     if (target is! dom.Node || css.trim().isEmpty) return const [];
     if (css.length > 4096 || css.contains('\x00')) {
       throw const FormatException('Jsoup 选择器过长或无效');
     }
     final matches = legadoCssQuery(target, css.trim()).take(limit + 1).toList();
     if (matches.length > limit) throw const FormatException('Jsoup 选择结果超过限制');
-    return encode(matches);
+    // select() always returns nodes. Use a flat ID list for this private
+    // channel so a long chapter list does not cross as thousands of maps.
+    return idsOnly ? matches.map(_id).toList() : encode(matches);
   }
 
   void _editable(dom.Node node) {
@@ -110,6 +125,40 @@ final class LegadoScriptDom {
       return null;
     }
     throw const FormatException('Jsoup 参数无效');
+  }
+
+  // Resolve ordered handles in one native call. Only expose the same
+  // read-only fields as the individual methods. The caller also charges the
+  // exact JSON size before returning the result to QuickJS.
+  Object group(String rule, Object? input) {
+    final attr = rule.startsWith('attr:') ? rule.substring(5) : null;
+    final each = rule == 'eachText';
+    if (input is! List ||
+        input.length > LegadoScriptBudget.maxNodes ||
+        (attr == null &&
+            !each &&
+            !const {'outerHtml', 'html', 'text'}.contains(rule))) {
+      throw const FormatException('Jsoup 节点组无效');
+    }
+    final fields = <String>[];
+    var remaining = LegadoScriptBudget.maxBytes;
+    for (final id in input) {
+      if (id is! int || id < 0 || id >= _nodes.length) {
+        throw const FormatException('Jsoup 节点无效');
+      }
+      final item = _nodes[id];
+      if (attr != null &&
+          (item is! dom.Element || !item.attributes.containsKey(attr))) {
+        continue;
+      }
+      final field = read(each ? 'text' : rule, item) as String;
+      remaining -= field.length + 1;
+      if (remaining < 0) throw const FormatException('Legado 脚本辅助数据超过限制');
+      fields.add(field);
+    }
+    return each || attr != null
+        ? fields
+        : fields.join(rule == 'text' ? ' ' : '\n');
   }
 
   Object? read(String rule, Object? target) {

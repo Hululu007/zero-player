@@ -328,4 +328,77 @@ void main() {
       );
     },
   );
+
+  _catalogReferences(source.endpoint);
+}
+
+void _catalogReferences(Uri uri) {
+  test('catalog references stay local to each reordered shelf window', () {
+    const shared = {'group': '一卷'};
+    final a = BookChapter('甲', uri.resolve('/a'), catalogVariables: shared);
+    final b = BookChapter(
+      '乙',
+      uri.resolve('/b'),
+      catalogVariables: shared,
+      variables: const {'group': '乙'},
+    );
+    final c = BookChapter(
+      '丙',
+      uri.resolve('/c'),
+      catalogVariables: const {'group': '二卷'},
+    );
+    final first = BookChapter.encodeCatalog([a, b, c]);
+    expect(first[1]['catalogVariables'], 0);
+    expect(b.toJson()['catalogVariables'], shared);
+    final rows = BookChapter.decodeCatalog(first);
+    final second = BookChapter.encodeCatalog(rows.reversed.toList());
+    expect(second[1]['catalogVariables'], shared);
+    expect(second.last['catalogVariables'], 1);
+    expect(BookChapter.decodeCatalog(second).map((c) => c.variables['group']), [
+      '二卷',
+      '乙',
+      '一卷',
+    ]);
+    expect(
+      BookChapter.encodeCatalog([rows[1]]).single['catalogVariables'],
+      shared,
+    );
+    final mixed = BookChapter.decodeCatalog([
+      {
+        ...first.first,
+        'catalogVariables': {'token': '不应保留', 'group': '一卷'},
+      },
+      first[1],
+    ]);
+    expect(mixed[1].catalogVariables, shared);
+    for (final broken in [-1, 1, 2, 100000]) {
+      expect(
+        () => BookChapter.decodeCatalog([
+          first.first,
+          {...first[1], 'catalogVariables': broken},
+        ]),
+        throwsFormatException,
+      );
+    }
+    expect(
+      () => BookChapter.decodeCatalog([
+        ...first,
+        {...first[1], 'catalogVariables': 1},
+      ]),
+      throwsFormatException,
+    );
+    expect(
+      () => BookChapter.decodeCatalog([
+        {
+          ...first.first,
+          'catalogVariables': {'k': 'a' * 4096},
+        },
+        {
+          ...first[1],
+          'variables': {'v': 'b' * 4096},
+        },
+      ]),
+      throwsFormatException,
+    );
+  });
 }

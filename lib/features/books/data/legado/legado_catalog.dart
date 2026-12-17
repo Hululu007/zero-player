@@ -41,6 +41,23 @@ final class LegadoCatalog {
   final _order = <String, BookChapter?>{};
   final _volumes = <String, LegadoVolume>{};
   int _size = 0;
+  // Charge a shared, immutable book snapshot only once. Replacing a
+  // duplicate chapter releases the snapshot when its last reference goes.
+  final _references = Map<Map<String, String>, int>.identity();
+  void _account(BookChapter chapter, int delta) {
+    _size += delta * chapter.chapterVariableSize;
+    final scope = chapter.catalogVariables;
+    if (scope.isEmpty) return;
+    final before = _references[scope] ?? 0;
+    final count = before + delta;
+    if (count == 0) {
+      _references.remove(scope);
+      _size -= chapter.catalogVariableSize;
+    } else {
+      if (before == 0) _size += chapter.catalogVariableSize;
+      _references[scope] = count;
+    }
+  }
 
   int get length => _order.length - _volumes.length;
   bool get isNotEmpty => length != 0;
@@ -61,10 +78,10 @@ final class LegadoCatalog {
     if (previous != null) {
       if (!keepLast) return;
       _order.remove(id);
-      _size -= previous.variableSize;
+      _account(previous, -1);
     }
     _order[id] = item;
-    _size += item.variableSize;
+    _account(item, 1);
     _checkSize();
   }
 

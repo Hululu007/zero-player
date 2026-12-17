@@ -754,10 +754,7 @@ final class BookStore {
 
   BookShelfEntry _entry(Map raw) => BookShelfEntry(
     Book.fromJson(raw['book'] as Map),
-    (raw['chapters'] as List? ?? [])
-        .whereType<Map>()
-        .map(BookChapter.fromJson)
-        .toList(),
+    BookChapter.decodeCatalog(raw['chapters'] as List? ?? []),
     raw['last'] as String?,
     (raw['position'] as num?)?.toDouble() ?? 0,
     raw['favorite'] == true,
@@ -827,7 +824,7 @@ final class BookStore {
           if (old is Map) ...old,
           'book': book.toJson(),
           if (window != null)
-            'chapters': window.chapters.map((c) => c.toJson()).toList(),
+            'chapters': BookChapter.encodeCatalog(window.chapters),
           if (window != null)
             'catalogOmitted':
                 !completeCatalog &&
@@ -1078,9 +1075,7 @@ final class BookStore {
         final window = await _chapterWindow(book, fresh, raw, preserve: true);
         final next = <String, Object?>{
           ...raw,
-          'chapters': window.chapters
-              .map((chapter) => chapter.toJson())
-              .toList(),
+          'chapters': BookChapter.encodeCatalog(window.chapters),
           'catalogRevision': ?catalogRevision,
           'catalogOmitted': window.omitted == 0 && catalogRevision == null
               ? previous.catalogOmitted

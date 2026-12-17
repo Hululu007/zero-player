@@ -84,4 +84,145 @@ void _legadoFragments() {
       ]);
     },
   );
+
+  testWidgets(
+    'shared directory snapshots survive shelf rewrites, updates and detached downloads',
+    (_) async {
+      const count = 380;
+      final source = parseBookSourceRecord({
+        'bookSourceName': '长目录',
+        'bookSourceUrl': 'https://row.fixture.example',
+        'searchUrl': '/search',
+        'ruleToc': {
+          'chapterList': r'''@js:
+          const d=org.jsoup.Jsoup.parse(src), rows=d.select("li a");
+          const links=rows.eachAttr("href"), words=rows.eachText();
+          if(links.size()!==rows.size() || words.last()!=="第380章" ||
+             links.first()!=="/1" || !rows.outerHtml().includes('/380') ||
+             !rows.text().endsWith("第380章") || !rows.html().startsWith("第1章\n")) throw Error("group");
+          book.putVariable('shared','春'.repeat(3500));
+          java.put('raw',rows);
+          rows''',
+          'chapterName': r'''@put:{"next":"data-n"}text''',
+          'chapterUrl': 'href',
+          'nextTocUrl':
+              r"""@js:java.get('raw').split('\n').length===380?'/more':''""",
+        },
+        'ruleContent': {
+          'content':
+              r'''@js:[book.getVariable("shared").length,chapter.getVariable("next")].join('/')''',
+        },
+      });
+      final book = Book(source.id, BookKind.text, '春秋', '甲', source.endpoint);
+      final page = await runLegadoJob(
+        LegadoJob(
+          source,
+          book.uri,
+          LegadoOperation.toc,
+          book: book,
+          input: List.generate(
+            count,
+            (i) =>
+                '<li><a href="/${i + 1}" data-n="/${i + 1}_2">第${i + 1}章</a></li>',
+          ).join(),
+        ),
+        CancellationToken(),
+      );
+      expect(page.links, ['/more']);
+      expect(page.chapters, hasLength(count));
+      expect(
+        page.chapters.last.catalogVariables,
+        same(page.chapters.first.catalogVariables),
+      );
+      final db = AppDatabase.memory();
+      try {
+        final store = BookStore(db);
+        await store.saveBook(
+          book,
+          chapters: page.chapters,
+          completeCatalog: true,
+        );
+        final raw = await store.read('books_shelf:${book.id}') as Map;
+        final rows = raw['chapters'] as List;
+        expect(
+          rows.where((row) => row['catalogVariables'] is Map),
+          hasLength(1),
+        );
+        expect(jsonEncode(rows).length, lessThan(100000));
+        final saved = (await store.entry(book))!.chapters;
+        expect(saved.last.catalogVariables, same(saved.first.catalogVariables));
+        expect(saved[51].chapterVariables, {'next': '/52_2'});
+        final extra = BookChapter(
+          '新增',
+          book.uri.resolve('/381'),
+          variables: const {'next': '/381_2'},
+          catalogVariables: const {'shared': '夏'},
+        );
+        await store.updateShelfChapters(book, [...saved, extra]);
+        await store.removeFromShelf(book, clearOffline: false);
+        final restored = (await store.detachedEntry(book))!.chapters;
+        expect(restored, hasLength(count + 1));
+        expect(
+          restored.first.catalogVariables,
+          same(restored[count - 1].catalogVariables),
+        );
+        expect(restored.last.catalogVariables, {'shared': '夏'});
+        for (final chapter in [restored[count - 1], restored.last]) {
+          final parsed = await runLegadoJob(
+            LegadoJob(
+              source,
+              chapter.uri,
+              LegadoOperation.content,
+              book: book,
+              chapter: chapter,
+              input: '内容',
+            ),
+            CancellationToken(),
+          );
+          expect(
+            parsed.content,
+            chapter == restored.last ? '1//381_2' : '3500//380_2',
+          );
+        }
+      } finally {
+        await db.close();
+      }
+    },
+  );
+  testWidgets(
+    'Jsoup copies have stable identity but never mutate the navigation page',
+    (_) async {
+      final source = parseBookSourceRecord({
+        'bookSourceName': '重复选择',
+        'bookSourceUrl': 'https://row.fixture.example',
+        'searchUrl': '/search',
+        'ruleToc': {
+          'chapterList': r'''@js:
+          const a=org.jsoup.Jsoup.parse(src);
+          const b=org.jsoup.Jsoup.parse(result);
+          const rows=a.select('a');
+          if(rows.first()!==a.selectFirst('a') || rows.first()===b.selectFirst('a'))throw Error('identity');
+          rows.first().text('修改');
+          if(rows.text()!=='修改 乙' || b.select('a').text()!=='甲 乙')throw Error('alias');
+          a.select('#more').remove();
+          rows''',
+          'nextTocUrl': 'a#more@href',
+          'chapterName': 'text',
+          'chapterUrl': 'href',
+        },
+        'ruleContent': {'content': 'p@text'},
+      });
+      final page = await runLegadoJob(
+        LegadoJob(
+          source,
+          source.endpoint,
+          LegadoOperation.toc,
+          input: '<a href="/a">甲</a><a id="more" href="/b">乙</a>',
+        ),
+        CancellationToken(),
+      );
+      expect(page.chapters.map((c) => c.title), ['修改', '乙']);
+      expect(page.links, ['/b']);
+    },
+  );
 }

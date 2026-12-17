@@ -83,6 +83,16 @@ final class _Query {
   final dom.Node scope;
   var _remaining = 96;
 
+  // Compound selectors often test the same tag in many comma-separated
+  // alternatives. Reuse one traversal for each simple tag within this
+  // query only. The next query sees all edits made to the DOM.
+  final _tags = <String, List<dom.Element>>{};
+  static final _tag = RegExp(r'^(?:\*|[a-zA-Z][\w-]*)$');
+  Iterable<dom.Element> _candidates(String css) {
+    if (!_tag.hasMatch(css)) return _ordinary(scope, css);
+    return _tags.putIfAbsent(css, () => _ordinary(scope, css).toList());
+  }
+
   Iterable<dom.Element> run(String selector, int depth) {
     if (depth > 8 || --_remaining < 0) {
       throw const FormatException('Legado 选择器层数超过限制');
@@ -93,7 +103,7 @@ final class _Query {
     final selected = <dom.Element>{
       for (final part in parts) ..._group(part, depth),
     };
-    return _ordinary(scope, '*').where(selected.contains);
+    return _candidates('*').where(selected.contains);
   }
 
   Iterable<dom.Element> _group(
@@ -168,8 +178,7 @@ final class _Query {
       }
       base.write(part.substring(start));
       final css = base.isEmpty ? '*' : base.toString();
-      previous = _ordinary(
-        scope,
+      previous = _candidates(
         css,
       ).where((e) => tests.every((test) => test(e))).toSet();
       if (previous.isEmpty) break;
