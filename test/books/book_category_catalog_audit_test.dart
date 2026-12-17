@@ -148,14 +148,31 @@ Future<void> _verifyCatalog(AppServices services) async {
     final ids = current.sources.map((s) => s.id).toSet();
     expect(ids, containsAll(byId.keys));
     final added = ids.difference(byId.keys.toSet()).toList()..sort();
-    expect(added, hasLength(staged ? 181 : 92));
+    final files = current.sources
+        .where((source) => source.legado?.webFile == true)
+        .toList();
+    final fileIds = files.map((source) => source.id).toSet();
+    expect(fileIds, hasLength(staged ? 18 : 17));
+    expect(added, containsAll(fileIds));
+    for (final source in files) {
+      expect(source.hasLegadoDownloads, isTrue);
+      expect(source.needsScriptReview, isTrue);
+    }
+    final existing = added.where((id) => !fileIds.contains(id)).toList();
+    expect(existing, hasLength(staged ? 181 : 92));
     // Pin the added source IDs independently so one replacement cannot
     // silently pass by keeping the same source/category counts.
     expect(
-      sha256.convert(utf8.encode(jsonEncode(added))).toString(),
+      sha256.convert(utf8.encode(jsonEncode(existing))).toString(),
       staged
           ? '9dd48bda496addef378c8f427d0e7597859b6237aa48627ad51b3caaaa66ff46'
           : 'e19f4b5fcdac3455f5383f49586a132785b51a7854e17b006e4ec1af3d895a6e',
+    );
+    expect(
+      sha256.convert(utf8.encode(jsonEncode(added))).toString(),
+      staged
+          ? '9873200813d48c22532227341db6f47602c58dc3d82a9c4002be3e516861c619'
+          : 'e96e6c00dd24a423baae189a7a50382aeae1af7836d1b6212386fc330f4632f8',
     );
     expect(parseBookSourceRecord(records[2251]).id, _education.$1);
     if (staged) {
@@ -171,7 +188,7 @@ Future<void> _verifyCatalog(AppServices services) async {
       services,
       current,
       byId,
-      categories: staged ? 49434 : 46823,
+      categories: staged ? 49669 : 47040,
       candidates: staged ? 141 : 137,
       ordinary: {..._ambiguousOrOrdinary, _education},
       restrictedMatches: staged ? 4 : 0,

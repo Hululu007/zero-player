@@ -33,6 +33,7 @@ part 'novel_legado_fields.dart';
 part 'novel_legado_web.dart';
 part 'novel_legado_search_site.dart';
 part 'novel_legado_reading_site.dart';
+part 'novel_legado_files.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -155,6 +156,7 @@ void main() {
   _reviewedSearch();
   _searchSite();
   _readingSite();
+  _legadoFiles();
   _scriptConnections();
   _scriptCodecs();
   testWidgets(

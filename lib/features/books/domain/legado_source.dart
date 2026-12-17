@@ -24,6 +24,7 @@ final class LegadoSource {
       separateReading = data['separateReading'] == true,
       requiresLogin = data['requiresLogin'] == true,
       usesBrowser = data['usesBrowser'] == true,
+      webFile = data['webFile'] == true,
       directOnly = data['directOnly'] == true,
       library = _string(data['library'], 256 * 1024),
       comment = _string(data['comment'], 64 * 1024),
@@ -37,7 +38,7 @@ final class LegadoSource {
   final String search, library, comment, bookUrlPattern;
   final bool enabledExplore, requiresLogin, usesBrowser, directOnly;
   final String originalHost;
-  final bool separateReading;
+  final bool separateReading, webFile;
 
   // Require independent literal book and TOC declarations. A leading script
   // may compute an ID, but its code and its return value never supply a host.
@@ -255,10 +256,12 @@ final class LegadoSource {
     } else if (usesBrowser) {
       yield '部分请求需要浏览器，静态解析可能不完整';
     }
-    if ((rules['downloadUrls'] ?? '').isNotEmpty) {
+    if (webFile) {
+      yield '文件书源会在打开或刷新目录时依次尝试最多 4 个本站文件，每个最多 16 MiB。支持 TXT 和 EPUB 文字，离线保存仍需选择下载';
+    } else if ((rules['downloadUrls'] ?? '').isNotEmpty) {
       yield '选择优先整本下载 TXT 时，下载规则可读取本站页面，依次尝试最多 4 个本站文件。核对目录失败时会逐章补齐';
     }
-    if ((rules['contentBatch'] ?? '').isNotEmpty) {
+    if (!webFile && (rules['contentBatch'] ?? '').isNotEmpty) {
       yield '下载时会执行批量正文脚本，可向本站请求多章内容，缺少的章节会逐章补齐';
     }
     if (chapterFields.containsKey('formatJs')) yield '使用脚本整理目录标题';
@@ -318,6 +321,7 @@ final class LegadoSource {
     if (separateReading) 'separateReading': true,
     if (requiresLogin) 'requiresLogin': true,
     if (usesBrowser) 'usesBrowser': true,
+    if (webFile) 'webFile': true,
     if (directOnly) 'directOnly': true,
     if (search.isNotEmpty) 'search': search,
     if (library.isNotEmpty) 'library': library,

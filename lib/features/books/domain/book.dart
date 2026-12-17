@@ -106,6 +106,10 @@ final class BookSource {
       adultEvidence = data['adultEvidence'] == true,
       defaultEnabled = data['defaultEnabled'] != false,
       directAudio = data['directAudio'] == true {
+    if (legado?.webFile == true &&
+        (!hasLegadoDownloads || legado!.separateReading)) {
+      throw const FormatException('电子书文件源的类型或下载规则无效');
+    }
     if (legado?.separateReading == true) {
       final spec = legado!;
       final chapter = spec.chapterSite;
@@ -283,6 +287,7 @@ final class BookSource {
   bool get hasLegadoBatch =>
       kind == BookKind.text &&
       format == BookFormat.html &&
+      legado?.webFile != true &&
       legado?.chapterSite == null &&
       (legado?.rules['contentBatch'] ?? '').isNotEmpty;
 

@@ -1,3 +1,7 @@
+import 'dart:isolate';
+
+import 'package:crypto/crypto.dart';
+
 import '../../../../core/network/cancellation_token.dart';
 import '../../../../core/network/document_client.dart';
 import '../../../../core/network/header_policy.dart';
@@ -12,6 +16,9 @@ import 'legado_memory.dart';
 import '../book_download_retry.dart';
 import '../book_request_guard.dart';
 import '../book_resource_limits.dart';
+import '../book_download_evidence.dart';
+import '../local_book.dart';
+import '../rich_book.dart' show parseEpubBookOffThread;
 import 'legado_content_batch.dart';
 import 'legado_request.dart';
 import 'legado_rate.dart';
@@ -25,6 +32,7 @@ import 'legado_worker.dart';
 import 'yuque_book_list.dart';
 
 part 'legado_downloads.dart';
+part 'legado_web_file.dart';
 
 final class LegadoBookClient {
   const LegadoBookClient(
@@ -409,6 +417,10 @@ final class LegadoBookClient {
     Future<void> Function(Document)? onDetail,
     int pageConcurrency = 4,
   }) async {
+    if (source.legado!.webFile) {
+      final file = await _openFile(source, book, token, requestGuard);
+      return file.chapters.toList();
+    }
     final articles = source.format == BookFormat.feed;
     final first =
         articles &&
@@ -687,6 +699,10 @@ final class LegadoBookClient {
     void Function(String)? onContentTitle,
     void Function(List<BookChapterSegment>)? onSegments,
   }) async {
+    if (source.legado!.webFile) {
+      if (book == null) throw const FormatException('缺少电子书文件的来源信息');
+      return _fileText(source, book, chapter, token, requestGuard);
+    }
     if (chapter.body.isNotEmpty) return chapter.body;
     if (chapter.catalogTitle.isNotEmpty) {
       chapter = chapter.forDownload(

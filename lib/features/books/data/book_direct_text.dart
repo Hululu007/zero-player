@@ -118,6 +118,7 @@ extension BookDirectDownload on BooksRepository {
     final source = _sourceAccess.entry(book.sourceId)?.source;
     return source != null &&
         source.hasLegadoDownloads &&
+        source.legado!.webFile == false &&
         _allowLegadoPage(source, book.uri);
   }
 

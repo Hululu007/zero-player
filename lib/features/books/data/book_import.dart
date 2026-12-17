@@ -177,8 +177,18 @@ BookSourceImport parseBookSourceRecords(
       if (previous != null) duplicates++;
       final wasDirect = sources[source.id]?.legado?.directOnly ?? false;
       final direct = source.legado?.directOnly ?? false;
-      if (previous == null ||
-          (wasDirect != direct ? wasDirect : version > previous)) {
+      // A file-only variant must not displace an ordinary chapter source
+      // with the same bookSourceUrl in a combined subscription.
+      final wasFile = sources[source.id]?.legado?.webFile ?? false;
+      final file = source.legado?.webFile ?? false;
+      final prefer =
+          previous == null ||
+          (wasFile != file
+              ? wasFile
+              : wasDirect != direct
+              ? wasDirect
+              : version > previous);
+      if (prefer) {
         versions[source.id] = version;
         sources[source.id] = source;
       }

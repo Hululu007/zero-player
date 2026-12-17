@@ -14,11 +14,13 @@ BookSource importLegadoBook(Map raw, {bool stageSearchSites = false}) {
       legadoAddressPart(_text(raw['bookSourceUrl'])) ==
           'https://www.manmanapp.com' &&
       _text(_map(raw['ruleContent'])['content']) == 'class.man_img@html';
-  final kind = switch ('${raw['bookSourceType'] ?? 0}'.toLowerCase()) {
-    '0' || '' || 'text' => 'text',
+  final type = '${raw['bookSourceType'] ?? 0}'.toLowerCase();
+  final file = type == '3' || type == 'file';
+  final kind = switch (type) {
+    '0' || '' || 'text' || '3' || 'file' => 'text',
     '1' || 'audio' => 'audio',
     '2' || 'comic' || 'image' => 'comic',
-    _ => throw const FormatException('仅支持文字书、有声书和漫画'),
+    _ => throw const FormatException('仅支持文字书、有声书、漫画和电子书文件'),
   };
   final searchRule = verifiedManman
       ? 'https://www.manmanapp.com/search/index.html?keyword={{key}}'
@@ -34,6 +36,7 @@ BookSource importLegadoBook(Map raw, {bool stageSearchSites = false}) {
   final bookUrlPattern = _text(raw['bookUrlPattern']);
   final direct = search.isEmpty && explore.isEmpty && bookUrlPattern.isEmpty;
   if (direct &&
+      !file &&
       (kind != 'text' || _text(_map(raw['ruleContent'])['content']).isEmpty)) {
     throw const FormatException('缺少 Legado 搜索或发现入口');
   }
@@ -65,7 +68,11 @@ BookSource importLegadoBook(Map raw, {bool stageSearchSites = false}) {
   final rules = _oldBookRules(raw)
     ..removeWhere((_, rule) => rule.isEmpty)
     ..addAll(modern);
-  if (rules['content']?.isNotEmpty != true &&
+  if (file && rules['downloadUrls'] == null) {
+    throw const FormatException('电子书文件源缺少下载地址规则');
+  }
+  if (!file &&
+      rules['content']?.isNotEmpty != true &&
       (kind != 'audio' || rules['chapters']?.isNotEmpty != true)) {
     throw const FormatException('缺少 Legado 正文或媒体规则');
   }
@@ -87,6 +94,7 @@ BookSource importLegadoBook(Map raw, {bool stageSearchSites = false}) {
         : _sourceKey(key, declared, endpoint),
     'updatedAt': int.tryParse('${raw['lastUpdateTime']}') ?? 0,
     'legado': {
+      if (file) 'webFile': true,
       if (kind == 'text') 'concurrentRate': raw['concurrentRate'],
       'search': search,
       'explore': explore.map((category) => category.toJson()).toList(),
@@ -134,7 +142,7 @@ BookSource importLegadoBook(Map raw, {bool stageSearchSites = false}) {
       publicBookUri(fixed);
     }
   }
-  if (stageSearchSites && kind == 'text') {
+  if (stageSearchSites && kind == 'text' && !file) {
     return _stageReadingSite(source, declaredBase);
   }
   return source;

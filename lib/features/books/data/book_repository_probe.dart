@@ -165,7 +165,7 @@ extension _BookRepositoryProbe on BooksRepository {
         source,
         chapter,
         active,
-        book: book,
+        book: source.legado?.webFile == true ? details : book,
         onContentTitle: (title) {
           if (!policy.textAllowed(title)) throw const ContentBlocked();
         },
