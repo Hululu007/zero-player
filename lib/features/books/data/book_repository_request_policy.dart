@@ -125,20 +125,30 @@ extension BookCatalogVisibility on BooksRepository {
 }
 
 extension _BookRepositoryRequestPolicy on BooksRepository {
-  List<BookChapter> _visibleSavedCatalog(Book book, List<BookChapter> saved) {
+  List<BookChapter> _visibleSavedCatalog(Book book, BookShelfEntry entry) {
+    final saved = entry.chapters;
     final source = _sourceAccess.entry(book.sourceId)?.source;
     final pagination =
         source?.legado?.rules['nextContent'] ?? source?.rules['nextContent'];
     // Older shelf entries predate chapter boundary hints. Rebuild from the
     // complete order before hiding any chapter, without touching storage.
+    final stopAtFirst =
+        source?.legado != null &&
+        source?.format == BookFormat.html &&
+        entry.catalogOmitted == 0;
     final needBoundaries =
         book.kind == BookKind.text &&
         saved.length > 1 &&
         (pagination?.isNotEmpty == true ||
             source?.legado?.readsNavigation == true) &&
-        saved.first.nextChapterId == null;
+        (saved.first.nextChapterId == null ||
+            stopAtFirst && saved.last.nextChapterId == null);
     final catalog = needBoundaries
-        ? withChapterBoundaries(List.of(saved))
+        ? withChapterBoundaries(
+            List.of(saved),
+            stopAtFirst: stopAtFirst,
+            onlyMissing: true,
+          )
         : saved;
     final visible = visibleCatalogChapters(book, catalog);
     if (source != null && source.legado?.readsNavigation == true) {

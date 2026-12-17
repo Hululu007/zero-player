@@ -101,9 +101,12 @@ final class LegadoSourceMemory {
     if (_next.length >= 4) _next.remove(_next.keys.first);
     final paths = <String, Uri>{};
     var length = 0;
-    for (var i = 1; i < chapters.length; ++i) {
-      final previous = chapters[i - 1];
-      final next = chapters[i];
+    if (chapters.length < 2) return;
+    for (var i = 0; i < chapters.length; ++i) {
+      final previous = chapters[i];
+      // Only expose a wrap to the actual first visible chapter. A hidden
+      // boundary cannot be replaced with a different address after filtering.
+      final next = i + 1 < chapters.length ? chapters[i + 1] : chapters.first;
       final uri = next.uri;
       if (previous.nextChapterId != next.id ||
           next.request.isNotEmpty ||

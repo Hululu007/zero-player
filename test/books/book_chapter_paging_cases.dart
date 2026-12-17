@@ -20,6 +20,7 @@ BookSource _pagedHtmlSource() => BookSource.fromJson({
 
 void _chapterPagingTests() {
   _chapterBudgetTests();
+  _lastChapterTests();
   for (final legado in [false, true]) {
     final name = legado ? 'Legado' : 'HTML';
     BookSource sourceForTest() =>
@@ -526,6 +527,65 @@ void _chapterBudgetTests() {
         }
       });
     });
+  }
+}
+
+void _lastChapterTests() {
+  for (final saved in [false, true]) {
+    test(
+      'Legado last chapter stops at the first chapter after its own second page (saved: $saved)',
+      () async {
+        await _withFixture((f) async {
+          final source = _readingSource('chapter-pages.example');
+          await f.install(source);
+          final book = _readingBook(source);
+          final token = CancellationToken();
+          f.pages['/book/1'] =
+              '<a class="chapter" href="/first">第一章</a>'
+              '<a class="chapter" href="/end">最终章</a>';
+          f.pages['/end'] =
+              '<p class="body">终章上</p>'
+              '<a class="next" href="/end/2">下一页</a>';
+          f.pages['/end/2'] =
+              '<p class="body">终章下</p>'
+              '<a class="next" href="/first">下一页</a>';
+          f.pages['/first'] = '<p class="body">不应混入的首章</p>';
+          if (saved) {
+            final last = BookChapter('最终章', book.uri.resolve('/end'));
+            final first = BookChapter(
+              '第一章',
+              book.uri.resolve('/first'),
+              nextChapterId: last.id,
+            );
+            await f.repo.store.saveBook(
+              book,
+              chapters: [first, last],
+              favorite: true,
+              completeCatalog: true,
+            );
+          }
+          final chapters = await f.repo.chapters(book, token);
+          expect(chapters, hasLength(2));
+          await f.repo.download(book, chapters.last, token);
+          final offline = await f.repo.offlineText(book, chapters.last, token);
+          expect(
+            offline.body,
+            '终章上\n\n终章下',
+            reason: f.requests.map((r) => r.$2.path).join(' '),
+          );
+          expect(f.requests.map((r) => r.$2.path), [
+            if (!saved) '/book/1',
+            '/end',
+            '/end/2',
+          ]);
+          expect(chapters.last.nextChapterId, chapters.first.id);
+          expect(
+            chapters.last.id,
+            BookChapter('最终章', book.uri.resolve('/end')).id,
+          );
+        });
+      },
+    );
   }
 }
 

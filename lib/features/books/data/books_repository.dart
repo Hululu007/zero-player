@@ -831,11 +831,7 @@ final class BooksRepository {
         catalogRevision == null) {
       _bookPages.detail.take(token);
       _bookPages.catalog.take(book);
-      return _withContentTitles(
-        book,
-        _visibleSavedCatalog(book, saved.chapters),
-        token,
-      );
+      return _withContentTitles(book, _visibleSavedCatalog(book, saved), token);
     }
     final source = await _active(book);
     final fresh = await _guardedBookChapters(

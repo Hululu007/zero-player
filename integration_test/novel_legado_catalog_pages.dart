@@ -50,6 +50,72 @@ Future<void> _catalogPageResponse(HttpRequest req, int sequence) async {
 
 void _legadoCatalogPages() {
   testWidgets(
+    'a reversed catalog gives the last chapter a public first chapter boundary before prefetch',
+    (_) async {
+      final source = parseBookSourceRecord({
+        'bookSourceName': '倒序分页',
+        'bookSourceUrl': 'https://$_directHost/',
+        'searchUrl': '/search?q={{key}}',
+        'ruleSearch': {'bookList': 'li', 'name': 'a@text', 'bookUrl': 'a@href'},
+        'ruleToc': {
+          'chapterList': '-a',
+          'chapterName': 'text',
+          'chapterUrl': 'href',
+        },
+        'ruleContent': {
+          'content': 'article@text',
+          'nextContentUrl': r'''@js:
+          if (nextChapterUrl !== 'https://direct.fixture.example/first') throw Error('wrong first chapter');
+          page === 1 ? ['/last/2', '/last/3', '/first','/after'] : []
+        ''',
+        },
+      });
+      await _withDirectSource(
+        source,
+        (app, sent) async {
+          final book = Book(
+            source.id,
+            BookKind.text,
+            '归来',
+            '',
+            source.endpoint.resolve('/list'),
+          );
+          final token = CancellationToken();
+          final chapters = await app.books.chapters(book, token);
+          expect(chapters.map((c) => c.title), ['首章', '尾章']);
+          await app.books.download(book, chapters.last, token);
+          final offline = await app.books.offlineText(
+            book,
+            chapters.last,
+            token,
+          );
+          expect(offline.body, '最终章第一段\n\n最终章第2段\n\n最终章第3段');
+          expect(
+            sent,
+            unorderedEquals([
+              'GET /list',
+              'GET /last',
+              'GET /last/2',
+              'GET /last/3',
+            ]),
+          );
+        },
+        custom: (req, index) async {
+          final path = req.uri.path;
+          if (path == '/list') {
+            req.response.write('<a href="/last">尾章</a><a href="/first">首章</a>');
+          } else if (path.startsWith('/last')) {
+            final page = path == '/last' ? '一' : path.split('/').last;
+            req.response.write('<article>最终章第$page段</article>');
+          } else {
+            req.response.statusCode = 404;
+          }
+        },
+      );
+    },
+  );
+
+  testWidgets(
     'script title uses the search form once through detail, TOC, content and the isolated probe',
     (_) async {
       final site = _catalogPageSource(script: true);

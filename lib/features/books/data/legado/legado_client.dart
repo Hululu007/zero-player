@@ -705,7 +705,7 @@ final class LegadoBookClient {
     return book.kind == BookKind.text &&
             (spec.readsNavigation ||
                 (spec.rules['nextContent'] ?? '').isNotEmpty)
-        ? withChapterBoundaries(ordered)
+        ? withChapterBoundaries(ordered, stopAtFirst: textCatalog)
         : ordered;
   }
 

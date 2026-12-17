@@ -904,10 +904,20 @@ final class BookChapter {
   );
 }
 
-List<BookChapter> withChapterBoundaries(List<BookChapter> chapters) {
-  for (var i = 0; i + 1 < chapters.length; i++) {
+List<BookChapter> withChapterBoundaries(
+  List<BookChapter> chapters, {
+  bool stopAtFirst = false,
+  bool onlyMissing = false,
+}) {
+  // A Legado next-page button on the final chapter can return to chapter
+  // one. This identifies a pagination boundary, not a reader navigation action.
+  if (chapters.length < 2) return chapters;
+  final count = stopAtFirst ? chapters.length : chapters.length - 1;
+  for (var i = 0; i < count; i++) {
     final item = chapters[i];
-    chapters[i] = item.forDownload(next: chapters[i + 1].id, keepBody: true);
+    if (onlyMissing && item.nextChapterId != null) continue;
+    final next = i + 1 < chapters.length ? chapters[i + 1] : chapters.first;
+    chapters[i] = item.forDownload(next: next.id, keepBody: true);
   }
   return chapters;
 }

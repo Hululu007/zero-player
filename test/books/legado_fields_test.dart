@@ -144,6 +144,20 @@ void main() {
       }
       state.visible(book, [first, ...chapters.skip(2)]);
       expect(state.navigation(book, first).next, isNull);
+      final wrapped = withChapterBoundaries([
+        for (final path in ['/one', '/two', '/last'])
+          BookChapter(path, root.resolve(path)),
+      ], stopAtFirst: true);
+      state.visible(book, wrapped);
+      expect(state.navigation(book, wrapped.last).next, wrapped.first.uri);
+      state.visible(book, wrapped.skip(1).toList());
+      expect(state.navigation(book, wrapped.last).next, isNull);
+      final protected = withChapterBoundaries([
+        BookChapter('私有参数', root.resolve('/one?q=x')),
+        wrapped.last,
+      ], stopAtFirst: true);
+      state.visible(book, protected);
+      expect(state.navigation(book, protected.last).next, isNull);
       state.directory(book, root.resolve('/toc?q=value'));
       expect(state.navigation(book, first).toc, isNull);
       state.visible(book, chapters);

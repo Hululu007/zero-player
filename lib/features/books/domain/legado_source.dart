@@ -468,7 +468,7 @@ final class LegadoSource {
     if (sharesSearch) yield '翻页时会在内存中复用同一次搜索的脚本变量';
     if (sharesExplore) yield '发现页翻页时会在内存中保留当前分类的脚本变量';
     if (readsNavigation) {
-      yield '正文脚本可在本次阅读中读取本站目录和下一章的公开地址，用于判断分页边界';
+      yield '正文脚本可在本次阅读中读取本站目录和下一章的公开地址，末章用首章地址判断分页结束';
     }
     if (usesExploreChoices) {
       yield '书源可在本机记住发现页的筛选选项，切换后会重新加载分类';
