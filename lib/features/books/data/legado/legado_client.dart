@@ -387,7 +387,11 @@ final class LegadoBookClient {
       query: query,
       page: page,
       bindings: variables,
+      requestGuard: session != null && session.hasPostLocation
+          ? (uri, _) => session.checkPostResult(uri)
+          : null,
       allowRedirects:
+          session?.hasPostLocation != true &&
           identical(site, source) &&
           (!discovery || allowDiscoveryNetworkExpansion),
     );
@@ -1204,6 +1208,18 @@ final class LegadoBookClient {
               key: job.query,
               page: job.page,
             );
+        if (pending.mode == 'post') {
+          await _inspectSearchPost(
+            job,
+            pending,
+            request,
+            session,
+            token,
+            approved,
+            documents,
+          );
+          continue;
+        }
         final probe = switch (pending.mode) {
           'head' => DocumentProbe.head,
           'get' when approved(request.uri) => DocumentProbe.get,
@@ -1409,7 +1425,7 @@ final class LegadoBookClient {
         contentType: 'text/plain; charset=utf-8',
       );
     }
-    if (probe != null) return document;
+    if (probe != null || search?.inspecting(request) == true) return document;
     if (formRedirect != null && search != null && document.statusCode != 200) {
       document = await _followSearchForm(
         source,

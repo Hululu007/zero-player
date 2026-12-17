@@ -10,6 +10,7 @@ import '../book_html.dart';
 import 'legado_content_batch.dart';
 import 'legado_cache.dart';
 import 'legado_css.dart';
+import 'legado_request.dart';
 import 'legado_fonts.dart';
 import 'legado_json.dart';
 import 'legado_rule_tokens.dart';
@@ -448,6 +449,10 @@ final class LegadoRules {
           'bookSourceUrl': source.endpoint.toString(),
           'sourceUrl': source.endpoint.toString(),
           'bookSourceName': source.name,
+          if (source.legado!.readsSearchPost)
+            'header': jsonEncode(
+              legadoHeaders(source.legado!.headers, source.endpoint),
+            ),
           'bookSourceGroup': source.group,
           'bookSourceComment': source.legado!.comment,
           'lastUpdateTime': source.updatedAt,

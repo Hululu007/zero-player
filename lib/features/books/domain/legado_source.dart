@@ -206,6 +206,8 @@ final class LegadoSource {
   late final bool scriptedSearchPost =
       _script.hasMatch(search) &&
       (_post.hasMatch(search) || _scriptPost.hasMatch(search));
+  late final bool readsSearchPost =
+      scriptedSearchPost && _scriptPost.hasMatch(search);
   late final bool declaresSearchForm = _post.hasMatch(search);
 
   static final _scriptPost = RegExp(r'\bjava\s*\.\s*post\s*\(');
@@ -502,7 +504,11 @@ final class LegadoSource {
     }
     if (scriptedSearchPost) {
       yield '搜索脚本可以向搜索站点提交查询表单或 JSON 数据';
-      if (readsResponses) yield '提交后可在本站打开一次跳转的结果页，不会重复提交表单';
+      if (readsSearchPost) {
+        yield '搜索脚本可读取本站表单的公开响应信息和跳转地址，并据此拼接搜索结果页。不会向脚本提供 Cookie 和认证头';
+      } else if (readsResponses) {
+        yield '提交后可在本站打开一次跳转的结果页，不会重复提交表单';
+      }
     } else if (code.any(_post.hasMatch)) {
       yield '会向本站提交查询或表单数据';
     }

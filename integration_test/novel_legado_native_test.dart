@@ -58,6 +58,7 @@ part 'novel_legado_selectors.dart';
 part 'novel_legado_jsoup.dart';
 part 'novel_legado_cookies.dart';
 part 'novel_legado_search_pages.dart';
+part 'novel_legado_post.dart';
 part 'novel_legado_paging.dart';
 part 'novel_legado_headers.dart';
 
@@ -193,6 +194,7 @@ void main() {
   _legadoJsoup();
   _legadoCookies();
   _legadoSearchPages();
+  _legadoPostResponses();
   _legadoPaging();
   _legadoHeaders();
   _scriptConnections();

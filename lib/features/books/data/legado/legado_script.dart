@@ -45,6 +45,7 @@ final class LegadoNeedsDocument implements Exception {
       ? '\x00render:${render!.id}'
       : browser ||
             mode == 'head' ||
+            mode == 'post' ||
             mode == 'get' ||
             mode == 'zip' ||
             mode == 'font'
@@ -258,9 +259,11 @@ const java = (() => {
     if(type!==org.jsoup.Jsoup)throw new TypeError('Unsupported class');
     globalThis.Jsoup=type;
   };
-  const connection = (url, mode, headers) => {
+  const connection = (url, mode, headers, body) => {
     if (typeof headers === 'string') headers = headers.trim() ? parse(headers) : {};
-    const address = headers && Object.keys(headers).length
+    const address = mode === 'post'
+      ? String(url)+','+stringify({method:'POST',body,headers:headers||{}})
+      : headers && Object.keys(headers).length
       ? String(url)+','+stringify({headers}) : String(url);
     const data = request('response', address, mode);
     const meta = () => {
@@ -271,11 +274,23 @@ const java = (() => {
       const nameLower = String(name).toLowerCase();
       return Object.prototype.hasOwnProperty.call(meta().headers,nameLower) ? data.headers[nameLower] : null;
     };
+    // Jsoup's Response.headers() is a string map. Keep OkHttp-style
+    // get(name) available for connect(), without exposing transport headers.
+    const headerMap = () => {
+      const entries = Object.create(null);
+      Object.defineProperty(entries,'get',{value:header});
+      for (const name of Object.keys(meta().headers)) {
+        entries[name] = header(name);
+        const title = name.replace(/(^|-)[a-z]/g, part=>part.toUpperCase());
+        Object.defineProperty(entries,title,{value:entries[name]});
+      }
+      return Object.freeze(entries);
+    };
     const code = () => meta().status;
     const finalUrl = () => meta().url;
     const raw = Object.freeze({
       request: () => Object.freeze({url:finalUrl}),
-      code, header, headers:()=>Object.freeze({get:header}),
+      code, header, headers:headerMap,
       isSuccessful:()=>code() >= 200 && code() < 300
     });
     return Object.freeze({...raw, raw:()=>raw, statusCode:code, url:finalUrl,
@@ -334,8 +349,7 @@ const java = (() => {
     },
     connect: (url,headers) => connection(url,'connect',headers),
     head: (url,headers) => connection(url,'head',headers),
-    post: (url,body,headers={}) => java.connect(String(url)+','+
-      stringify({method:'POST',body,headers})),
+    post: (url,body,headers={}) => connection(url,'post',headers,body),
     startBrowser: (url,title,html=null) => {
       request('browser',String(url),html == null);
     },
@@ -586,7 +600,7 @@ Object? _result(
   }
   if (method == 'response' &&
       request.length == 3 &&
-      const {'get', 'head', 'connect'}.contains(request[2])) {
+      const {'get', 'head', 'connect', 'post'}.contains(request[2])) {
     final pending = LegadoNeedsDocument(value, request[2] as String);
     final meta = documents[pending.metadata];
     final body =

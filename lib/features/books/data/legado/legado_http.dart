@@ -185,6 +185,62 @@ extension _LegadoHttp on LegadoBookClient {
     );
   }
 
+  void _checkFormTarget(Uri target) {
+    if (LegadoDownloads._unsafe.hasMatch(Uri.decodeComponent(target.path)) ||
+        target.queryParametersAll.entries.any(
+          (e) =>
+              LegadoDownloads._unsafe.hasMatch(e.key) ||
+              e.value.any(LegadoDownloads._unsafe.hasMatch),
+        )) {
+      throw const FormatException('搜索结果不能跳转到账号或操作地址');
+    }
+  }
+
+  Future<void> _inspectSearchPost(
+    LegadoJob job,
+    LegadoNeedsDocument pending,
+    LegadoRequest request,
+    LegadoSearchSession? session,
+    CancellationToken token,
+    bool Function(Uri) approved,
+    Map<String, String> documents,
+  ) async {
+    if (session == null || job.operation != LegadoOperation.address) {
+      throw const FormatException('脚本提交表单仅限已确认的搜索入口');
+    }
+    bool allowed(Uri uri) {
+      _checkFormTarget(uri);
+      return approved(uri);
+    }
+
+    session.beginPost(request, allowed);
+    final response = await session.load(
+      request,
+      (site) => _fetch(
+        site,
+        request,
+        token,
+        search: session,
+        formRedirect: allowed,
+        allowRedirects: false,
+      ),
+      helper: true,
+    );
+    token.check();
+    session.authorize?.call(job.source);
+    if (response.uri != request.uri || !allowed(response.uri)) {
+      throw const RequestCancelled();
+    }
+    documents[pending.metadata] = legadoResponseMetadata(
+      job.source,
+      response,
+      allowed,
+      originalLocation: true,
+    );
+    documents[pending.key] = response.legadoText;
+    if (response.statusCode != 200) session.expectPostResult(allowed);
+  }
+
   Future<Document> _followSearchForm(
     BookSource source,
     LegadoRequest request,
@@ -200,14 +256,7 @@ extension _LegadoHttp on LegadoBookClient {
     search.authorize?.call(source);
     final target = legadoResponseLocation(source, document, formRedirect);
     if (target == null) throw const FormatException('搜索结果跳转地址不可用');
-    if (LegadoDownloads._unsafe.hasMatch(Uri.decodeComponent(target.path)) ||
-        target.queryParameters.entries.any(
-          (e) =>
-              LegadoDownloads._unsafe.hasMatch(e.key) ||
-              LegadoDownloads._unsafe.hasMatch(e.value),
-        )) {
-      throw const FormatException('搜索结果不能跳转到账号或操作地址');
-    }
+    _checkFormTarget(target);
     // Only the approved site's public result URL survives the POST.
     // Never carry the form, request options or headers to a redirect.
     final next = LegadoRequest.parse(

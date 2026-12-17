@@ -41,6 +41,41 @@ final class LegadoSearchSession {
     }
   }
 
+  // Jsoup java.post observes the first response, unlike java.connect.
+  // A captured 30x must never be returned as a book or trigger another POST.
+  LegadoRequest? _inspected;
+  bool inspecting(LegadoRequest request) => identical(_inspected, request);
+  bool Function(Uri)? _resultAllowed;
+  bool get hasPostLocation => _resultAllowed != null;
+
+  void beginPost(LegadoRequest request, bool Function(Uri) approved) {
+    if (!source.needsSearchReview ||
+        source.legado?.readsSearchPost != true ||
+        authorize == null ||
+        _submitted != null ||
+        request.form == null && request.json == null ||
+        request.zip ||
+        request.web != null ||
+        request.bodyScript.isNotEmpty ||
+        _visible(source, request.uri, approved) == null) {
+      throw const FormatException('仅允许已确认的搜索脚本向本站提交一份表单');
+    }
+    _inspected = request;
+  }
+
+  void expectPostResult(bool Function(Uri) approved) {
+    _resultAllowed = approved;
+  }
+
+  void checkPostResult(Uri uri) {
+    final check = _resultAllowed;
+    if (check == null) return;
+    authorize?.call(source);
+    if (_visible(source, uri, check) == null) {
+      throw const FormatException('搜索脚本只能读取本站公开结果页');
+    }
+  }
+
   String? _submitted;
   BookSource? _alternate;
 
@@ -175,15 +210,28 @@ final class LegadoSearchSession {
     }
     if (post && source.needsSearchReview) {
       _checkFields(request.json ?? request.form);
-      if (_submitted != null && _submitted != request.targetKey) {
+      if (_submitted != null &&
+          (_inspected != null || _submitted != request.targetKey)) {
         throw const FormatException('一次搜索仅可提交一份查询表单');
       }
       _submitted = request.targetKey;
     }
+    if (hasPostLocation) {
+      checkPostResult(request.uri);
+      if (request.reference.isNotEmpty || helper) {
+        throw const FormatException('搜索脚本获得跳转地址后只能打开一次普通结果页');
+      }
+    }
     final key = (probe, request.targetKey);
     final existing = _loaded[key];
+    final document = existing ?? await fetch(site);
+    if (hasPostLocation) {
+      checkPostResult(document.uri);
+      if (document.uri != request.uri || document.statusCode != 200) {
+        throw const FormatException('搜索脚本结果页不能再次跳转');
+      }
+    }
     if (existing != null) return existing;
-    final document = await fetch(site);
     if (separate) {
       if (source.declaredLegadoSearch != null && document.uri != request.uri) {
         throw const FormatException('独立搜索站点不能跳转');
@@ -280,19 +328,26 @@ Uri? legadoResponseLocation(
 String legadoResponseMetadata(
   BookSource source,
   Document document,
-  bool Function(Uri) approved,
-) {
+  bool Function(Uri) approved, {
+  bool originalLocation = false,
+}) {
+  final target = legadoResponseLocation(source, document, approved);
+  final raw = document.location?.trim();
+  if (originalLocation &&
+      document.statusCode != 200 &&
+      (target == null ||
+          raw == null ||
+          RegExp(r'[\x00-\x1f{}<>\\]|,\s*\[').hasMatch(raw))) {
+    throw const FormatException('搜索表单返回的跳转地址不可用');
+  }
   return jsonEncode({
     'url': _visible(source, document.uri, approved) ?? '',
     'status': document.statusCode,
     'headers': {
       'content-type': ?document.contentType,
       if (document.contentLength case final size?) 'content-length': '$size',
-      'location': ?legadoResponseLocation(
-        source,
-        document,
-        approved,
-      )?.toString(),
+      if (target != null)
+        'location': originalLocation ? raw : target.toString(),
     },
   });
 }

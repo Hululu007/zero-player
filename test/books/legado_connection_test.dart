@@ -169,6 +169,8 @@ void main() {
     }
   });
 
+  _postResponseTests();
+
   test('response and shared state declarations require a new review', () {
     expect(_source(script: '@js:java.get("q")').needsScriptReview, isFalse);
     for (final script in [
@@ -366,6 +368,60 @@ void main() {
           await request.response.close();
         },
       );
+    },
+  );
+}
+
+void _postResponseTests() {
+  test(
+    'Jsoup POST response access requires a fresh search review and keeps connect distinct',
+    () {
+      final source = _source(
+        script: r'''@js:java.post('/form','q='+key,{}).header('Location')''',
+      );
+      final connect = _source(
+        script:
+            r'''@js:java.connect('/form,{"method":"POST","body":"q='+key+'"}').url()''',
+      );
+      expect(source.needsSearchReview, isTrue);
+      expect(source.legado!.readsSearchPost, isTrue);
+      expect(bookScriptApprovalKey(source), startsWith('post-response-v1:'));
+      expect(
+        bookScriptApprovalKey(BookSource.fromJson(source.toJson())),
+        bookScriptApprovalKey(source),
+      );
+      expect(connect.legado!.readsSearchPost, isFalse);
+      expect(bookScriptApprovalKey(connect), startsWith('helpers-form-v1:'));
+      final base = source.endpoint.resolve('/e/search/index.php');
+      Map read(String location) =>
+          jsonDecode(
+                legadoResponseMetadata(
+                  source,
+                  Document(base, const [], statusCode: 302, location: location),
+                  (uri) => uri.path.startsWith('/e/search/'),
+                  originalLocation: true,
+                ),
+              )
+              as Map;
+      for (final allowed in [
+        'result/?searchid=35',
+        '/e/search/result/?page=1',
+        '?page=2',
+      ]) {
+        expect(read(allowed)['headers'], {'location': allowed});
+      }
+      for (final invalid in [
+        '../private',
+        'https://off.example/e/search/',
+        'result/?%74oken=a',
+        'result#fragment',
+        'result,{"method":"POST"}',
+        'result?key={{key}}',
+        'result\\other',
+        'result<one,two>',
+      ]) {
+        expect(() => read(invalid), throwsFormatException, reason: invalid);
+      }
     },
   );
 }
