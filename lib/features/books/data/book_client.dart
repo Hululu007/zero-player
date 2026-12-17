@@ -100,7 +100,9 @@ final class BookClient {
     this.network, {
     this.onTextDownload,
     this.parallelismProvider,
+    this.allowLegadoPage,
   });
+  final bool Function(BookSource, Uri)? allowLegadoPage;
   final BookParallelism Function()? parallelismProvider;
   BookParallelism get _limits =>
       parallelismProvider?.call() ?? const BookParallelism();
@@ -149,7 +151,8 @@ final class BookClient {
   }
 
   final DocumentClient network;
-  LegadoBookClient get _legado => LegadoBookClient(network);
+  LegadoBookClient get _legado =>
+      LegadoBookClient(network, allowPage: allowLegadoPage);
   ShuYinAudioClient get _shuyin => ShuYinAudioClient(network);
   BookanAudioClient get _bookan => BookanAudioClient(network);
   XimalayaAudioClient get _ximalaya => XimalayaAudioClient(

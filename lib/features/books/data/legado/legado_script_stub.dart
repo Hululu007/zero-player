@@ -5,3 +5,12 @@ Future<String> legadoHanTable() async => '';
   String script,
   String Function(Object?) handle,
 ) => throw const FormatException('Legado 脚本需要应用的 QuickJS 运行时');
+
+String? evaluateLegadoPage(
+  String setup,
+  List<({int id, String code})> scripts,
+  String extract,
+  int delay,
+  String Function(Object?) handle,
+  bool Function() failed,
+) => throw const FormatException('动态页面需要应用中的 QuickJS 引擎');

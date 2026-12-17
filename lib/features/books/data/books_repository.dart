@@ -297,6 +297,7 @@ final class BooksRepository {
   late final client = BookClient(
     DocumentClient(_http, sourceCertificates: true),
     parallelismProvider: () => parallelism,
+    allowLegadoPage: _allowLegadoPage,
     onTextDownload: (source, book, address) {
       _directText.remove(book.id);
       if (address == null || store.vault.isPrivate(book.id)) return;

@@ -59,13 +59,23 @@ final class LegadoSource {
     return url.replace(scheme: 'https', port: 443);
   }
 
+  late final bool requestsRendering =
+      [search, ...explore, ...evaluationRules.values, library].any(
+        (value) =>
+            _web.hasMatch(value.replaceAll(r'\"', '"').replaceAll(r"\'", "'")),
+      );
+
   late final List<String> cautions = List.unmodifiable(_cautions());
   Iterable<String> _cautions() sync* {
     if (originalHost.isNotEmpty) yield '书源声明的是 $originalHost，本渠道仅访问搜索站点';
     if (directOnly) yield '只支持在搜索框粘贴本站作品链接';
     if (requiresLogin) yield '含登录配置，仅尝试公开内容，不会自动登录';
     final code = [search, ...explore, ...evaluationRules.values, library];
-    if (usesBrowser || code.any(_web.hasMatch)) yield '部分请求需要浏览器，静态解析可能不完整';
+    if (requestsRendering) {
+      yield '会在隔离环境运行网页脚本，并可能从本站读取脚本和数据。需要登录或交互验证的页面可能无法加载';
+    } else if (usesBrowser) {
+      yield '部分请求需要浏览器，静态解析可能不完整';
+    }
     if ((rules['contentBatch'] ?? '').isNotEmpty) {
       yield '下载时会执行批量正文脚本，可向本站请求多章内容，缺少的章节会逐章补齐';
     }
@@ -92,7 +102,7 @@ final class LegadoSource {
     caseSensitive: false,
   );
   static final _web = RegExp(
-    r"""["']?webView["']?\s*:\s*["']?(?:true|1)""",
+    r"""["']?webView["']?\s*:\s*["'“]?(?:true|1)""",
     caseSensitive: false,
   );
 

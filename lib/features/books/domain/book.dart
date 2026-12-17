@@ -8,6 +8,7 @@ import 'fanfanu_legacy_source_fix.dart';
 import 'jhsssd_legacy_source_fix.dart';
 import 'jingzhi_legacy_source_fix.dart';
 import 'legado_source.dart';
+import 'legado_web_options.dart';
 import 'legado_source_fixes.dart';
 import 'kuwo_legacy_source_fix.dart';
 import 'qq_reading_legacy_source_fix.dart';
@@ -244,7 +245,11 @@ final class BookSource {
       format == BookFormat.html &&
       (legado?.rules['contentBatch'] ?? '').isNotEmpty;
 
-  bool get needsScriptReview => needsSearchReview || hasLegadoBatch;
+  bool get hasLegadoWeb =>
+      kind == BookKind.text && legado?.requestsRendering == true;
+
+  bool get needsScriptReview =>
+      needsSearchReview || hasLegadoBatch || hasLegadoWeb;
 
   bool get hasSearchPages =>
       kind == BookKind.text &&
@@ -524,7 +529,7 @@ final class Book {
   final BookKind kind;
   final Uri uri;
   late final String id = stableId(
-    '$sourceId:${request.isEmpty ? uri : request}',
+    '$sourceId:${legadoResourceIdentity(uri, request)}',
   );
 
   Map<String, Object?> toJson() => {
@@ -632,7 +637,7 @@ final class BookChapter {
   final String title;
   final Uri uri;
   final String body, request, volume;
-  late final String id = stableId(request.isEmpty ? uri.toString() : request);
+  late final String id = stableId(legadoResourceIdentity(uri, request));
 
   Map<String, Object?> toJson() => {
     'title': title,

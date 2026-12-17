@@ -18,7 +18,7 @@ extension _LegadoSourceReview on _BookSourcesPageState {
     final current = _entries.where((e) => e.source.id == source.id).firstOrNull;
     if (current != null &&
         (!current.enabled ||
-            (source.needsSearchReview && !current.searchReviewed)) &&
+            (source.needsScriptReview && !current.rulesReviewed)) &&
         source.kind == BookKind.text &&
         (await _chooseLegadoSources([current], probe: true)).isEmpty) {
       return;
@@ -36,7 +36,7 @@ extension _LegadoSourceReview on _BookSourcesPageState {
           source,
           query,
           token,
-          reviewedSearch: source.needsSearchReview ? current : null,
+          reviewedSearch: source.needsScriptReview ? current : null,
         );
       } finally {
         if (identical(token, _token)) setStateIfMounted(() => _token = null);

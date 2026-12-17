@@ -16,9 +16,10 @@ String bookDownloadSourceFingerprint(BookSource source) =>
         .convert(utf8.encode(jsonEncode(source.toJson())))
         .toString();
 
-// A previous search-only confirmation does not cover batch scripts.
+// Adding a new script capability requires renewed confirmation.
 String bookScriptApprovalKey(BookSource source) {
   final fingerprint = bookDownloadSourceFingerprint(source);
+  if (source.hasLegadoWeb) return 'web-v1:$fingerprint';
   return source.hasLegadoBatch ? 'batch-v1:$fingerprint' : fingerprint;
 }
 

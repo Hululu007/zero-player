@@ -8,6 +8,8 @@ import '../../../../core/network/cancellation_token.dart';
 import '../../../sources/domain/video_source.dart' show stableId;
 import '../../domain/book.dart';
 import '../../domain/legado_source.dart';
+import '../../domain/legado_web_options.dart';
+import 'legado_web_page.dart';
 import '../book_chapter_pages.dart';
 import '../book_html.dart';
 import '../book_resource_limits.dart';
@@ -22,6 +24,7 @@ import 'legado_script_text.dart';
 import 'legado_subscription.dart';
 
 enum LegadoOperation {
+  renderPage,
   address,
   discovery,
   matchBookUrl,
@@ -43,6 +46,7 @@ final class LegadoJob {
     this.uri,
     this.operation, {
     this.input = '',
+    this.web,
     this.address = '',
     this.query = '',
     this.page = 1,
@@ -57,6 +61,7 @@ final class LegadoJob {
   final BookSource source;
   final Uri uri;
   final LegadoOperation operation;
+  final LegadoWebOptions? web;
   final String input, address, query, volume;
   final int page;
   final bool discovery;
@@ -70,6 +75,7 @@ final class LegadoJob {
     uri,
     operation,
     input: input,
+    web: web,
     address: address,
     query: query,
     page: page,
@@ -199,6 +205,9 @@ final class _LegadoEvaluation {
   final LegadoRules evaluator;
 
   LegadoPage run() => switch (job.operation) {
+    LegadoOperation.renderPage => LegadoPage(
+      content: renderLegadoPage(job.uri, job.input, job.web!, job.documents),
+    ),
     LegadoOperation.address => _address(),
     LegadoOperation.discovery => LegadoPage(
       categories: legadoCategories(evaluator.elements(job.address, job.input)),

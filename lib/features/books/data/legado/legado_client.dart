@@ -15,11 +15,13 @@ import 'legado_rule_tokens.dart';
 import 'legado_script.dart';
 import 'legado_search_session.dart';
 import 'legado_subscription.dart';
+import 'legado_web_fetch.dart';
 import 'legado_worker.dart';
 import 'yuque_book_list.dart';
 
 final class LegadoBookClient {
-  const LegadoBookClient(this.network);
+  const LegadoBookClient(this.network, {this.allowPage});
+  final bool Function(BookSource, Uri)? allowPage;
   final DocumentClient network;
 
   Future<List<LegadoCategory>> categories(
@@ -656,9 +658,14 @@ final class LegadoBookClient {
     var deferredCleanup = false;
     var variables = chapter.variables;
     while (true) {
-      final page = pages.begin(next.targetKey);
-      Future<Document> load() =>
-          _fetch(source, next, token, requestGuard: requestGuard);
+      final page = pages.begin(next.resourceKey);
+      Future<Document> load() => _fetch(
+        source,
+        next,
+        token,
+        requestGuard: requestGuard,
+        chapterPage: true,
+      );
       final document = page > 1 && next.form == null && next.json == null
           ? await retryBookPage(token, load)
           : await load();
@@ -706,7 +713,7 @@ final class LegadoBookClient {
                   BookChapter('', request.uri, request: request.reference).id !=
                       chapter.nextChapterId,
             ),
-        (link) => link.targetKey,
+        (link) => link.resourceKey,
       );
       if (more == null) break;
       next = more;
@@ -988,6 +995,47 @@ final class LegadoBookClient {
   }
 
   Future<Document> _fetch(
+    BookSource source,
+    LegadoRequest request,
+    CancellationToken token, {
+    int maxBytes = 2 * 1024 * 1024,
+    bool allowRedirects = true,
+    bool media = false,
+    bool chapterPage = false,
+    BookRequestGuard? requestGuard,
+  }) async {
+    final document = await _requestDocument(
+      source,
+      request,
+      token,
+      maxBytes: maxBytes,
+      allowRedirects: allowRedirects,
+      media: media,
+      requestGuard: requestGuard,
+    );
+    final web = request.web;
+    final allowed = allowPage;
+    if (media ||
+        web == null ||
+        allowed == null ||
+        !allowed(source, document.uri)) {
+      return document;
+    }
+    return renderLegadoDocument(
+      network,
+      source,
+      document,
+      web,
+      token,
+      maxBytes: maxBytes,
+      allowResources: allowRedirects,
+      contentScript: chapterPage ? source.legado!.rules['contentWebJs'] : null,
+      allowed: allowed,
+      requestGuard: requestGuard,
+    );
+  }
+
+  Future<Document> _requestDocument(
     BookSource source,
     LegadoRequest request,
     CancellationToken token, {

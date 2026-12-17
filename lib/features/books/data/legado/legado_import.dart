@@ -222,6 +222,7 @@ Map<String, String> _modernBookRules(Map raw) {
     'nextToc': _text(toc['nextTocUrl']),
     'content': _text(content['content']),
     'contentBatch': _text(content['contentBatch']),
+    'contentWebJs': _text(content['webJs']),
     'nextContent': _text(content['nextContentUrl']),
     'replaceContent': _text(content['replaceRegex']),
   };

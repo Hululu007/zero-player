@@ -1,0 +1,151 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:html/parser.dart' as html;
+import 'package:zero_player/features/books/data/book_download_evidence.dart';
+import 'package:zero_player/features/books/data/book_import.dart';
+import 'package:zero_player/features/books/data/legado/legado_request.dart';
+import 'package:zero_player/features/books/data/legado/legado_script.dart';
+import 'package:zero_player/features/books/data/legado/legado_web_dom.dart';
+import 'package:zero_player/features/books/domain/book.dart';
+import 'package:zero_player/features/books/domain/legado_web_options.dart';
+
+BookSource _source([
+  String search = '/s,{"webView":true}',
+  String link = 'a@href',
+]) => parseBookSourceRecord({
+  'bookSourceName': '动态页面',
+  'bookSourceUrl': 'https://novels.example',
+  'searchUrl': search,
+  'ruleSearch': {'bookList': 'li', 'name': 'a@text', 'bookUrl': 'a@href'},
+  'ruleToc': {'chapterList': 'li', 'chapterName': 'a@text', 'chapterUrl': link},
+  'ruleContent': {'content': 'p@text', 'webJs': 'document.body.innerHTML'},
+});
+
+void main() {
+  final source = _source();
+  final base = source.endpoint;
+  test('only declared rendering requests require a fresh source approval', () {
+    final normal = _source('/s');
+    expect(normal.hasLegadoWeb, isFalse);
+    expect(
+      LegadoRequest.parse(normal, base, '/c,{"webView":true}').web,
+      isNull,
+    );
+    for (final rule in [
+      r'''a@href##$##,{'webView':true}''',
+      r'''@js:result+",{\"webView\":true}"''',
+    ]) {
+      final flagged = _source('/s', rule);
+      expect(flagged.hasLegadoWeb, isTrue);
+      expect(flagged.needsScriptReview, isTrue);
+      expect(flagged.legado!.cautions.join(), contains('运行网页脚本'));
+      expect(
+        bookScriptApprovalKey(flagged),
+        isNot(bookDownloadSourceFingerprint(flagged)),
+      );
+      final restored = BookSource.fromJson(
+        jsonDecode(jsonEncode(flagged.toJson())),
+      );
+      expect(restored.legado!.rules['contentWebJs'], 'document.body.innerHTML');
+      expect(bookScriptApprovalKey(restored), bookScriptApprovalKey(flagged));
+      expect(
+        bookScriptApprovalKey(restored),
+        isNot(bookScriptApprovalKey(source)),
+      );
+    }
+  });
+
+  test(
+    'legacy webView with Chinese quotation marks leaves quoted data alone',
+    () {
+      final flagged = _source(
+        '/s',
+        r"tag.a@href@js:result+',{webView:“true”}'",
+      );
+      expect(flagged.hasLegadoWeb, isTrue);
+      final parsed = LegadoRequest.parse(
+        flagged,
+        base,
+        '/p,{webView:“true”,method:"POST",body:{"text":"“true”"}}',
+      );
+      expect(parsed.web, isNotNull);
+      expect(parsed.json?['text'], '“true”');
+    },
+  );
+
+  test('stored POST keeps request identity, script and bounded delay', () {
+    LegadoRequest parse(String rule) => LegadoRequest.parse(source, base, rule);
+    const data =
+        '"method":"POST","body":{"index":7},"headers":{"Accept":"text/html"}';
+    final old = parse('/p,{$data}');
+    final rendered = parse(
+      '/p,{$data,"webView":1,"webViewDelayTime":999999,"webJs":"document.title"}',
+    );
+    final restored = parse(rendered.reference);
+    expect(restored.web?.script, 'document.title');
+    expect(restored.web?.delayMs, 10000);
+    expect(restored.json, old.json);
+    expect(restored.headers, old.headers);
+    expect(restored.resourceKey, old.targetKey);
+    expect(restored.targetKey, rendered.targetKey);
+    expect(restored.resourceKey, isNot(parse('/p').resourceKey));
+    Book book(LegadoRequest r) =>
+        Book(source.id, BookKind.text, '书名', '', r.uri, request: r.reference);
+    expect(book(old).id, Book.fromJson(book(restored).toJson()).id);
+    expect(parse('/p,{"webView":false}').web, isNull);
+    expect(parse('/p,{"webView":true,"webViewDelayTime":-20}').web?.delayMs, 0);
+    expect(
+      () => LegadoWebOptions.parse({'webView': true, 'webJs': 'x' * 16385}),
+      throwsFormatException,
+    );
+  });
+
+  test(
+    'resources have no authority to change host, port, scheme or credentials',
+    () {
+      final page = LegadoPageDom(base, html.parse('<main></main>'), {
+        'https://novels.example/a': 'ok',
+      });
+      for (final url in [
+        '/',
+        '#hash',
+        '//else.example/a',
+        'http://novels.example/a',
+        'https://user@novels.example/a',
+        'https://novels.example:444/a',
+        'data:text/plain,123',
+        'https://[x',
+        'file:///path',
+      ]) {
+        expect(page.resource(url), isNull, reason: url);
+      }
+      expect(page.resource('/a#hash'), 'ok');
+      final limited = LegadoPageDom(base, html.parse(''), {
+        for (var i = 0; i < LegadoPageDom.maxResources; i++)
+          'https://novels.example/$i': 'fetched',
+      });
+      expect(limited.resource('/0'), 'fetched');
+      expect(limited.resource('/more'), isNull);
+      expect(page.call(['load', 0, '/b', null]), isEmpty);
+      expect(page.failure, isA<LegadoNeedsDocument>());
+      expect(page.call(['load', 0, '/a', null]), isEmpty);
+    },
+  );
+
+  test(
+    'page insertion cannot create cycles or keep mutating after a limit',
+    () {
+      final doc = html.parse('<main><p></p></main>');
+      final page = LegadoPageDom(base, doc, {});
+      final p = page.handle(doc.querySelector('p')!);
+      expect(
+        page.call(['insert', p, page.handle(doc.querySelector('main')!), null]),
+        isEmpty,
+      );
+      expect(page.failure, isFormatException);
+      expect(page.call(['putText', p, 'changed', null]), isEmpty);
+      expect(doc.querySelector('p')!.text, isEmpty);
+    },
+  );
+}

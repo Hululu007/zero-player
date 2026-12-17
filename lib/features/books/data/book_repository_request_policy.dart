@@ -202,6 +202,23 @@ extension _BookRepositoryRequestPolicy on BooksRepository {
         _restrictedCategories(source),
       );
 
+  bool _allowLegadoPage(BookSource source, Uri uri) {
+    final current = _sourceAccess.entry(source.id);
+    if (!source.hasLegadoWeb ||
+        current == null ||
+        closing ||
+        !novelServiceAllowed(uri.host) ||
+        !sourceEntryAllowed(current) ||
+        uri.origin != source.endpoint.origin ||
+        _restrictedBookTarget(source, uri, null)) {
+      return false;
+    }
+    final stamp = bookDownloadSourceFingerprint(source);
+    if (stamp != bookDownloadSourceFingerprint(current.source)) return false;
+    return current.enabled && current.rulesReviewed ||
+        Zone.current[_legadoPageProbe] == stamp;
+  }
+
   bool _chapterTargetAllowed(Book book, BookChapter chapter) {
     final source =
         _sourceAccess.entry(book.sourceId)?.source ??

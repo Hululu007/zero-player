@@ -11,20 +11,7 @@ Future<String> legadoHanTable() => _hanTable ??= rootBundle.loadString(
   String script,
   String Function(Object?) handle,
 ) {
-  late final QuickJsRuntime2 runtime;
-  try {
-    runtime = QuickJsRuntime2(
-      timeout: 160,
-      memoryLimit: 24 * 1024 * 1024,
-      stackSize: 256 * 1024,
-      autoExecutePendingJobs: false,
-      webApis: const JsWebApis.none(),
-    );
-  } on Object {
-    // A missing runtime may invalidate a required rule. Optional fields
-    // should still allow the rest of the record to be used.
-    throw const FormatException('无法启动书源脚本运行时');
-  }
+  final runtime = _newRuntime();
   try {
     runtime.onMessage('legado', handle);
     final initial = runtime.evaluate(setup);
@@ -46,6 +33,92 @@ Future<String> legadoHanTable() => _hanTable ??= rootBundle.loadString(
     );
   } on Object {
     return (value: null, bindings: const [], failed: true);
+  } finally {
+    runtime.dispose();
+  }
+}
+
+QuickJsRuntime2 _newRuntime() {
+  try {
+    return QuickJsRuntime2(
+      timeout: 160,
+      memoryLimit: 24 * 1024 * 1024,
+      stackSize: 256 * 1024,
+      autoExecutePendingJobs: false,
+      webApis: const JsWebApis.none(),
+    );
+  } on Object {
+    // A missing runtime may invalidate a required rule. Optional fields
+    // should still allow the rest of the record to be used.
+    throw const FormatException('无法启动书源脚本运行时');
+  }
+}
+
+String? evaluateLegadoPage(
+  String setup,
+  List<({int id, String code})> scripts,
+  String extract,
+  int delay,
+  String Function(Object?) handle,
+  bool Function() failed,
+) {
+  final runtime = _newRuntime();
+  final elapsed = Stopwatch()..start();
+  var jobs = 0;
+  void check() {
+    if (failed()) throw const FormatException('页面数据不可用');
+    if (elapsed.elapsedMilliseconds > 1200 || jobs > 256) {
+      throw const FormatException('动态页面执行超过限制');
+    }
+  }
+
+  void drain() {
+    while (runtime.hasPendingJobs) {
+      jobs++;
+      check();
+      if (runtime.executePendingJob() <= 0) break;
+    }
+    check();
+  }
+
+  try {
+    runtime.onMessage('legado', handle);
+    if (runtime.evaluate(setup).isError) {
+      throw const FormatException('动态页面初始化失败');
+    }
+    for (final step in scripts) {
+      check();
+      if (runtime.evaluate('__zpPage.enter(${step.id})').isError) {
+        throw const FormatException('无法定位页面脚本');
+      }
+      final ran = runtime.evaluate('${step.code}\n;void 0');
+      // A missing optional library may break an analytics script. Keep
+      // executing independent scripts, but never ignore a resource limit.
+      if (ran.isError &&
+          !RegExp('^(Reference|Type|Syntax)Error').hasMatch(ran.stringResult)) {
+        throw const FormatException('动态页面脚本执行失败');
+      }
+      drain();
+    }
+    if (runtime.evaluate('__zpPage.finish()').isError) {
+      throw const FormatException('动态页面事件处理失败');
+    }
+    drain();
+    for (var i = 0; i < 128; i++) {
+      if (runtime.evaluateJson('__zpPage.advance($delay)') != true) break;
+      drain();
+    }
+    if (extract.isEmpty) return null;
+    final value = runtime.evaluateJson(extract);
+    check();
+    if (value is! String || value.trim().isEmpty) {
+      throw const FormatException('动态页面提取结果为空');
+    }
+    return value;
+  } on FormatException {
+    rethrow;
+  } on Object {
+    throw const FormatException('动态页面脚本无法执行');
   } finally {
     runtime.dispose();
   }

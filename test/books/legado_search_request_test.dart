@@ -19,6 +19,35 @@ BookSource _source([String search = _mobile]) => parseBookSourceRecord({
 });
 
 void main() {
+  test('mixed raw Chinese and escaped fields survive GB2312 POST replay', () {
+    final source = _source('/s,{"webView":true}');
+    final request = LegadoRequest.parse(
+      source,
+      source.endpoint,
+      r'''/s,{method:"POST",charset:"gb2312",body:"type=articlename&s=我的&分类=%CE%D2的&ratio=100%&q={{key}}",webView:true}''',
+      key: '三国+&x=1',
+    );
+    expect(request.form, {
+      'type': 'articlename',
+      's': '我的',
+      '分类': '我的',
+      'ratio': '100%',
+      'q': '三国+&x=1',
+    });
+    expect(request.reference, contains('s=%CE%D2%B5%C4'));
+    expect(
+      LegadoRequest.parse(source, source.endpoint, request.reference).form,
+      request.form,
+    );
+    final unicode = LegadoRequest.parse(
+      source,
+      source.endpoint,
+      r'''/s,{method:"POST",body:"name=春+%E5%A4%A9&q={{key}}"}''',
+      key: '日月',
+    );
+    expect(unicode.form, {'name': '春 天', 'q': '日月'});
+  });
+
   test('bare key is data and only unquoted page placeholders are numbers', () {
     final source = _source('/q');
     const keyword = '春"&秋+}, "page":90';

@@ -5,6 +5,7 @@ import 'package:enough_convert/gbk.dart';
 import '../../../../core/network/document_encoding.dart';
 import '../../../sources/data/jsonc_decoder.dart';
 import '../../domain/book.dart';
+import '../../domain/legado_web_options.dart';
 
 final _optionsStart = RegExp(r',\s*\{(?!\{)');
 final _placeholders = RegExp(r'\{\{(.*?)\}\}', dotAll: true);
@@ -29,11 +30,14 @@ Object? decodeLegadoJson(String input) {
   } on FormatException {
     // Android's JSON reader also accepts quoted strings and unquoted keys.
     final tokens = RegExp(
-      r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[A-Za-z_][\w-]*(?=\s*:)""",
+      r"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|“(?:true|false)”|[A-Za-z_][\w-]*(?=\s*:)""",
     );
     final normalized = input.replaceAllMapped(tokens, (match) {
       final value = match[0]!;
       if (value.startsWith('"')) return value;
+      // Some older URL options use webView:“true”. Only repair a
+      // stand-alone token, never smart quotes inside a script or body.
+      if (value.startsWith('“')) return value.substring(1, value.length - 1);
       if (!value.startsWith("'")) return jsonEncode(value);
       return jsonEncode(
         value.substring(1, value.length - 1).replaceAll(r"\'", "'"),
@@ -139,6 +143,7 @@ final class LegadoRequest {
     this.headers,
     this._specificHeaders,
     this.encoding,
+    this.web,
     this.form,
     this.json,
   );
@@ -168,6 +173,9 @@ final class LegadoRequest {
       'latin1' || 'iso-8859-1' => latin1,
       _ => throw const FormatException('搜索 URL 使用不支持的字符集'),
     };
+    final web = source.kind == BookKind.text && !media && source.hasLegadoWeb
+        ? LegadoWebOptions.parse(options)
+        : null;
     final String method = '${options['method'] ?? 'GET'}'.toUpperCase();
     final address = _render(
       legadoAddressPart(rule),
@@ -212,6 +220,7 @@ final class LegadoRequest {
         headers,
         specificHeaders,
         encoding,
+        web,
         null,
         null,
       );
@@ -230,6 +239,7 @@ final class LegadoRequest {
         headers,
         specificHeaders,
         encoding,
+        web,
         null,
         rendered,
       );
@@ -237,13 +247,23 @@ final class LegadoRequest {
     if (body is! String && body != null) {
       throw const FormatException('Legado POST 请求体无效');
     }
-    final fields = Uri.splitQueryString(
-      (body as String? ?? '').replaceAllMapped(
-        _placeholders,
-        (m) => Uri.encodeQueryComponent(m[0]!, encoding: encoding),
-      ),
-      encoding: encoding,
-    );
+    // Legacy forms mix literal Chinese fields, percent escapes and template
+    // expressions. Protect the expressions and only encode missing escapes.
+    final Map<String, String> fields;
+    try {
+      final encoded = (body as String? ?? '')
+          .replaceAllMapped(
+            _placeholders,
+            (m) => Uri.encodeQueryComponent(m[0]!, encoding: encoding),
+          )
+          .replaceAllMapped(
+            RegExp(r'[^\x00-\x7f]+|%(?![0-9a-fA-F]{2})'),
+            (m) => encodeDocumentComponent(m[0]!, encoding),
+          );
+      fields = Uri.splitQueryString(encoded, encoding: encoding);
+    } on ArgumentError {
+      throw const FormatException('Legado 表单字段编码无效');
+    }
     if (fields.length > 40) throw const FormatException('Legado 表单字段过多');
     final form = {
       for (final entry in fields.entries)
@@ -256,25 +276,41 @@ final class LegadoRequest {
           evaluate: evaluate,
         ),
     };
-    return LegadoRequest._(uri, headers, specificHeaders, encoding, form, null);
+    return LegadoRequest._(
+      uri,
+      headers,
+      specificHeaders,
+      encoding,
+      web,
+      form,
+      null,
+    );
   }
 
   final Uri uri;
   final Map<String, String> headers;
   final Map<String, String> _specificHeaders;
   final Encoding encoding;
+  final LegadoWebOptions? web;
   final Map<String, String>? form;
   final Map<String, Object?>? json;
 
   late final String reference = _reference();
 
+  String get resourceKey => legadoResourceIdentity(uri, reference);
+
   String get targetKey => reference.isEmpty ? '$uri' : reference;
 
   String _reference() {
-    if (_specificHeaders.isEmpty && form == null && json == null) return '';
+    if (_specificHeaders.isEmpty &&
+        form == null &&
+        json == null &&
+        web == null) {
+      return '';
+    }
     final data = form;
     final body = data == null ? json : encodeDocumentForm(data, encoding);
-    return '$uri,${jsonEncode({if (_specificHeaders.isNotEmpty) 'headers': _specificHeaders, if (body != null) 'method': 'POST', 'body': ?body, if (data != null && encoding != utf8) 'charset': encoding.name})}';
+    return '$uri,${jsonEncode({if (_specificHeaders.isNotEmpty) 'headers': _specificHeaders, if (body != null) 'method': 'POST', 'body': ?body, if (data != null && encoding != utf8) 'charset': encoding.name, ...?web?.toJson()})}';
   }
 }
 
