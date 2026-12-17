@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:html/dom.dart' as dom;
 import 'package:html/parser.dart' as html;
 import 'package:zero_player/core/network/cancellation_token.dart';
+import 'package:zero_player/features/books/data/book_chapter_pages.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
 import 'package:zero_player/features/books/data/legado/legado_css.dart';
 import 'package:zero_player/features/books/data/legado/legado_rules.dart';
@@ -25,6 +26,61 @@ LegadoRules _parser(String input) {
 }
 
 void main() {
+  test('markup keeps Jsoup line boundaries and attribute escaping', () {
+    final doc = html.parse(
+      '<div><p> 甲 <br> 乙 </p><pre>  A  \n B</pre>'
+      '<img src="p?a&amp;b" alt="&quot;X&quot;"></div>',
+    );
+    for (final field in ['html', 'all']) {
+      expect(
+        selectLegadoCss(doc, 'div@$field', list: false).single,
+        '<div>\n <p>甲\n  <br>\n  乙</p>\n <pre>  A  \n B</pre>\n'
+        ' <img src="p?a&amp;b" alt="&quot;X&quot;">\n</div>',
+      );
+    }
+    expect(
+      selectLegadoCss(doc, 'div@html', list: false, groupFields: false).single,
+      doc.querySelector('div')!.outerHtml,
+    );
+  });
+
+  test('inline spaces and white space entities survive markup selection', () {
+    final doc = html.parse(
+      '<article><!--注-->  一  <b>二</b>  三  </article>'
+      '<p> A&nbsp;&nbsp;  B<br> C </p><p> 甲  乙 </p>',
+    );
+    expect(
+      selectLegadoCss(doc, 'article,p@html', list: false).single,
+      '<article>\n <!--注-->\n 一 <b>二</b> 三\n</article>\n'
+      '<p>A&nbsp;&nbsp; B\n <br>\n C</p>\n<p>甲 乙</p>',
+    );
+  });
+
+  test(
+    'a two-line footer replacement cannot swallow another paragraph',
+    () async {
+      final s = _source(r'#chaptercontent@html##请收藏.*\n.*');
+      final result = await runLegadoJob(
+        LegadoJob(
+          s,
+          s.endpoint,
+          LegadoOperation.content,
+          input: '<div id="chaptercontent"><p>原文</p>请收藏本站<br>接下来的正文</div>',
+        ),
+        CancellationToken(),
+      );
+      expect(result.content, '原文\n\n接下来的正文');
+    },
+  );
+
+  test('deep markup is rejected before constructing a partial result', () {
+    final doc = html.parse('${'<div>' * 300}正文${'</div>' * 300}');
+    expect(
+      () => selectLegadoCss(doc, 'all', list: false).single,
+      throwsA(isA<BookChapterPageException>()),
+    );
+  });
+
   test(
     'all preserves data nodes for rules and html suppresses descendants without mutating the selection',
     () {

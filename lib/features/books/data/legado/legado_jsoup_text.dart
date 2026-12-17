@@ -62,6 +62,22 @@ const _block = {
   'dialog',
   'search',
 };
+// Breaks and a few legacy elements also start a line in outerHtml.
+bool legadoMarkupBlock(String? tag) =>
+    tag != 'base' &&
+    (_block.contains(tag) ||
+        const {
+          'br',
+          'frame',
+          'noframes',
+          'template',
+          'plaintext',
+          'dir',
+          'applet',
+          'marquee',
+          'listing',
+        }.contains(tag));
+
 const _preserve = {'pre', 'textarea', 'plaintext', 'title'};
 final _invisible = RegExp(r'[\u00ad\u200b]');
 final _space = RegExp(r'[\x09\x0a\x0c\x0d \u00a0]+');

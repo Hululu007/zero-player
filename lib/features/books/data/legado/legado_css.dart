@@ -2,6 +2,7 @@ import 'package:html/dom.dart' as dom;
 
 import '../book_chapter_pages.dart';
 import 'legado_jsoup.dart';
+import 'legado_jsoup_markup.dart';
 import 'legado_jsoup_text.dart';
 import 'legado_rule_tokens.dart';
 
@@ -60,17 +61,8 @@ Iterable<Object?> selectLegadoCss(
 Iterable<String> _strings(Iterable<dom.Node> nodes, String field) sync* {
   final name = field.toLowerCase();
   if (name == 'html' || name == 'all') {
-    final joined = StringBuffer();
-    for (final node in BookChapterPages.checkedNodes(nodes)) {
-      final html = _extract(name == 'html' ? _withoutData(node) : node, field);
-      if (html.isEmpty) continue;
-      if (joined.isNotEmpty) joined.writeln();
-      if (joined.length + html.length > BookChapterPages.maxBytes) {
-        throw const BookChapterPageException(BookChapterPages.tooLarge);
-      }
-      joined.write(html);
-    }
-    if (joined.isNotEmpty) yield joined.toString();
+    final joined = legadoOuterHtml(nodes, includeData: name == 'all');
+    if (joined.isNotEmpty) yield joined;
     return;
   }
   final text = name == 'text' || name == 'textnodes' || name == 'owntext';
@@ -81,22 +73,6 @@ Iterable<String> _strings(Iterable<dom.Node> nodes, String field) sync* {
       yield value;
     }
   }
-}
-
-// Jsoup removes nested script/style before returning the selected outer
-// markup. Never edit the caller's tree: another field can request @all.
-dom.Node _withoutData(dom.Node node) {
-  List<dom.Element> data(dom.Node root) => switch (root) {
-    dom.Element element => element.querySelectorAll('script,style'),
-    dom.Document doc => doc.querySelectorAll('script,style'),
-    _ => const [],
-  };
-  if (data(node).isEmpty) return node;
-  final copy = node.clone(true);
-  for (final e in data(copy)) {
-    e.remove();
-  }
-  return copy;
 }
 
 bool _isExtraction(String suffix) =>
