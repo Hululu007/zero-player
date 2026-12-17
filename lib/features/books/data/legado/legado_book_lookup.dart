@@ -33,10 +33,9 @@ final class LegadoBookLookup {
 typedef _CatalogOpening = ({
   LegadoRequest request,
   Document? document,
-  _DetailQueries? queries,
+  LegadoDetailPage? details,
   Map<String, String> variables,
   Book? located,
-  String? resolvedToc,
 });
 
 extension _LegadoLookup on LegadoBookClient {
@@ -106,10 +105,9 @@ extension _LegadoLookup on LegadoBookClient {
         moved = (
           request: request,
           document: document,
-          queries: page?._queries,
+          details: page,
           variables: prior.variables,
           located: prior,
-          resolvedToc: page?._resolvedToc,
         );
       }
     }
@@ -135,10 +133,9 @@ extension _LegadoLookup on LegadoBookClient {
       return (
         request: request,
         document: document,
-        queries: result.page?._queries,
+        details: document == null ? null : result.page,
         variables: remote.variables,
         located: remote,
-        resolvedToc: document == null ? null : result.page?._resolvedToc,
       );
     }
 
@@ -173,10 +170,9 @@ extension _LegadoLookup on LegadoBookClient {
       return (
         request: active.request,
         document: active.document,
-        queries: active.queries,
+        details: active.details,
         variables: variables,
         located: active.located,
-        resolvedToc: active.resolvedToc,
       );
     }
     final previous = prior == null
@@ -206,16 +202,15 @@ extension _LegadoLookup on LegadoBookClient {
     return (
       request: first,
       document: document,
-      queries: previous != null ? page?._queries : null,
+      details: previous == null ? null : page,
       variables: variables,
       located: null,
-      resolvedToc: null,
     );
   }
 
   Map<String, Object> _lookupFields(_CatalogOpening found) {
     final remote = found.located!;
-    final address = legadoAddressPart(found.resolvedToc ?? '');
+    final address = legadoAddressPart(found.details?._resolvedToc ?? '');
     final toc = address.isEmpty ? remote.uri : remote.uri.resolve(address);
     return {
       'fields': {
@@ -256,8 +251,17 @@ extension _LegadoLookup on LegadoBookClient {
     final request = _stored(source, book.uri, book.request);
     final Document document;
     try {
+      final hit = searchPage?._take(source, book, request, requestGuard, token);
+      if (hit != null &&
+          searchPage!._prepared &&
+          !verifyIdentity &&
+          _canShareDetails(source) &&
+          siteCookies?.call(source, book) == null) {
+        onPage?.call(LegadoDetailPage._(source, book, hit, prepared: true));
+        return book;
+      }
       document =
-          searchPage?._take(source, book, request, requestGuard, token) ??
+          hit ??
           await _fetch(
             source,
             request,
@@ -286,9 +290,9 @@ extension _LegadoLookup on LegadoBookClient {
             source,
             updated,
             page._document,
-            page._queries,
-            recovered.book,
-            page._resolvedToc,
+            queries: page._queries,
+            located: recovered.book,
+            resolvedToc: page._resolvedToc,
           ),
         );
       }
@@ -348,9 +352,9 @@ extension _LegadoLookup on LegadoBookClient {
           source,
           updated,
           document,
-          queries,
-          null,
-          result.links.firstOrNull,
+          prepared: !verifyIdentity && result.preparedDetails,
+          queries: queries,
+          resolvedToc: result.links.firstOrNull,
         ),
       );
     }

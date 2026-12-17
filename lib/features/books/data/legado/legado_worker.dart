@@ -142,6 +142,7 @@ final class LegadoPage {
     this.choices = const [],
     this.refreshExplore = false,
     this.matches = false,
+    this.preparedDetails = false,
     this.lastVolume,
     this.separateToc = false,
     this.headers = const {},
@@ -159,7 +160,7 @@ final class LegadoPage {
   final List<LegadoCategory> categories;
   final List<LegadoExploreChoice> choices;
   final bool refreshExplore;
-  final bool matches;
+  final bool matches, preparedDetails;
   final String? lastVolume;
   final bool separateToc;
   final Map<String, String> headers;
@@ -839,6 +840,9 @@ final class _LegadoEvaluation {
   }
 
   LegadoPage _detailBook() {
+    if (job.book == null && source.kind == BookKind.text) {
+      evaluator.bookFields['bookUrl'] = job.uri.toString();
+    }
     final row = _details(evaluator.root);
     final title = bookLabel(_optional('infoTitle', row));
     if (title.isEmpty && job.book == null && !source.legado!.directOnly) {
@@ -846,8 +850,11 @@ final class _LegadoEvaluation {
     }
     final fields = _bookFields('info', row, title);
     final resolveToc = job.documents.containsKey('\x00resolveToc');
+    final links = [if (resolveToc) _link('toc', row, fallback: false)];
+    final variables = evaluator.snapshot();
     return LegadoPage(
-      links: [if (resolveToc) _link('toc', row, fallback: false)],
+      links: links,
+      preparedDetails: evaluator.canResumeDetails(variables),
       books: [
         Book(
           source.id,
@@ -866,38 +873,10 @@ final class _LegadoEvaluation {
           wordCount: fields.wordCount,
           latestChapter: fields.latest,
           updatedLabel: fields.updated,
-          variables: evaluator.snapshot(),
+          variables: variables,
         ),
       ],
     );
-  }
-
-  bool get _needsInfo {
-    final writes = RegExp(
-      r'@put:|\.\s*(?:put|putMemory|putFile|putVariable|setVariable|putCustomVariable|upCustomIntro|setCustomIntro)\s*\(',
-      caseSensitive: false,
-    );
-    final readsBook = RegExp(
-      r'\bbook\s*\.|@get:\{bookName\}|\bget\s*\(\s*["\x27]bookName',
-    );
-    for (final entry in rules.entries) {
-      if (entry.key.startsWith('info') && entry.key != 'infoInit') {
-        if (writes.hasMatch(entry.value) ||
-            (!job.variables.containsKey('book.reverseToc') &&
-                RegExp(
-                  r'\bbook\s*\.\s*setReverseToc\s*\(',
-                ).hasMatch(entry.value))) {
-          return true;
-        }
-      } else if ((entry.key == 'toc' ||
-              entry.key == 'preUpdateJs' ||
-              entry.key.startsWith('chapter') ||
-              entry.key == 'nextToc') &&
-          readsBook.hasMatch(entry.value)) {
-        return true;
-      }
-    }
-    return false;
   }
 
   // Legado treats the catalogue page as a chapter when the rule has no
@@ -966,10 +945,12 @@ final class _LegadoEvaluation {
     final resolved = job.documents['\x00resolvedToc'];
     var toc = resolved ?? '';
     if (resolved == null && job.page == 1 && job.address.isEmpty) {
-      final info = _details(root);
+      final prepared = job.documents.containsKey('\x00preparedDetails');
+      final info = prepared && (rules['toc'] ?? '').isEmpty
+          ? root
+          : _details(root);
       if (source.kind == BookKind.text) {
-        // Direct downloads can enter the catalog without opening details.
-        if (_needsInfo) {
+        if (!prepared && legadoNeedsInfo(rules, job.variables)) {
           _bookFields('info', info, bookLabel(_optional('infoTitle', info)));
         }
         if (source.format != BookFormat.html || !source.legado!.rechecksBook) {

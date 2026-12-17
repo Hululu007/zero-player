@@ -8,13 +8,15 @@ final class LegadoDetailPage {
   LegadoDetailPage._(
     BookSource source,
     this._book,
-    this._document, [
+    this._document, {
+    this._prepared = false,
     this._queries,
     this._located,
     this._resolvedToc,
-  ]) : _fingerprint = bookDownloadSourceFingerprint(source);
+  }) : _fingerprint = bookDownloadSourceFingerprint(source);
 
   final String _fingerprint;
+  final bool _prepared;
   final Book _book;
   final Document _document;
   final _DetailQueries? _queries;
@@ -135,7 +137,7 @@ extension _LegadoHttp on LegadoBookClient {
       token,
       allowRedirects: allowNetworkExpansion,
     );
-    final books = (await _run(
+    final result = await _run(
       LegadoJob(
         source,
         document.uri,
@@ -144,16 +146,16 @@ extension _LegadoHttp on LegadoBookClient {
       ),
       token,
       allowDiscoveryNetworkExpansion: allowNetworkExpansion,
-    )).books;
+    );
     _offerSearchPage(
       source,
       request,
       document,
-      books,
+      result,
       onSearchPage,
       _resultReference(source, request, document),
     );
-    return books;
+    return result.books;
   }
 
   // A redirect ends the original request. The returned URL cannot inherit
@@ -170,7 +172,7 @@ extension _LegadoHttp on LegadoBookClient {
     BookSource source,
     LegadoRequest request,
     Document document,
-    List<Book> books,
+    LegadoPage parsed,
     LegadoPageSink? offer,
     String ref,
   ) {
@@ -186,9 +188,22 @@ extension _LegadoHttp on LegadoBookClient {
         document.bytes.length > 2 * 1024 * 1024) {
       return;
     }
-    for (final book in books) {
+    for (final book in parsed.books) {
       if (book.uri == document.uri && book.request == ref) {
-        offer(book, LegadoDetailPage._(source, book, document));
+        // A list containing a single link back to itself is still a list.
+        // Only a detail parser can attest that it populated the book fields.
+        final spec = source.legado!;
+        final prepared =
+            parsed.preparedDetails &&
+            !spec.usesBookState &&
+            !spec.sharesVariable &&
+            !spec.usesCache &&
+            !source.readingQueries.isNotEmpty &&
+            siteCookies?.call(source, book) == null;
+        offer(
+          book,
+          LegadoDetailPage._(source, book, document, prepared: prepared),
+        );
         return;
       }
     }

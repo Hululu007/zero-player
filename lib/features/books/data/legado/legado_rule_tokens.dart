@@ -68,6 +68,36 @@ List<String> splitLegadoRule(String input, String operator) {
   return [...parts, part(input.substring(start))];
 }
 
+// Direct downloads and refreshes can enter a catalogue without opening the
+// detail page first. Only those rules that supply catalogue state need replay.
+bool legadoNeedsInfo(Map<String, String> rules, Map<String, String> variables) {
+  final writes = RegExp(
+    r'@put:|\.\s*(?:put|putMemory|putFile|putVariable|setVariable|putCustomVariable|upCustomIntro|setCustomIntro)\s*\(',
+    caseSensitive: false,
+  );
+  final readsBook = RegExp(
+    r'\bbook\s*\.|@get:\{bookName\}|\bget\s*\(\s*["\x27]bookName',
+  );
+  for (final entry in rules.entries) {
+    if (entry.key.startsWith('info') && entry.key != 'infoInit') {
+      if (writes.hasMatch(entry.value) ||
+          (!variables.containsKey('book.reverseToc') &&
+              RegExp(
+                r'\bbook\s*\.\s*setReverseToc\s*\(',
+              ).hasMatch(entry.value))) {
+        return true;
+      }
+    } else if ((entry.key == 'toc' ||
+            entry.key == 'preUpdateJs' ||
+            entry.key.startsWith('chapter') ||
+            entry.key == 'nextToc') &&
+        readsBook.hasMatch(entry.value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 final legadoScriptMarker = RegExp(r'<js>|@js:', caseSensitive: false);
 
 // @webjs: is a field extraction mode. It is never a URL script.

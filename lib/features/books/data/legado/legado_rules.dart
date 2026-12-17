@@ -351,6 +351,22 @@ final class LegadoRules {
       !legadoPut.hasMatch(selector) &&
       !legadoFieldMarker.hasMatch(selector);
 
+  // Reconstruct only a pure selector. Dynamic init and transient variables
+  // must stay in one evaluation with tocUrl, never in a serialized book.
+  bool canResumeDetails(Map<String, String> saved) {
+    if (saved.length != _variables.length ||
+        documents.keys.any((key) => key.startsWith('\x00skipped:'))) {
+      return false;
+    }
+    final rules = source.legado!.evaluationRules;
+    final init = rules['infoInit'] ?? '';
+    return (rules['toc'] ?? '').isEmpty ||
+        !legadoFieldMarker.hasMatch(init) &&
+            !legadoPut.hasMatch(init) &&
+            !init.contains('{{') &&
+            !init.toLowerCase().contains('@get:');
+  }
+
   Object? detailScope(String rule, Object? value) {
     if (rule.isEmpty) return value;
     if (source.kind == BookKind.text && _objectPath(rule, value)) {

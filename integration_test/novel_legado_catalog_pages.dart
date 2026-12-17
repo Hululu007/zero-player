@@ -49,6 +49,80 @@ Future<void> _catalogPageResponse(HttpRequest req, int sequence) async {
 }
 
 void _legadoCatalogPages() {
+  for (final direct in [false, true]) {
+    testWidgets(
+      'the ${direct ? "direct" : "listed"} hit evaluates detail fields once, then refresh runs them again',
+      (_) async {
+        final source = parseBookSourceRecord({
+          'bookSourceName': '详情变量',
+          'bookSourceUrl': 'https://$_directHost/',
+          'searchUrl': direct ? '/book/7' : '/search',
+          'ruleSearch': {
+            'bookList': '.hit',
+            'name': 'a@text',
+            'bookUrl': 'a@href',
+          },
+          'ruleBookInfo': {
+            'init': '.detail',
+            'name': 'h1@text',
+            'author': 'b@text',
+            'intro': r'''@js:
+              java.put("edition",java.ajax("/edition").trim());
+              book.bookUrl + " " + book.author
+            ''',
+            'tocUrl': r'''a@href<js>result + java.get("edition")</js>''',
+          },
+          'ruleToc': {
+            'chapterList': 'li',
+            'chapterName': 'a@text',
+            'chapterUrl': 'a@href',
+          },
+          'ruleContent': {'content': 'article@text'},
+        });
+        var edition = 0;
+        await _withDirectSource(
+          source,
+          (app, sent) async {
+            final repo = app.books;
+            final token = CancellationToken();
+            final hit = await _directHit(repo, source, token);
+            if (direct) {
+              expect(hit.description, 'https://$_directHost/book/7 甲');
+            }
+            final book = await repo.details(hit, token);
+            expect(book.variables['edition'], '1', reason: '$sent');
+            final chapters = await repo.chapters(book, token);
+            expect(chapters.single.title, '第一卷1', reason: '$sent');
+            expect(sent, [
+              if (!direct) 'GET /search',
+              'GET /book/7',
+              'GET /edition',
+              'GET /contents/1',
+            ]);
+            final updated = await repo.chapters(book, token, refresh: true);
+            expect(updated.single.title, '第一卷2');
+            expect(sent.skip(sent.length - 3), [
+              'GET /book/7',
+              'GET /edition',
+              'GET /contents/2',
+            ]);
+          },
+          custom: (req, _) async {
+            req.response.write(switch (req.uri.path) {
+              '/search' => '<div class="hit"><a href="/book/7">春秋</a></div>',
+              '/book/7' =>
+                '<a href="/wrong">其他</a><section class="detail"><h1>春秋</h1><b>甲</b><a href="/contents/">目录</a></section>',
+              '/edition' => '${++edition}',
+              '/contents/1' ||
+              '/contents/2' => '<li><a href="/chapter">第一卷$edition</a></li>',
+              _ => '未知地址',
+            });
+          },
+        );
+      },
+    );
+  }
+
   testWidgets(
     'a reversed catalog gives the last chapter a public first chapter boundary before prefetch',
     (_) async {

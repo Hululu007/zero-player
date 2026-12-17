@@ -431,7 +431,7 @@ final class LegadoBookClient {
       source,
       request,
       document,
-      parsed.books,
+      parsed,
       onSearchPage,
       reference,
     );
@@ -484,7 +484,7 @@ final class LegadoBookClient {
     );
     first = opening.request;
     final previous = opening.document;
-    final queries = opening.queries;
+    final queries = opening.details?._queries;
     final feedTemplate = source.isLegadoTextFeed
         ? _feedTemplate(source, book, first)
         : null;
@@ -574,9 +574,8 @@ final class LegadoBookClient {
           volume: volume,
         ),
         token,
-        detailQueries: index == 0 ? queries : null,
+        fromDetails: index == 0 ? opening.details : null,
         located: opening.located,
-        resolvedToc: index == 0 ? opening.resolvedToc : null,
         requestGuard: requestGuard,
       );
       variables = Map.of(result.variables);
@@ -986,7 +985,7 @@ final class LegadoBookClient {
     Uri? chapterBookUri,
     Future<Map<String, Object>> Function()? reGetBook,
     bool resolveToc = false,
-    String? resolvedToc,
+    LegadoDetailPage? fromDetails,
     LegadoSearchSession? session,
     bool allowDiscoveryNetworkExpansion = true,
     BookRequestGuard? requestGuard,
@@ -1041,7 +1040,8 @@ final class LegadoBookClient {
       if (job.operation == LegadoOperation.preUpdate)
         '\x00lookup': reGetBook == null ? 'off' : 'pending',
       if (resolveToc) '\x00resolveToc': '',
-      '\x00resolvedToc': ?resolvedToc,
+      '\x00resolvedToc': ?fromDetails?._resolvedToc,
+      if (fromDetails?._prepared == true) '\x00preparedDetails': '',
       if (chapterBookUri != null) '\x00located': chapterBookUri.toString(),
       if (located != null) ...{
         '\x00located': located.uri.toString(),
@@ -1052,7 +1052,12 @@ final class LegadoBookClient {
     };
     final rendered = <Uri, Document>{};
     final batch = LegadoAjaxBatch();
-    final reading = _ReadingRequests(this, job, requestGuard, detailQueries);
+    final reading = _ReadingRequests(
+      this,
+      job,
+      requestGuard,
+      detailQueries ?? fromDetails?._queries,
+    );
     final replay = LegadoReplay();
     final allowedPage = allowPage;
     final webRules =
