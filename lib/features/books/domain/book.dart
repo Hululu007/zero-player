@@ -258,7 +258,8 @@ final class BookSource {
 
   bool get hasLegadoHelpers =>
       kind == BookKind.text &&
-      (legado?.readsResponses == true ||
+      (legado?.usesRuleCipher == true ||
+          legado?.readsResponses == true ||
           legado?.sharesVariable == true ||
           legado?.sharesSearch == true);
 

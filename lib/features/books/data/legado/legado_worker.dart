@@ -22,6 +22,7 @@ import 'legado_search_session.dart';
 import 'legado_rule_tokens.dart';
 import 'legado_rules.dart';
 import 'legado_script.dart';
+import 'legado_script_codec.dart';
 import 'legado_script_text.dart';
 import 'legado_subscription.dart';
 
@@ -127,6 +128,8 @@ Future<LegadoPage> runLegadoJob(
   LegadoJob job,
   CancellationToken token, {
   void Function(String)? onSourceUpdate,
+  bool allowRuleCipher = false,
+  List<String>? replayIds,
 }) async {
   token.check();
   final spec = job.source.legado!;
@@ -156,9 +159,17 @@ Future<LegadoPage> runLegadoJob(
       receiver.sendPort,
       job,
       table,
+      allowRuleCipher && job.source.hasLegadoHelpers && spec.usesRuleCipher,
+      replayIds ?? <String>[],
     ), onError: receiver.sendPort);
     final value = await result.future;
     token.check();
+    if (value case (LegadoNeedsDocument pending, List<String> ids)) {
+      replayIds
+        ?..clear()
+        ..addAll(ids);
+      throw pending;
+    }
     if (value is Exception) throw value;
     if (value case (LegadoPage page, String? update)) {
       if (update != null) onSourceUpdate?.call(update);
@@ -173,14 +184,15 @@ Future<LegadoPage> runLegadoJob(
   }
 }
 
-void _work((SendPort, LegadoJob, String) message) {
-  final (port, job, table) = message;
+void _work((SendPort, LegadoJob, String, bool, List<String>) message) {
+  final (port, job, table, approved, ids) = message;
+  final codec = LegadoScriptCodec(approved: approved, ids: ids);
   Object result;
   try {
-    final evaluation = _LegadoEvaluation(job, table);
+    final evaluation = _LegadoEvaluation(job, table, codec);
     result = (evaluation.run(), evaluation.evaluator.sourceUpdate);
   } on LegadoNeedsDocument catch (error) {
-    result = error;
+    result = (error, codec.ids);
   } on BookChapterPageException catch (error) {
     result = error;
   } on FormatException catch (error) {
@@ -192,7 +204,7 @@ void _work((SendPort, LegadoJob, String) message) {
 }
 
 final class _LegadoEvaluation {
-  _LegadoEvaluation(this.job, String table)
+  _LegadoEvaluation(this.job, String table, LegadoScriptCodec codec)
     : source = job.source,
       rules = job.source.legado!.evaluationRules,
       evaluator = LegadoRules(
@@ -200,6 +212,7 @@ final class _LegadoEvaluation {
         job.uri,
         job.input,
         han: table.isEmpty ? null : LegadoHanText(table),
+        codec: codec,
         chapterContent:
             job.operation == LegadoOperation.content ||
             job.operation == LegadoOperation.contentTitle,

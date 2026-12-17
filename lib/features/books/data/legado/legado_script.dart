@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 
 import '../book_html.dart';
+import 'legado_codec_bridge.dart';
 import 'legado_script_budget.dart';
 import 'legado_script_stub.dart'
     if (dart.library.ui) 'legado_script_flutter.dart'
@@ -24,7 +25,8 @@ final class LegadoNeedsDocument implements Exception {
   String get metadata => '\x00meta:$key';
 }
 
-const _bridge = r'''
+const _bridge =
+    r'''
 var __zpLegadoBindings, org, chapters;
 const java = (() => {
   // Keep the native channel private. Only JSON values from the allow-listed
@@ -176,6 +178,9 @@ const java = (() => {
       body:()=>data.body, toString:()=>data.body, contentType:()=>header('content-type')});
   };
   return Object.freeze({
+    ...(''' +
+    legadoCodecBridge +
+    r'''),
     ...(batch ? {cacheContent} : {}),
     sourceRead: () => request('sourceRead','',null),
     sourceWrite: value => request('sourceWrite',value == null ? '' : String(value),null),
@@ -376,6 +381,7 @@ Object? _result(
   }
   return switch (method) {
     'ajax' => documents[value] ?? (throw LegadoNeedsDocument(value)),
+    'codec' ||
     'sourceRead' ||
     'sourceWrite' ||
     'cacheContent' ||

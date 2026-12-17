@@ -71,7 +71,7 @@ Encoding _encoding(Object? name) => switch (name.toString().toLowerCase()) {
   _ => throw const FormatException('Legado 脚本使用未支持的字符集'),
 };
 
-String _text(List<int> bytes, Object? encoding) {
+String legadoByteText(List<int> bytes, Object? encoding) {
   final codec = _encoding(encoding);
   return codec == utf8
       ? utf8.decode(bytes, allowMalformed: true)
@@ -98,7 +98,7 @@ String _formEncode(String value, Object? name) {
   return buffer.toString();
 }
 
-List<int> _hex(String input) {
+List<int> legadoHexBytes(String input) {
   final text = input.replaceAll(RegExp(r'\s+'), '');
   if (text.length.isOdd) throw const FormatException('Legado 脚本的十六进制数据无效');
   return [
@@ -107,9 +107,18 @@ List<int> _hex(String input) {
   ];
 }
 
-List<int> _signed(List<int> bytes) {
+List<int> legadoSignedBytes(List<int> bytes) {
   if (bytes.length > 65535) throw const FormatException('Legado 脚本字节数组过长');
   return bytes.map((b) => b.toSigned(8)).toList();
+}
+
+List<int> legadoByteList(Object? option) {
+  if (option is! List ||
+      option.length > 65535 ||
+      option.any((b) => b is! int || b < -128 || b > 255)) {
+    throw const FormatException('Legado 脚本字节数组无效');
+  }
+  return option.cast<int>().map((b) => b & 255).toList();
 }
 
 Object? legadoScriptText(String method, String value, Object? option) {
@@ -121,13 +130,9 @@ Object? legadoScriptText(String method, String value, Object? option) {
     case 'decode':
       return Uri.decodeQueryComponent(value, encoding: _encoding(option));
     case 'strToBytes':
-      return _signed(_encoding(option).encode(value));
+      return legadoSignedBytes(_encoding(option).encode(value));
     case 'bytesToStr':
-      if (option is! List ||
-          option.any((b) => b is! int || b < -128 || b > 255)) {
-        throw const FormatException('Legado 脚本字节数组无效');
-      }
-      return _text(option.cast<int>().map((b) => b & 255).toList(), value);
+      return legadoByteText(legadoByteList(option), value);
     case 'base64Encode':
       final flags = option is int ? option : 2;
       final encoded = (flags & 8 == 0 ? base64 : base64Url).encode(
@@ -137,12 +142,12 @@ Object? legadoScriptText(String method, String value, Object? option) {
     case 'base64Decode':
     case 'base64Bytes':
       final bytes = base64.decode(value.replaceAll(RegExp(r'\s+'), ''));
-      if (method == 'base64Bytes') return _signed(bytes);
-      return _text(bytes, option is String ? option : 'utf-8');
+      if (method == 'base64Bytes') return legadoSignedBytes(bytes);
+      return legadoByteText(bytes, option is String ? option : 'utf-8');
     case 'hexDecode':
-      return _text(_hex(value), 'utf-8');
+      return legadoByteText(legadoHexBytes(value), 'utf-8');
     case 'hexBytes':
-      return _signed(_hex(value));
+      return legadoSignedBytes(legadoHexBytes(value));
     default:
       throw const FormatException('Legado 脚本辅助接口无效');
   }

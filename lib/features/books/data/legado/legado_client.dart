@@ -1050,17 +1050,26 @@ final class LegadoBookClient {
       if (shared != null) '\x00source': shared.value,
     };
     final batch = LegadoAjaxBatch();
+    final replayIds = <String>[];
+    bool cipherApproved() =>
+        job.source.legado!.usesRuleCipher &&
+        allowPage?.call(job.source, job.source.endpoint) == true;
     for (var attempt = 0; ; attempt++) {
       try {
-        return await runLegadoJob(
+        final allowed = cipherApproved();
+        final page = await runLegadoJob(
           job.withDocuments(documents),
           token,
+          allowRuleCipher: allowed,
+          replayIds: replayIds,
           onSourceUpdate: (value) {
             if (shared != null && identical(memory(), shared)) {
               shared.value = value;
             }
           },
         );
+        if (allowed && !cipherApproved()) throw const RequestCancelled();
+        return page;
       } on LegadoNeedsDocument catch (pending) {
         if (!allowDiscoveryNetworkExpansion) {
           throw const FormatException('成人过滤期间发现规则不支持脚本辅助网络请求');

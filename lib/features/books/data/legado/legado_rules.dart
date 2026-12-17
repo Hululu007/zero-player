@@ -14,6 +14,7 @@ import 'legado_request.dart';
 import 'legado_rule_tokens.dart';
 import 'legado_script.dart';
 import 'legado_script_budget.dart';
+import 'legado_script_codec.dart';
 import 'legado_script_dom.dart';
 import 'legado_script_text.dart';
 
@@ -30,8 +31,9 @@ final class LegadoRules {
     this.listLimit = 5000,
     this.chapterContent = false,
     this.han,
+    LegadoScriptCodec? codec,
     Map<String, String> variables = const {},
-  }) {
+  }) : _codec = codec ?? LegadoScriptCodec() {
     if (source.kind == BookKind.text) {
       _variables.addAll({
         ...?book?.variables,
@@ -51,6 +53,7 @@ final class LegadoRules {
               : _variables,
         );
 
+  final LegadoScriptCodec _codec;
   final BookSource source;
   final Uri uri;
   final String input, key;
@@ -245,6 +248,7 @@ final class LegadoRules {
       bindings: _variables,
       documents: documents,
       select: (method, rule, data) {
+        if (method == 'codec') return _codec(rule, data);
         if (method == 'sourceRead') {
           return sourceUpdate ??
               documents['\x00source'] ??
