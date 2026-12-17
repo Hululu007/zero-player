@@ -508,7 +508,7 @@ final class LegadoBookClient {
     var indexed = false;
     var separateToc = false;
     Uri? tocUri;
-    var variables = opening.variables;
+    var variables = Map.of(opening.variables);
     var index = 0;
     while (index < queue.length) {
       // Only pages with known addresses may be fetched in parallel. Parse
@@ -538,6 +538,9 @@ final class LegadoBookClient {
             next,
             token,
             page: index + offset + (separateToc ? 0 : 1),
+            // A bodyJs response may depend on the preceding page and
+            // write variables used by chapterList on this page.
+            bindings: textCatalog && offset == 0 ? variables : null,
             webTarget: !textCatalog
                 ? null
                 : index + offset == 0
@@ -576,7 +579,7 @@ final class LegadoBookClient {
         resolvedToc: index == 0 ? opening.resolvedToc : null,
         requestGuard: requestGuard,
       );
-      variables = result.variables;
+      variables = Map.of(result.variables);
       catalogPages?._remember(queue[index], document, result.chapters);
       if (result.separateToc) separateToc = true;
       if (!articles &&

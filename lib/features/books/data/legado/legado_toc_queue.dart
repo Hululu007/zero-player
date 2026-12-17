@@ -32,12 +32,14 @@ final class _TocQueue {
       if (_ready.containsKey(request)) break;
       // Scripts can observe the page number. Wait for a stable position
       // before rendering, transforming a response or submitting a form.
-      if (sliding &&
-          batch.isNotEmpty &&
-          (request.web != null ||
-              request.bodyScript.isNotEmpty ||
-              request.formFields != null ||
-              request.json != null)) {
+      // Response scripts also depend on earlier variables for a complete
+      // index. They must run at the head of the queue in either mode.
+      if (batch.isNotEmpty &&
+          (request.bodyScript.isNotEmpty ||
+              sliding &&
+                  (request.web != null ||
+                      request.formFields != null ||
+                      request.json != null))) {
         break;
       }
       batch.add(request);

@@ -65,9 +65,11 @@ part 'novel_legado_book_lookup.dart';
 part 'novel_legado_list_details.dart';
 part 'novel_legado_paging.dart';
 part 'novel_legado_headers.dart';
+part 'novel_legado_variables.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  _legadoPageVariables();
   testWidgets('Legado row bindings and list-based next links run in QuickJS', (
     tester,
   ) async {

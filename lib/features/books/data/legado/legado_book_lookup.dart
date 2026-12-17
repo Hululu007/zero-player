@@ -184,6 +184,7 @@ extension _LegadoLookup on LegadoBookClient {
         : null;
     Document? document = previous;
     if (document == null && lookup != null && guard != null) {
+      variables = Map.of(variables);
       try {
         document = await _fetch(
           source,
@@ -193,6 +194,7 @@ extension _LegadoLookup on LegadoBookClient {
           book: book,
           maxBytes: bookChapterCatalogPageBytes,
           webTarget: LegadoWebTarget.details,
+          bindings: variables,
           requestGuard: guard,
           lookup: lookup,
         );
