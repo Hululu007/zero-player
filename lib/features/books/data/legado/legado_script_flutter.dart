@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_qjs_next/flutter_qjs.dart';
 
@@ -11,16 +13,30 @@ Future<String> legadoHanTable(bool traditional) => _hanTables.putIfAbsent(
   ),
 );
 
+// Only the two constant application bridges are compiled. Keep this local to
+// the worker isolate. Each row still gets a fresh runtime and native handler.
+// Never deserialize a byte buffer supplied by a source or read from storage.
+final _bridges = <String, Uint8List>{};
+
+bool _install(QuickJsRuntime2 runtime, String bridge) {
+  final code = _bridges.putIfAbsent(
+    bridge,
+    () => runtime.compile(bridge, 'legado-bridge.js'),
+  );
+  return !runtime.evaluateBytecode(code).isError;
+}
+
 ({Object? value, List<Object?> bindings, bool failed}) evaluateLegadoScript(
   String setup,
   String script,
-  String Function(Object?) handle,
-) {
+  String Function(Object?) handle, {
+  String? bridge,
+}) {
   final runtime = _newRuntime();
   try {
     runtime.onMessage('legado', handle);
     final initial = runtime.evaluate(setup);
-    if (initial.isError) {
+    if (initial.isError || bridge != null && !_install(runtime, bridge)) {
       return (value: null, bindings: const [], failed: true);
     }
     Object? value;

@@ -48,6 +48,7 @@ part 'novel_legado_page_calls.dart';
 part 'novel_legado_big5.dart';
 part 'novel_legado_cache.dart';
 part 'novel_legado_choices.dart';
+part 'novel_legado_selectors.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -175,6 +176,7 @@ void main() {
   _legadoBig5();
   _legadoCache();
   _legadoChoices();
+  _legadoSelectors();
   _scriptConnections();
   _scriptCodecs();
   testWidgets(

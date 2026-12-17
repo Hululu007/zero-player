@@ -401,9 +401,10 @@ Object? runLegadoScript(
   }
 
   final evaluation = engine.evaluateLegadoScript(
-    '$variables\n$_bridge\n${javaValues ? legadoJavaValues : ''}',
+    variables,
     '$library\n$script',
     handle,
+    bridge: javaValues ? '$_bridge\n$legadoJavaValues' : _bridge,
   );
   final error = failure;
   if (error != null) throw error;
