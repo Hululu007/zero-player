@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../../../core/app_version.dart';
 import '../../../core/network/cancellation_token.dart';
 import '../../../core/network/header_policy.dart';
 import '../../../core/network/media_http_client.dart';
@@ -263,7 +264,7 @@ final class PublicationHttp {
                   'export.thoth.pub',
                 }.contains(target.host))
               'User-Agent':
-                  'ZeroPlayer/0.9.0 (+https://github.com/yixunfei/zero-player)',
+                  'ZeroPlayer/$appVersion (+https://github.com/yixunfei/zero-player)',
             if (referer != null) ...HeaderPolicy.publicReferer(referer, target),
             'Cookie': ?cookie,
             if (form != null)

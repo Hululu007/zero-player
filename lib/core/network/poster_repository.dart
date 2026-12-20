@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import '../app_version.dart';
 import 'cancellation_token.dart';
 import 'document_client.dart';
 import 'request_scheduler.dart';
@@ -162,7 +163,7 @@ final class PosterRepository {
 }
 
 Map<String, String> posterHeaders(Uri uri) => {
-  'User-Agent': 'ZeroPlayer/0.1 (local media client)',
+  'User-Agent': 'ZeroPlayer/$appVersion (local media client)',
   'Accept': 'image/avif,image/webp,image/*;q=0.9,*/*;q=0.5',
   // Public image origin policy only. Never forward source credentials to CDNs.
   if (uri.host == 'doubanio.com' || uri.host.endsWith('.doubanio.com'))

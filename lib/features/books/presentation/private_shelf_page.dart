@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../../app/app_services.dart';
 import '../../../core/network/cancellation_token.dart';
+import '../data/book_catalog_window.dart';
 import '../data/book_store.dart';
 import '../data/book_vault.dart';
 import '../domain/book.dart';
@@ -124,11 +125,50 @@ final class _PrivateShelfPageState extends State<PrivateShelfPage>
     if (entries.isEmpty || _checking) return;
     final token = _token = CancellationToken();
     setState(() => _checking = true);
+    bool current() =>
+        mounted &&
+        _vault.unlocked &&
+        !token.isCancelled &&
+        identical(_token, token);
     try {
-      await _services.books.checkShelfUpdates(entries, token);
-      if (mounted && !token.isCancelled) await _reload();
-    } on Exception {
-      // Cached catalogs remain visible; the next attempt retries.
+      final failed = await _services.books.checkShelfUpdates(entries, token);
+      if (!current()) return;
+      await _reload();
+      if (!mounted ||
+          !current() ||
+          failed.isEmpty ||
+          ModalRoute.of(context)?.isCurrent == false) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('部分作品未能检查更新，已保留原目录'),
+          action: SnackBarAction(
+            label: '重试',
+            onPressed: () {
+              if (!current() || ModalRoute.of(context)?.isCurrent == false) {
+                return;
+              }
+              unawaited(
+                _checkUpdates(
+                  _entries.where((e) => failed.contains(e.book.id)).toList(),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+    } on Exception catch (error) {
+      if (current()) await _reload();
+      if (mounted && current() && ModalRoute.of(context)?.isCurrent != false) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              error is BookCatalogCapacityExceeded ? '$error' : '未能检查更新，请稍后重试',
+            ),
+          ),
+        );
+      }
     } finally {
       if (mounted && identical(_token, token)) {
         setState(() => _checking = false);

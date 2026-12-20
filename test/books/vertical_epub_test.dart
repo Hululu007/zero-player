@@ -58,6 +58,29 @@ void main() {
       }
     }
   });
+  testWidgets('large markup paginates off frame even with short plain text', (
+    tester,
+  ) async {
+    final key = GlobalKey<VerticalBookTextState>();
+    Widget reader(String html) => MaterialApp(
+      home: Scaffold(
+        body: VerticalBookText(
+          key: key,
+          text: '短',
+          html: html,
+          style: style,
+          onBoundary: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpWidget(reader('<p class="${'a' * 21000}">短</p>'));
+    expect(find.text('正在排版长章节…'), findsOneWidget);
+    await tester.pumpWidget(reader('<p>新</p>'));
+    await tester.pumpAndSettle();
+    expect(find.text('新'), findsOneWidget);
+    expect(key.currentState!.pageCount, 1);
+  });
+
   testWidgets('vertical ruby and code remain reachable at phone width', (
     tester,
   ) async {

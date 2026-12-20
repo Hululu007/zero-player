@@ -1,3 +1,4 @@
+import '../../../core/app_version.dart';
 import '../../../core/network/cancellation_token.dart';
 import '../../../core/network/document_client.dart';
 import '../domain/music_lyrics.dart';
@@ -11,7 +12,7 @@ final class LrclibLyrics {
   final DocumentClient network;
   final Uri endpoint;
   static const _headers = {
-    'User-Agent': 'ZeroPlayer/0.9.0 (https://github.com/yixunfei/zero-player)',
+    'User-Agent': 'ZeroPlayer/$appVersion (https://github.com/yixunfei/zero-player)',
   };
 
   Future<MusicLyrics> find(MusicTrack track, CancellationToken token) async {

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import '../app_version.dart';
 import 'cancellation_token.dart';
 import 'header_policy.dart';
 import 'request_scheduler.dart';
@@ -72,7 +73,7 @@ final class MediaHttpClient {
     client.autoUncompress = false;
     client.maxConnectionsPerHost = maxConnectionsPerHost;
     client.idleTimeout = const Duration(seconds: 20);
-    client.userAgent = 'ZeroPlayer/0.1';
+    client.userAgent = 'ZeroPlayer/$appVersion';
   }
 
   final Duration timeout;

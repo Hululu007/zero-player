@@ -10,7 +10,6 @@ typedef ModuleViolation = ({String path, int line, String target, String rule});
 const legacyCompositionDependencies = {
   'features/playback/application/playback_controller.dart': {
     'app/app_services.dart',
-    'app/app_version.dart',
   },
 };
 

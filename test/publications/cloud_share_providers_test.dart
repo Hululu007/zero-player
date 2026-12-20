@@ -17,6 +17,12 @@ import 'package:zero_player/features/publications/domain/share_text.dart';
 import '../../test_support/publication_catalogue_fixture.dart';
 
 void main() {
+  _shareMetadataTests();
+  _mobileDriveTests();
+  _sessionAndBatchTests();
+}
+
+void _shareMetadataTests() {
   test(
     'Replacing a Quark login revokes earlier requests only after validation',
     () {
@@ -242,7 +248,9 @@ void main() {
       );
     },
   );
+}
 
+void _mobileDriveTests() {
   test(
     'Mobile follows pages and uses the selected file only with its account',
     () {
@@ -493,7 +501,9 @@ void main() {
       },
     );
   });
+}
 
+void _sessionAndBatchTests() {
   test(
     'UC keeps the guest ticket from the listing without using a configured account',
     () {

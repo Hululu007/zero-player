@@ -879,36 +879,26 @@ final class BooksRepository {
     }
   }
 
-  Future<void> checkFollowing(BookKind kind, CancellationToken token) =>
-      _checkFollowing(kind, token);
-
-  /// Refreshes only the books currently shown on this shelf, including books
-  /// that have not been marked as followed.
-  Future<void> checkShelfUpdates(
-    Iterable<BookShelfEntry> entries,
+  Future<Set<String>> checkFollowing(
+    BookKind kind,
     CancellationToken token,
   ) async {
     token.check();
-    await ensureSourceRiskLoaded();
-    BookCatalogCapacityExceeded? capacityError;
-    for (final entry in entries) {
-      token.check();
-      final book = entry.book;
-      if (book.sourceId == 'local' || !bookAllowed(book)) continue;
-      try {
-        final fresh = await chapters(book, token, refresh: true);
-        token.check();
-        if (fresh.isNotEmpty && bookAllowed(book)) {
-          await store.updateShelfChapters(book, fresh);
-        }
-      } on BookCatalogCapacityExceeded catch (error) {
-        capacityError = error;
-      } on Exception {
-        token.check();
-      }
-    }
-    if (capacityError != null) throw capacityError;
+    final shelf = await store.shelf();
+    return checkShelfUpdates(
+      shelf.where((entry) => entry.book.kind == kind),
+      token,
+      followedOnly: true,
+    );
   }
+
+  /// Only return failed IDs. The shelf resolves them against current visibility
+  /// before retrying, without retaining private titles or source errors.
+  Future<Set<String>> checkShelfUpdates(
+    Iterable<BookShelfEntry> entries,
+    CancellationToken token, {
+    bool followedOnly = false,
+  }) => _refreshShelfEntries(entries, token, followedOnly: followedOnly);
 
   Future<List<BookEdition>> alternatives(
     Book book,

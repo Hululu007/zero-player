@@ -4,15 +4,16 @@
 
 面向 **Windows 桌面和 Android 手机 / TV** 的影音播放器与阅读器。可以在本机看影视、听广播和音乐、读小说和出版图书，也能按需接入模型服务来改写、总结或翻译。无需单独部署业务后端。
 
-**v0.9.0 阶段预发行** · [下载 Windows 新版](https://github.com/yixunfei/zero-player/releases/tag/v0.9.0) · [Android v0.9.0 开发测试包](https://github.com/yixunfei/zero-player/releases/download/v0.9.0/zero-player-0.9.0-android-arm64-devtest.apk) · [Windows v0.0.11 稳定版](https://github.com/yixunfei/zero-player/releases/tag/v0.0.11) · [Android v0.0.7 正式版](https://github.com/yixunfei/zero-player/releases/tag/v0.0.7)
+**v0.10.0 阶段预发行** · [下载 Windows 新版](https://github.com/yixunfei/zero-player/releases/tag/v0.10.0) · [Android v0.10.0 开发测试包](https://github.com/yixunfei/zero-player/releases/download/v0.10.0/zero-player-0.10.0-android-arm64-devtest.apk) · [Windows v0.0.11 稳定版](https://github.com/yixunfei/zero-player/releases/tag/v0.0.11) · [Android v0.0.7 正式版](https://github.com/yixunfei/zero-player/releases/tag/v0.0.7)
 
-## v0.9.0
+## v0.10.0
 
-**0.9.0+90** 默认发布绿色轻量版。可直接[下载预发行版](https://github.com/yixunfei/zero-player/releases/tag/v0.9.0)，也可以先了解这次的变化。
+**0.10.0+100** 默认发布绿色轻量版。可直接[下载预发行版](https://github.com/yixunfei/zero-player/releases/tag/v0.10.0)，也可以先了解这次的变化。
 
-- **[AI 阅读与写作](#ai-阅读与写作)** 支持按章节改写、续写和补章。读长篇时可以只回顾已读内容，也能带着具体问题查找原文出处。
-- **[渠道与备份](#内置渠道与按需导入)** 精简默认渠道，默认启用看剧AI。其他可分发渠道按模块保存，方便按需导入。自动刷新和后台检测默认关闭。
-- **出版图书** 可按书名、作者或 ISBN 查找图书，领取公开分享，也可导入 EPUB、PDF、无 DRM 的 MOBI／AZW／AZW3 和 ZIP 离线阅读。
+- **[网络小说](#小说阅读与下载)** 可以从 GitHub 按需导入 Legado 书源、订阅和朗读音色。发现页接近底部时会继续加载，翻页失败可单独重试。
+- **书架与离线阅读** 支持分卷 TXT 下载。遇到书源限流时，应用会按站点等待或暂停，保留已下载章节。手动检查更新时，可以只重试失败的作品。
+- **[网盘下载与图书入库](#网盘下载与图书入库)** 可以勾选多本图书一起下载入库。应用会先尝试游客下载，遇到访问限制再提示登录。
+- **[AI 阅读与写作](#ai-阅读与写作)** 可以比较和合并创作分支，按章节改写、续写或补章。
 
 Android 开发测试版使用独立包名 `dev.zeroplayer.zero_player.devtest` 和已有测试签名，可与正式版并存；Android 最新正式版仍为 v0.0.7。Windows 安装器未做商业代码签名。Android/TV 真机、长期播放及后台生命周期仍待验收，来源可用性以实际网络为准。
 
@@ -72,7 +73,7 @@ Android 开发测试版使用独立包名 `dev.zeroplayer.zero_player.devtest` �
 - 打开阅读菜单可分别调整行距和段间距。已加入书架并有阅读记录的作品，可从详情页右下角继续阅读，也可直接定位到上次读到的章节。
 - Android 上按住正文再滑动仍可翻页或滚动。需要摘录时，在阅读菜单点「选择文本」，再长按选词、拖动手柄调整范围。点「完成选择」或按返回键即可继续阅读。Windows 可直接拖动鼠标选字，也可用 `Ctrl+Shift+A` 切换选择模式。
 - 点朗读按钮从当前位置开始。长按按钮可选择从本章开头朗读，设置句级高亮、跟随翻页和定时停止。
-- 在普通书架选择「离线下载 → 全本」，可开启「优先整本下载 TXT」。当前源码支持速读谷和得奇小说网的分卷 TXT。多本小说共享章节下载并发额度，TXT 合计最多同时下载 3 卷，还会遵守同站请求上限。下载时可查看分卷进度、已接收的大小和平均速度。先下完的卷会先保存，阅读和导出仍按目录顺序排列。想保存成一个文件，可在详情页选择「导出离线章节」，导出 TXT。分卷功能在 v0.9.0 发布后加入。
+- 在普通书架选择「离线下载 → 全本」，可开启「优先整本下载 TXT」。支持速读谷和得奇小说网的分卷 TXT。多本小说共享章节下载并发额度，TXT 合计最多同时下载 3 卷，还会遵守同站请求上限。下载时可查看分卷进度、已接收的大小和平均速度。先下完的卷会先保存，阅读和导出仍按目录顺序排列。想保存成一个文件，可在详情页选择「导出离线章节」，导出 TXT。
 - 下载前会重新核对完整目录。分卷清单与目录不符时会逐章下载。如果个别分卷下载或校验失败，会先处理完其他分卷，再逐章补下缺少的部分。暂停后继续会重新核对目录，跳过已核验的章节和已完成的分卷。只接受同站、无需跳转的 TXT，每卷或单个整本文件最多 16 MiB。
 - 如果 TXT 下载太慢，可以在详情页或下载管理里点「改为逐章下载」。已保存的章节会保留，本次只补缺少的章节。暂停后再继续仍会按原计划选择下载方式。存储空间不足时，清理空间后可继续下载。
 - 区间下载按完整目录的序号计算。单本最多支持 100,000 章、1,200 页目录，超限时会提示。
@@ -129,10 +130,10 @@ Android 开发测试版使用独立包名 `dev.zeroplayer.zero_player.devtest` �
 | Windows 10/11 x64 安装 | windows-x64-setup.exe |
 | Windows x64 便携运行 | windows-x64-portable.zip（完整解压后运行 zero_player.exe） |
 | Android 8.0+ ARM64 手机/平板/TV | v0.0.7 的 android-arm64.apk |
-| Android 8.0+ ARM64 开发测试 | v0.9.0 的 android-arm64-devtest.apk（测试签名，独立包名） |
+| Android 8.0+ ARM64 开发测试 | v0.10.0 的 android-arm64-devtest.apk（测试签名，独立包名） |
 | 审查/重新构建 | source.zip、third-party-notices.zip 与原生构建来源材料 |
 
-本次 v0.9.0 提供 `zero-player-0.9.0-windows-x64-setup.exe` 和 `zero-player-0.9.0-windows-x64-portable.zip`，另附源码、第三方声明、原生来源及 `SHA256SUMS.txt`。Android 开发测试附件为 `zero-player-0.9.0-android-arm64-devtest.apk`，附测试说明；最新正式 Android 包仍为 v0.0.7。Windows 二进制未做商业代码签名；本轮未重新验收安装卸载或 Android/TV 实机。
+本次 v0.10.0 提供 `zero-player-0.10.0-windows-x64-setup.exe` 和 `zero-player-0.10.0-windows-x64-portable.zip`，另附源码、第三方声明、原生来源及 `SHA256SUMS.txt`。Android 开发测试附件为 `zero-player-0.10.0-android-arm64-devtest.apk`，附测试说明；最新正式 Android 包仍为 v0.0.7。Windows 二进制未做商业代码签名；本轮未重新验收安装卸载或 Android/TV 实机。
 
 不支持 32 位 ARM/x86 Android、Windows ARM64 原生版、macOS 或 iOS。便携包必须完整解压，不能仅复制 EXE。
 

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:html/parser.dart' as html;
+import '../../../core/app_version.dart';
 import '../../../core/network/cancellation_token.dart';
 import '../../../core/network/document_client.dart';
 import '../../../core/network/request_scheduler.dart';
@@ -66,7 +67,7 @@ final class SynopsisRepository {
       permit = await _scheduler.acquire(uri, cancellation: _token);
       final doc = await network.get(
         uri,
-        headers: const {'User-Agent': 'ZeroPlayer/0.1 (local media client)'},
+        headers: const {'User-Agent': 'ZeroPlayer/$appVersion (local media client)'},
         maxBytes: 512 * 1024,
         cancellation: _token,
         priority: RequestPriority.background,

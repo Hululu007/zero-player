@@ -1,5 +1,5 @@
 import 'playback_request.dart';
-import '../../../app/app_version.dart';
+import '../../../core/app_version.dart';
 import '../../../core/network/cancellation_token.dart';
 import '../../../core/diagnostics/local_error_log.dart';
 import '../../../media/content_filter/fingerprints/feature_capture.dart';

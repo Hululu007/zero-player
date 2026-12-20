@@ -1,6 +1,7 @@
 import 'dart:convert';
 import '../../../core/text/display_text.dart';
 
+import '../../../core/app_version.dart';
 import '../../../core/network/cancellation_token.dart';
 import '../../../core/network/document_client.dart';
 import '../../../core/persistence/app_database.dart';
@@ -71,7 +72,7 @@ final class RecommendationRepository {
       cancellation?.check();
       final data = (await network.get(
         endpoint(provider, type, page),
-        headers: {'User-Agent': 'ZeroPlayer/0.1 (local media client)'},
+        headers: {'User-Agent': 'ZeroPlayer/$appVersion (local media client)'},
         cancellation: cancellation,
       )).json;
       cancellation?.check();

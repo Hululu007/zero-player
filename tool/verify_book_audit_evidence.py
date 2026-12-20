@@ -1,12 +1,13 @@
 """Check stored book-audit evidence links without a network request.
 
 This checks internal byte-level consistency, not the authenticity of the
-evidence or the safety of any source. The current ledger source snapshot and
+evidence or the safety of any source. The archived ledger source snapshot and
 explicitly retained collector digests are checked; unsaved historical tools
 and raw network responses cannot be reconstructed.
 """
 
 import hashlib
+import io
 import json
 import re
 import subprocess
@@ -59,7 +60,11 @@ class EvidenceVerifier:
     def read(self, path):
         path = Path(path)
         if path not in self._bytes:
-            self._bytes[path] = path.read_bytes()
+            # Reports still cite the original docs paths. Read the published
+            # fixtures, so an ignored local report cannot mask a broken input.
+            source = (self.root / 'test_support/book_source_audit' / path.name
+                      if path.parent == self.docs else path)
+            self._bytes[path] = source.read_bytes()
         return self._bytes[path]
 
     def report(self, stem):
@@ -96,6 +101,8 @@ class EvidenceVerifier:
         return self.root.joinpath(*path.parts)
 
     def verify_ledger(self):
+        self.check_digest(self.docs / filename('legado-source-ledger'),
+                          'e7db9a0c5b20a0f230d9f867793adde7c84d513385896a96d7c12b1cc6e3b1b4')
         ledger = self.report('legado-source-ledger')
         inputs = ledger['input_sha256']
         if not {'pubspec.lock', 'assets/catalogs/books/legado/catalog.json.bz2'} <= inputs.keys():
@@ -104,16 +111,38 @@ class EvidenceVerifier:
             path = self.ledger_path(name, (
                 'pubspec.lock', 'assets/catalogs/books/legado', 'docs/implementation',
             ))
-            self.check_digest(path, digest, normalize_lf=name == 'pubspec.lock')
+            if name != 'pubspec.lock':
+                self.check_digest(path, digest)
         code = ledger['normalized_source_code_sha256']
         if 'tool/audit_book_source_ledger.dart' not in code:
             raise ValueError('ledger omits its generator')
-        for name, digest in code.items():
-            path = self.ledger_path(name, ('lib', 'tool', 'test/books'))
-            self.check_digest(path, digest, normalize_lf=True)
-        for name, digest in ledger['runtime_policy_reference_only_normalized_sha256'].items():
-            path = self.ledger_path(name, ('lib',))
-            self.check_digest(path, digest, normalize_lf=True)
+        snapshots = [('pubspec.lock', inputs['pubspec.lock'])]
+        for files, roots in ((code, ('lib', 'tool', 'test/books')),
+                             (ledger['runtime_policy_reference_only_normalized_sha256'], ('lib',))):
+            for name, digest in files.items():
+                self.ledger_path(name, roots)
+                snapshots.append((name, digest))
+        self.verify_ledger_sources(snapshots)
+
+    def verify_ledger_sources(self, snapshots):
+        # Verify the generator, dependency lock and runtime references as they
+        # stood when the ledger was recorded. Read all blobs in one Git process.
+        revision = 'd25702cf05ca6e16f5e5924f185cc16b013aaab0'
+        requests = ''.join(f'{revision}:{path}\n' for path, _ in snapshots)
+        blobs = io.BytesIO(subprocess.run(
+            ['git', 'cat-file', '--batch'], cwd=self.root, input=requests.encode(),
+            check=True, stdout=subprocess.PIPE,
+        ).stdout)
+        for path, expected in snapshots:
+            header = blobs.readline().split()
+            if len(header) != 3 or header[1] != b'blob':
+                raise ValueError(f'missing ledger source: {path}')
+            data = blobs.read(int(header[2])).replace(b'\r\n', b'\n')
+            if blobs.read(1) != b'\n' or hashlib.sha256(data).hexdigest() != expected:
+                raise ValueError(f'ledger source SHA-256 mismatch: {path}')
+            self.checked += 1
+        if blobs.read(1):
+            raise ValueError('unexpected ledger source data')
 
     def git_snapshot(self, commit, path, digest, expected_path):
         if path != expected_path or not isinstance(commit, str) or not re.fullmatch(r'[0-9a-f]{40}', commit):
@@ -660,9 +689,13 @@ class EvidenceVerifier:
             raise ValueError('built-in recheck evidence changed')
         if report['archive_sha256'] != hashlib.sha256(self.read(archive)).hexdigest():
             raise ValueError('built-in recheck archive changed')
-        verified = self.root / 'assets/catalogs/books/verified.json'
-        if report['verified_sha256'] != hashlib.sha256(self.read(verified)).hexdigest():
-            raise ValueError('built-in list changed after its recheck')
+        # The Nov 16 audit covered text and audio. The later comic addition
+        # must not be attributed to that report. Pin both inputs independently.
+        verified = 'assets/catalogs/books/verified.json'
+        self.git_snapshot('589ee7295c5008fcd276846f972b96e603189798', verified,
+                          report['verified_sha256'], verified)
+        self.check_digest(self.root / verified,
+                          '4c09d9ad30c721f62a72907ab0bd1e0bc4842e8a7c27185be2c3e1252247e97c')
         if report['summary'] != {
             'sources': 21,
             'text': 14,

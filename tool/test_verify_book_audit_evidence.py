@@ -10,6 +10,12 @@ class EvidenceIntegrityTests(unittest.TestCase):
     def test_repository_evidence_links_are_consistent(self):
         self.assertGreater(EvidenceVerifier(ROOT).verify(), 40)
 
+    def test_historical_code_cannot_be_replaced_with_current_code(self):
+        verifier = EvidenceVerifier(ROOT)
+        current = (ROOT / 'pubspec.lock').read_bytes().replace(b'\r\n', b'\n')
+        with self.assertRaisesRegex(ValueError, 'ledger source SHA-256 mismatch'):
+            verifier.verify_ledger_sources([('pubspec.lock', hashlib.sha256(current).hexdigest())])
+
     def test_changed_or_missing_evidence_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / 'evidence.json'

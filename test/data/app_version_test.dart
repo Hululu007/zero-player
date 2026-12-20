@@ -1,6 +1,6 @@
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zero_player/app/app_version.dart';
+import 'package:zero_player/core/app_version.dart';
 
 void main() {
   test('settings and diagnostic versions match the release manifest', () {

@@ -330,7 +330,7 @@ class VerticalBookTextState extends State<VerticalBookText> {
           (widget.style.fontSize ?? 21),
     );
     final generation = ++_layoutGeneration;
-    if (widget.text.length < 10000) {
+    if (widget.text.length < 10000 && request.html.length < 20000) {
       _layout = _paginateVertical(request);
       return;
     }

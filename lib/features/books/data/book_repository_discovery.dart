@@ -208,27 +208,43 @@ extension _BookRepositoryDiscovery on BooksRepository {
     );
   }
 
-  Future<void> _checkFollowing(BookKind kind, CancellationToken token) async {
+  Future<Set<String>> _refreshShelfEntries(
+    Iterable<BookShelfEntry> entries,
+    CancellationToken token, {
+    required bool followedOnly,
+  }) async {
+    token.check();
     await ensureSourceRiskLoaded();
     BookCatalogCapacityExceeded? capacityError;
-    final entries = (await store.shelf()).where(
-      (entry) =>
-          entry.following && entry.book.kind == kind && bookAllowed(entry.book),
-    );
+    final failed = <String>{};
     for (final entry in entries) {
       token.check();
+      final book = entry.book;
+      if (followedOnly && !entry.following) continue;
+      if (book.sourceId == 'local' || !bookAllowed(book)) continue;
       try {
-        final fresh = await chapters(entry.book, token, refresh: true);
+        final fresh = await chapters(book, token, refresh: true);
         token.check();
-        if (fresh.isEmpty || !bookAllowed(entry.book)) continue;
-        await store.updateFollowedChapters(entry.book, fresh);
+        if (!bookAllowed(book)) continue;
+        if (fresh.isEmpty) {
+          failed.add(book.id);
+          continue;
+        }
+        await store.updateShelfChapters(
+          book,
+          fresh,
+          followedOnly: followedOnly,
+        );
       } on BookCatalogCapacityExceeded catch (error) {
         capacityError = error;
       } on Exception {
         token.check();
+        if (bookAllowed(book)) failed.add(book.id);
       }
     }
+    token.check();
     if (capacityError != null) throw capacityError;
+    return failed;
   }
 
   List<BookSourceEntry> _prioritize(

@@ -1,4 +1,3 @@
-import '../data/book_catalog_window.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -9,6 +8,7 @@ import '../../../app/app_services.dart';
 import '../../../app/module_search.dart';
 import '../../../app/reading_navigation.dart';
 import '../../../core/network/cancellation_token.dart';
+import '../data/book_catalog_window.dart';
 import '../data/book_store.dart';
 import '../data/book_work_archive_file.dart';
 import '../data/local_book_library.dart';
@@ -221,49 +221,69 @@ final class _BooksPageState extends State<BooksPage> {
     }
   }
 
-  Future<void> _checkFollowing() async {
-    if (_checking || !_shelf.any((entry) => entry.following)) return;
-    final token = _followToken = CancellationToken();
-    setState(() => _checking = true);
-    try {
-      await _services.books.checkFollowing(widget.kind, token);
-      if (mounted && !token.isCancelled) await _reloadShelf();
-    } on BookCatalogCapacityExceeded catch (error) {
-      if (mounted && !token.isCancelled) {
-        await _reloadShelf();
-        if (mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text('$error')));
-        }
-      }
-    } on Exception {
-      // A temporary failure leaves the cached catalog and update badges intact.
-    } finally {
-      if (mounted && identical(_followToken, token)) {
-        setState(() => _checking = false);
-      }
+  Future<void> _checkFollowing({bool manual = false}) async {
+    if (_checking || !_shelf.any((entry) => entry.following)) {
+      if (manual && !_checking) _notice('还没有追更的作品');
+      return;
     }
+    await _checkShelfUpdates(null, followedOnly: true, manual: manual);
   }
 
-  Future<void> _checkShelfUpdates(List<BookShelfEntry> entries) async {
+  void _notice(String text, {VoidCallback? retry}) {
+    if (!_active || ModalRoute.of(context)?.isCurrent == false) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(text),
+        action: retry == null
+            ? null
+            : SnackBarAction(label: '重试', onPressed: retry),
+      ),
+    );
+  }
+
+  Future<void> _checkShelfUpdates(
+    List<BookShelfEntry>? entries, {
+    bool followedOnly = false,
+    bool manual = true,
+  }) async {
     _followToken?.cancel();
     final token = _followToken = CancellationToken();
+    bool current() =>
+        mounted && !token.isCancelled && identical(_followToken, token);
     setState(() => _checking = true);
     try {
-      await _services.books.checkShelfUpdates(entries, token);
-      if (mounted && !token.isCancelled) await _reloadShelf();
+      final books = _services.books;
+      final failed = entries == null
+          ? await books.checkFollowing(widget.kind, token)
+          : await books.checkShelfUpdates(
+              entries,
+              token,
+              followedOnly: followedOnly,
+            );
+      if (!current()) return;
+      await _reloadShelf();
+      if (!current() || !manual || failed.isEmpty) return;
+      _notice(
+        '有 ${failed.length} 本未能检查更新，已保留原目录',
+        retry: () {
+          if (!current() ||
+              !_active ||
+              ModalRoute.of(context)?.isCurrent == false) {
+            return;
+          }
+          final retry = _visibleShelf(
+            _shelf,
+          ).where((e) => failed.contains(e.book.id)).toList();
+          if (retry.isNotEmpty) {
+            unawaited(_checkShelfUpdates(retry, followedOnly: followedOnly));
+          }
+        },
+      );
     } on BookCatalogCapacityExceeded catch (error) {
-      if (mounted && !token.isCancelled) {
-        await _reloadShelf();
-        if (mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text('$error')));
-        }
-      }
+      if (current()) await _reloadShelf();
+      if (current()) _notice('$error');
     } on Exception {
-      // Leave cached entries visible if one or more sources fail.
+      if (manual && current()) _notice('未能检查更新，请稍后重试');
     } finally {
       if (mounted && identical(_followToken, token)) {
         setState(() => _checking = false);
@@ -624,7 +644,7 @@ final class _BooksPageState extends State<BooksPage> {
                           entries: _shelf,
                           onOpen: _open,
                           checking: _checking,
-                          onRefresh: _checkFollowing,
+                          onRefresh: () => _checkFollowing(manual: true),
                           onCheckUpdates: _checkShelfUpdates,
                           onFollowChanged: _followChanged,
                           onOpenPrivate: _openPrivateShelf,

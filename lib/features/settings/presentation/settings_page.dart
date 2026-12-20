@@ -12,7 +12,7 @@ import '../../../core/diagnostics/local_error_log.dart';
 import '../../playback/application/playback_journal.dart';
 import 'package:go_router/go_router.dart';
 import '../../../app/app_services.dart';
-import '../../../app/app_version.dart';
+import '../../../core/app_version.dart';
 import '../../../app/app_layout.dart';
 import '../../../app/app_destinations.dart';
 import '../../../app/list_keyboard_navigation.dart';
