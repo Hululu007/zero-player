@@ -22,6 +22,7 @@ extension _FieldScripts on LegadoRules {
         list: list,
         stringList: stringList,
         single: single,
+        singleObject: singleObject,
         depth: depth + 1,
       );
       // A formatted template or a regex on the entire source yields a
@@ -35,7 +36,10 @@ extension _FieldScripts on LegadoRules {
           results,
         ).map((v) => _scriptText(v, budget)).toList();
       } else if (list) {
-        selected = results.take(listLimit).toList();
+        final rows = results.take(listLimit).toList();
+        selected = singleObject && rows.length == 1 && rows.first is! dom.Node
+            ? rows.first
+            : rows;
       } else {
         final budget = LegadoScriptBudget();
         final output = StringBuffer();

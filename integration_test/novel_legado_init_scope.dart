@@ -1,6 +1,7 @@
 part of 'novel_legado_native_test.dart';
 
 void _legadoInitScope() {
+  _legadoInitJson();
   for (final direct in [true, false]) {
     testWidgets(
       'script init keeps the entire returned array for ${direct ? "an exact hit" : "a list hit"}',
@@ -279,6 +280,66 @@ void _legadoInitScope() {
           });
         },
       );
+    },
+  );
+}
+
+void _legadoInitJson() {
+  testWidgets(
+    'JSON selectors before and after an init script retain the selected object and its directory',
+    (_) async {
+      const input =
+          '{"title":"无关外层","data":{"book_info":{"title":"春秋","toc":"/parts"},"other":0}}';
+      final outputs = <String>[];
+      for (final init in [
+        r'<js>result</js>$.data.book_info',
+        r'<js>JSON.parse(result)</js>$.data.book_info',
+        r'$.data<js>result.book_info</js>',
+        r'<js>JSON.parse(result)</js>$.data<js>result.book_info</js>',
+        r'$.data.book_info<js>[result]</js>$[0]',
+      ]) {
+        final source = parseBookSourceRecord({
+          'bookSourceName': '详情对象',
+          'bookSourceUrl': 'https://$_directHost/',
+          'searchUrl': '/search',
+          'ruleSearch': {
+            'bookList': 'li',
+            'name': 'a@text',
+            'bookUrl': 'a@href',
+          },
+          'ruleBookInfo': {
+            'init': init,
+            'name': r'$.title',
+            'tocUrl': r'$.toc',
+          },
+          'ruleToc': {
+            'chapterList': 'li',
+            'chapterName': 'text',
+            'chapterUrl': 'a@href',
+          },
+          'ruleContent': {'content': 'article@text'},
+        });
+        final uri = source.endpoint.resolve('/book');
+        final token = CancellationToken();
+        final detail = await runLegadoJob(
+          LegadoJob(source, uri, LegadoOperation.details, input: input),
+          token,
+        );
+        final book = detail.books.single;
+        final toc = await runLegadoJob(
+          LegadoJob(
+            source,
+            uri,
+            LegadoOperation.toc,
+            book: book,
+            input: input,
+            preparedDetails: detail.preparedDetails,
+          ),
+          token,
+        );
+        outputs.add('${book.title} ${toc.links.join()}');
+      }
+      expect(outputs, List.filled(5, '春秋 https://$_directHost/parts'));
     },
   );
 }

@@ -380,18 +380,12 @@ final class LegadoRules {
 
   Object? detailScope(String rule, Object? value) {
     if (rule.isEmpty) return value;
-    if (source.kind == BookKind.text && _objectPath(rule, value)) {
-      return _paths.readObject(rule, value, listLimit) ?? value;
-    }
-    final items =
-        source.kind == BookKind.text && legadoFieldMarker.hasMatch(rule)
-        ? _evaluate(
-            rule,
-            value,
-            list: true,
-            singleObject: true,
-          ).where((item) => item != null).take(listLimit).toList()
-        : elements(rule, value);
+    final items = _evaluate(
+      rule,
+      value,
+      list: true,
+      singleObject: source.kind == BookKind.text,
+    ).where((item) => item != null).take(listLimit).toList();
     if (source.kind == BookKind.text &&
         items.length > 1 &&
         items.every((item) => item is dom.Element)) {
@@ -984,6 +978,15 @@ final class LegadoRules {
         singleObject: singleObject,
         row: original,
       );
+    }
+    // AnalyzeRule.getElement uses getObject for every JSONPath step,
+    // including the result of a preceding JS block. getList would drop
+    // maps or flatten the selected array before the next script runs.
+    if (singleObject && _jsonRows(text, value)) {
+      final target = value is String ? _parse(value) : value;
+      if (_objectPath(text, target)) {
+        return [_paths.readObject(text, target, listLimit)];
+      }
     }
     final parts = splitLegadoRule(text, '##');
     final expression = parts.first.trim();
