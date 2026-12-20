@@ -11,11 +11,59 @@ final class BookDownloadSlots {
   int _active = 0, _volumes = 0;
   final _queue = <({bool volume, Completer<void> ready})>[];
 
+  static final _key = Object();
+
+  // A cooldown has no request in flight. Give the slot back to other books
+  // and reacquire it in FIFO order before this worker sends anything else.
+  static Future<void> waitOutsideSlot(
+    CancellationToken token,
+    Duration delay,
+  ) async {
+    token.check();
+    final slot = Zone.current[_key] as _ChapterSlot?;
+    slot?.release();
+    final done = Completer<void>();
+    final timer = Timer(delay, done.complete);
+    final detach = token.listen(() {
+      if (!done.isCompleted) done.completeError(const RequestCancelled());
+    });
+    try {
+      await done.future;
+    } finally {
+      timer.cancel();
+      detach();
+      if (slot != null && !slot.token.isCancelled) await slot.resume();
+    }
+    token.check();
+  }
+
   Future<T> run<T>(
     CancellationToken token,
     Future<T> Function() action, {
     bool volume = false,
   }) async {
+    await _enter(token, volume);
+    final slot = volume ? null : _ChapterSlot(this, token);
+    try {
+      token.check();
+      return await runZoned(action, zoneValues: {_key: slot});
+    } finally {
+      if (volume) {
+        _volumes--;
+        _leave();
+      } else {
+        slot!.closed = true;
+        slot.release();
+      }
+    }
+  }
+
+  void _leave() {
+    _active--;
+    _drain();
+  }
+
+  Future<void> _enter(CancellationToken token, bool volume) async {
     token.check();
     final job = (volume: volume, ready: Completer<void>());
     _queue.add(job);
@@ -27,14 +75,6 @@ final class BookDownloadSlots {
       await job.ready.future;
     } finally {
       detach();
-    }
-    try {
-      token.check();
-      return await action();
-    } finally {
-      _active--;
-      if (volume) _volumes--;
-      _drain();
     }
   }
 
@@ -49,5 +89,32 @@ final class BookDownloadSlots {
       _active++;
       job.ready.complete();
     }
+  }
+}
+
+final class _ChapterSlot {
+  _ChapterSlot(this.pool, this.token);
+  final BookDownloadSlots pool;
+  final CancellationToken token;
+  bool held = true, closed = false;
+  Future<void>? _pending;
+
+  void release() {
+    if (!held) return;
+    held = false;
+    pool._leave();
+  }
+
+  Future<void> resume() async {
+    if (closed) throw const RequestCancelled();
+    if (held) return;
+    await (_pending ??= pool
+        ._enter(token, false)
+        .then((_) {
+          held = true;
+          if (closed) release();
+        })
+        .whenComplete(() => _pending = null));
+    if (closed) throw const RequestCancelled();
   }
 }

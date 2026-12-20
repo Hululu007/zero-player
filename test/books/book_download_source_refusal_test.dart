@@ -90,7 +90,10 @@ void main() {
     },
   );
 
-  test('a rate limit pauses the batch and reports the server wait', _rateLimit);
+  test(
+    'a disabled retry budget pauses the batch and reports the server wait',
+    _rateLimit,
+  );
   test(
     'fallback skips a missing announcement and aligns shifted chapters',
     _shiftedFallback,
@@ -109,7 +112,7 @@ Future<void> _rateLimit() async {
   final task = f.services.bookDownloads.start(
     f.book,
     catalog,
-    const BookDownloadPlan(1, 20, false),
+    const BookDownloadPlan(1, 20, false, retryCount: 0),
   );
   await task.done.timeout(const Duration(seconds: 8));
   expect(task.status, BookDownloadStatus.paused);

@@ -5,6 +5,7 @@ import '../../../../core/network/document_client.dart';
 import '../../domain/book.dart';
 import '../../domain/legado_web_options.dart';
 import '../book_request_guard.dart';
+import '../book_request_limits.dart';
 import 'legado_encoding.dart';
 import 'legado_script.dart';
 import 'legado_rate.dart';
@@ -180,21 +181,31 @@ final class LegadoPageResources {
       check();
       if (!allowed(source, safe)) throw const RequestCancelled();
     }
-    requestGuard?.call(safe, null);
     try {
-      final fetched = await network.get(
-        safe,
-        cancellation: token,
-        maxBytes: _bytesLeft.clamp(1, 768 * 1024),
-        networkTimeout: const Duration(seconds: 8),
-        validateTarget: (next) {
+      final fetched = await BookRequestLimits.of(network).request(
+        source,
+        token,
+        () {
           check();
-          if (next != safe || !allowed(source, next)) {
-            throw const RequestCancelled();
-          }
-          requestGuard?.call(next, null);
+          if (!allowed(source, safe)) throw const RequestCancelled();
+          requestGuard?.call(safe, null);
+          return network.get(
+            safe,
+            retryRateLimit: source.kind != BookKind.text,
+            cancellation: token,
+            maxBytes: _bytesLeft.clamp(1, 768 * 1024),
+            networkTimeout: const Duration(seconds: 8),
+            validateTarget: (next) {
+              check();
+              if (next != safe || !allowed(source, next)) {
+                throw const RequestCancelled();
+              }
+              requestGuard?.call(next, null);
+            },
+            mapRedirect: (_) => throw const FormatException('动态页面的附加请求不允许跳转'),
+          );
         },
-        mapRedirect: (_) => throw const FormatException('动态页面的附加请求不允许跳转'),
+        retryGet: true,
       );
       check();
       if (fetched.uri != safe || !allowed(source, safe)) {

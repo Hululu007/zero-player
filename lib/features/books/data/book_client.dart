@@ -21,6 +21,7 @@ import 'book_html.dart';
 import 'book_mixed_content.dart';
 import 'book_manga_website.dart';
 import 'book_request_guard.dart';
+import 'book_request_limits.dart';
 import 'book_resource_limits.dart';
 import 'book_txt_volumes.dart';
 import 'bookan_audio_client.dart';
@@ -304,30 +305,33 @@ final class BookClient {
             uri.origin == source.endpoint.origin
         ? await _legado.publicHeaders(source, uri, token)
         : const <String, String>{};
-    requestGuard?.call(uri, null);
-    return network.get(
-      uri,
-      headers: {
-        ...headers,
-        ...mangaWebsiteHeaders(source, uri, media: media),
-      },
-      cancellation: token,
-      maxBytes: maxBytes,
-      onBytes: onBytes,
-      // Some TXT hosts pause between bursts and average only 4 KiB/s.
-      // Keep the normal connection deadline, and bound both idle and total time.
-      bodyIdleTimeout: txtVolume ? const Duration(seconds: 75) : null,
-      networkTimeout: txtVolume
-          ? const Duration(minutes: 75)
-          : Duration(seconds: media ? 90 : 12),
-      validateTarget: (target) {
-        source.requestTarget(target, media: media);
-        requestGuard?.call(target, null);
-      },
-      mapRedirect: allowRedirects
-          ? null
-          : (_) => throw const FormatException('成人过滤期间不跟随发现页面重定向'),
-    );
+    return BookRequestLimits.of(network).request(source, token, () {
+      requestGuard?.call(uri, null);
+      return network.get(
+        uri,
+        retryRateLimit: source.kind != BookKind.text,
+        headers: {
+          ...headers,
+          ...mangaWebsiteHeaders(source, uri, media: media),
+        },
+        cancellation: token,
+        maxBytes: maxBytes,
+        onBytes: onBytes,
+        // Some TXT hosts pause between bursts and average only 4 KiB/s.
+        // Keep the normal connection deadline, and bound both idle and total time.
+        bodyIdleTimeout: txtVolume ? const Duration(seconds: 75) : null,
+        networkTimeout: txtVolume
+            ? const Duration(minutes: 75)
+            : Duration(seconds: media ? 90 : 12),
+        validateTarget: (target) {
+          source.requestTarget(target, media: media);
+          requestGuard?.call(target, null);
+        },
+        mapRedirect: allowRedirects
+            ? null
+            : (_) => throw const FormatException('成人过滤期间不跟随发现页面重定向'),
+      );
+    }, retryGet: !txtVolume);
   }
 
   Future<BookDiscoveryPage> discover(
@@ -533,16 +537,20 @@ final class BookClient {
     final target = source.resolve(source.endpoint, path);
     final response = discovery || source.searchForm.isEmpty
         ? await fetch(source, target, token)
-        : await network.postForm(
-            target,
-            {
-              for (final entry in source.searchForm.entries)
-                entry.key: entry.value
-                    .replaceAll('{page}', '$page')
-                    .replaceAll('{key}', query),
-            },
-            cancellation: token,
-            encoding: source.searchCharset == 'utf-8' ? utf8 : gbk,
+        : await BookRequestLimits.of(network).request(
+            source,
+            token,
+            () => network.postForm(
+              target,
+              {
+                for (final entry in source.searchForm.entries)
+                  entry.key: entry.value
+                      .replaceAll('{page}', '$page')
+                      .replaceAll('{key}', query),
+              },
+              cancellation: token,
+              encoding: source.searchCharset == 'utf-8' ? utf8 : gbk,
+            ),
           );
     return (await _parseHtmlBooks(
       source,

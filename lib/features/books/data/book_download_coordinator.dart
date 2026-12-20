@@ -17,6 +17,7 @@ import 'book_latest_aggregation.dart';
 import 'book_catalog_window.dart';
 import 'book_download_source_health.dart';
 import 'book_download_retry.dart';
+import 'book_request_limits.dart';
 import 'book_download_slots.dart';
 import 'book_resource_limits.dart';
 import 'book_site_check.dart';
@@ -54,6 +55,23 @@ final class BookDownloadTask extends ChangeNotifier {
   BookDownloadSourceUnavailable? _sourcePause;
   final Set<String> savedChapterIds = {};
   String? error;
+  final _cooldowns = <Object, DateTime>{};
+
+  DateTime? get rateLimitedUntil => _cooldowns.values.fold<DateTime?>(
+    null,
+    (latest, time) => latest == null || time.isAfter(latest) ? time : latest,
+  );
+
+  void Function() _waitingForSource(Duration delay) {
+    final key = Object();
+    _cooldowns[key] = DateTime.now().add(delay);
+    _progressChanged();
+    return () {
+      _cooldowns.remove(key);
+      _progressChanged();
+    };
+  }
+
   String? preparation = '正在准备下载';
   bool aggregationLimited = false;
   int _freshChapterCount = 0;
@@ -230,10 +248,19 @@ final class BookDownloadCoordinator extends ChangeNotifier {
     );
     _tasks[book.id] = task;
     task.addListener(notifyListeners);
-    task.done = _run(task, List.of(catalog), plan, keepPlan).whenComplete(() {
-      task.removeListener(notifyListeners);
-      notifyListeners();
-    });
+    Future<void> run() => _run(task, List.of(catalog), plan, keepPlan);
+    task.done =
+        (book.kind == BookKind.text
+                ? BookRequestLimits.duringDownload(
+                    plan.retryCount.clamp(0, BookDownloadPlan.maxRetryCount),
+                    task._waitingForSource,
+                    run,
+                  )
+                : run())
+            .whenComplete(() {
+              task.removeListener(notifyListeners);
+              notifyListeners();
+            });
     notifyListeners();
     return task;
   }
@@ -353,6 +380,12 @@ final class BookDownloadCoordinator extends ChangeNotifier {
       if (isSqliteDiskFull(error)) {
         task.status = BookDownloadStatus.paused;
         task.error = '设备存储空间已满，请清理后重新下载';
+        return;
+      }
+      final throttle = BookDownloadSourceUnavailable.fromThrottle(error);
+      if (throttle != null) {
+        task.status = BookDownloadStatus.paused;
+        task.error = throttle.pauseMessage;
         return;
       }
       task.status = BookDownloadStatus.failed;

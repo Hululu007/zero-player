@@ -566,6 +566,7 @@ extension _LegadoHttp on LegadoBookClient {
       }
       return client.get(
         uri,
+        retryRateLimit: source.kind != BookKind.text,
         probe: probe,
         headers: headers,
         maxBytes: maxBytes,

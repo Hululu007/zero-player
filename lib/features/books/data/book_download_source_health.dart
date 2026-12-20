@@ -53,9 +53,14 @@ final class BookDownloadSourceUnavailable implements Exception {
   const BookDownloadSourceUnavailable(this.status, this.retryAfter);
 
   static BookDownloadSourceUnavailable? fromThrottle(Object failure) =>
-      failure is RemoteFailure && failure.status == 429
-      ? BookDownloadSourceUnavailable(429, failure.retryAfter)
-      : null;
+      switch (failure) {
+        BookDownloadSourceUnavailable(status: 429) => failure,
+        RemoteFailure(status: 429) => BookDownloadSourceUnavailable(
+          429,
+          failure.retryAfter,
+        ),
+        _ => null,
+      };
 
   final int status;
   final Duration? retryAfter;
@@ -96,6 +101,9 @@ final class BookDownloadSourceHealth {
 
   BookDownloadSourceUnavailable? failed(String sourceId, Object error) {
     if (_unavailable[sourceId] case final existing?) return existing;
+    if (error is BookDownloadSourceUnavailable) {
+      return _unavailable[sourceId] = error;
+    }
     if (error is! RemoteFailure || error.status != 403 && error.status != 429) {
       _refusals.remove(sourceId);
       return null;

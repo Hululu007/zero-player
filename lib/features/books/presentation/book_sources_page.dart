@@ -23,6 +23,7 @@ import '../data/book_site_script_clues.dart';
 import '../data/book_source_groups.dart';
 import '../data/book_source_risk_store.dart';
 import '../data/book_store.dart';
+import '../data/book_request_limits.dart';
 import '../data/books_repository.dart';
 import '../domain/book.dart';
 import '../domain/book_rule_clues.dart';
@@ -1457,32 +1458,6 @@ final class _BookSourcesPageState extends State<BookSourcesPage> {
       ),
     );
   }
-
-  Future<void> _showSourceInfo(BookSourceEntry entry, String details) =>
-      showDialog<void>(
-        context: context,
-        builder: (context) => ListenableBuilder(
-          listenable: Listenable.merge([
-            _services.contentPolicy,
-            _services.books.sourceRiskChanges,
-          ]),
-          builder: (context, _) {
-            final allowed = _services.books.sourceEntryAllowed(entry);
-            return AlertDialog(
-              title: Text(allowed ? entry.source.name : '渠道信息'),
-              content: SingleChildScrollView(
-                child: SelectableText(allowed ? details : '当前内容策略限制访问此渠道'),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text('关闭'),
-                ),
-              ],
-            );
-          },
-        ),
-      );
 
   String _siteTime(DateTime value) {
     String two(int n) => n.toString().padLeft(2, '0');

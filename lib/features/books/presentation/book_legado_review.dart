@@ -17,6 +17,46 @@ List<String> legadoReviewReasons(BookSourceEntry entry) {
 }
 
 extension _LegadoSourceReview on _BookSourcesPageState {
+  Future<void> _showSourceInfo(BookSourceEntry entry, String details) async {
+    final rule = await BookRequestLimits.of(
+      _services.books.client.network,
+    ).learned(entry.source);
+    if (!mounted) return;
+    if (rule != null) {
+      final until = rule.until;
+      details = [
+        details,
+        '网站曾限制请求频率，已自动将请求间隔调至至少 ${rule.spacing} 毫秒。连续 7 天未再限流后恢复原规则。',
+        if (until != null)
+          '请在 ${_siteTime(until)}:${until.second.toString().padLeft(2, '0')} 后重试。',
+      ].join('\n\n');
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (context) => ListenableBuilder(
+        listenable: Listenable.merge([
+          _services.contentPolicy,
+          _services.books.sourceRiskChanges,
+        ]),
+        builder: (context, _) {
+          final allowed = _services.books.sourceEntryAllowed(entry);
+          return AlertDialog(
+            title: Text(allowed ? entry.source.name : '渠道信息'),
+            content: SingleChildScrollView(
+              child: SelectableText(allowed ? details : '当前内容策略限制访问此渠道'),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('关闭'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   List<PopupMenuEntry<String>> _siteOptions(BookSourceEntry entry) => [
     if (entry.enabled && entry.source.supportsLegadoCookies)
       PopupMenuItem(

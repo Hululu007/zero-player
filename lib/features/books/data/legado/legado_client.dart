@@ -22,6 +22,7 @@ import 'legado_replay.dart';
 import 'legado_cache.dart';
 import '../book_download_retry.dart';
 import '../book_request_guard.dart';
+import '../book_request_limits.dart';
 import '../book_resource_limits.dart';
 import '../book_download_evidence.dart';
 import '../local_book.dart';
@@ -1343,32 +1344,54 @@ final class LegadoBookClient {
             request.uri.origin == source.endpoint.origin
         ? await publicHeaders(source, request.uri, token, search: search)
         : const <String, String>{};
-    final cookies =
-        !media &&
-            identical(source, owner) &&
-            request.uri.origin == source.endpoint.origin
-        ? siteCookies?.call(source, book)
-        : null;
-    final response = _requestDocument(
-      source,
-      request,
+    Future<Document> send() {
+      requireReadingSite(request.uri);
+      requireBinary(request.uri);
+      if (search != null &&
+          (!identical(owner, source) || owner.needsSearchReview)) {
+        search.authorize?.call(source);
+      }
+      if (formRedirect != null && !formRedirect(request.uri) ||
+          (probe != null || checkBatch) &&
+              allowPage?.call(owner, request.uri) != true) {
+        throw const RequestCancelled();
+      }
+      final cookies =
+          !media &&
+              identical(source, owner) &&
+              request.uri.origin == source.endpoint.origin
+          ? siteCookies?.call(source, book)
+          : null;
+      return _requestDocument(
+        source,
+        request,
+        token,
+        maxBytes: binary ? maxBytes.clamp(1, limit) : maxBytes,
+        allowRedirects: !binary && allowRedirects,
+        media: media,
+        requestGuard:
+            binary ||
+                owner.legado?.separateReading == true &&
+                    identical(owner, source)
+            ? (target, reference) {
+                requireReadingSite(target);
+                requireBinary(target);
+                requestGuard?.call(target, reference);
+              }
+            : requestGuard,
+        probe: probe,
+        captureRedirect: formRedirect != null,
+        cookies: cookies,
+        dynamicHeaders: dynamicHeaders,
+      );
+    }
+
+    final response = BookRequestLimits.of(network).request(
+      owner,
       token,
-      maxBytes: binary ? maxBytes.clamp(1, limit) : maxBytes,
-      allowRedirects: !binary && allowRedirects,
-      media: media,
-      requestGuard:
-          binary ||
-              owner.legado?.separateReading == true && identical(owner, source)
-          ? (target, reference) {
-              requireReadingSite(target);
-              requireBinary(target);
-              requestGuard?.call(target, reference);
-            }
-          : requestGuard,
-      probe: probe,
-      captureRedirect: formRedirect != null,
-      cookies: cookies,
-      dynamicHeaders: dynamicHeaders,
+      send,
+      retryGet:
+          probe == null && request.formFields == null && request.json == null,
     );
     var document = await (lookup == null ? response : lookup._watch(response));
     requireReadingSite(document.uri);

@@ -12,6 +12,16 @@ final _jitter = Random();
 
 final _chapterBudget = Object();
 
+/// A paced GET shares the chapter's retry budget with network errors and
+/// continuation pages. Null means the caller does not own a chapter budget.
+bool? takeBookThrottleRetry() {
+  final budget = Zone.current[_chapterBudget] as _RetryBudget?;
+  if (budget == null) return null;
+  if (budget.attempt >= budget.limit) return false;
+  budget.attempt++;
+  return true;
+}
+
 Future<void> retryBookChapter(
   CancellationToken token,
   int retryCount,

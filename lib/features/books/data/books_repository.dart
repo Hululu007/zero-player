@@ -39,6 +39,7 @@ import '../domain/legado_source.dart';
 import 'aoaostar_book_catalog.dart';
 import 'audiobook_files.dart';
 import 'book_client.dart';
+import 'book_request_limits.dart';
 import 'book_txt_volumes.dart';
 import 'book_chapter_policy.dart';
 import 'book_reading_cleanup.dart';
@@ -306,8 +307,9 @@ final class BooksRepository {
     storage: (source) =>
         BookLegadoCache(store.db, source, bookSitePolicySnapshot(policy)),
   );
+  late final _pacing = BookRequestLimits(read: store.read, write: store.write);
   late final client = BookClient(
-    DocumentClient(_http, sourceCertificates: true),
+    _pacing.attach(DocumentClient(_http, sourceCertificates: true)),
     parallelismProvider: () => parallelism,
     allowLegadoPage: _allowLegadoPage,
     allowLegadoChapter: (source, uri) =>

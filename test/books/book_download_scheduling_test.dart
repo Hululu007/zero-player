@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zero_player/core/network/cancellation_token.dart';
 import 'package:zero_player/features/books/data/book_download_coordinator.dart';
+import 'package:zero_player/features/books/data/book_request_limits.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 import 'package:zero_player/features/books/domain/book_download_plan.dart';
 import '../../test_support/book_editions_fixture.dart';
@@ -67,6 +68,79 @@ void main() {
     expect(task.status, BookDownloadStatus.completed);
     expect(f.targetAttempts, {0: 2, 1: 1, 2: 1, 3: 1, 4: 1});
   });
+
+  test(
+    'a paced download resumes automatically and saves the learned rule',
+    () async {
+      final f = await BookEditionsFixture.create(
+        serveTargetChapters: true,
+        targetChapterCount: 3,
+        targetTransientFailures: const {
+          0: [429],
+        },
+      );
+      addTearDown(f.close);
+      f.http.transientWait = 4;
+      final repo = f.services.books;
+      final catalog = await repo.chapters(f.book, CancellationToken());
+      final manager = BookDownloadCoordinator(repo, maxConcurrency: 1);
+      addTearDown(manager.close);
+      final task = manager.start(
+        f.book,
+        catalog,
+        const BookDownloadPlan(1, 3, false),
+      );
+      final watch = Stopwatch()..start();
+      await f.http.throttled.future.timeout(const Duration(seconds: 3));
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(task.rateLimitedUntil, isNotNull);
+      expect(task.status, BookDownloadStatus.running);
+      expect(f.targetAttempts, {0: 1});
+      final prefs = await repo.store.read(BookRequestLimits.metadataKey) as Map;
+      expect(prefs.keys, [f.book.sourceId]);
+      expect(prefs[f.book.sourceId]['spacing'], 500);
+      await task.done.timeout(const Duration(seconds: 9));
+      expect(watch.elapsedMilliseconds, greaterThanOrEqualTo(4950));
+      expect(task.rateLimitedUntil, isNull);
+      expect(task.status, BookDownloadStatus.completed);
+      expect(task.failures, 0);
+      expect(f.targetAttempts, {0: 2, 1: 1, 2: 1});
+      expect(await repo.store.savedText(f.book), hasLength(3));
+    },
+  );
+
+  test(
+    'manual pause interrupts the cooldown and preserves the original range',
+    () async {
+      final f = await BookEditionsFixture.create(
+        serveTargetChapters: true,
+        targetTransientFailures: const {
+          0: [429],
+        },
+      );
+      addTearDown(f.close);
+      f.http.transientWait = 15;
+      final repo = f.services.books;
+      final catalog = await repo.chapters(f.book, CancellationToken());
+      final task = f.services.bookDownloads.start(
+        f.book,
+        catalog,
+        const BookDownloadPlan(1, 2, false),
+      );
+      await f.http.throttled.future.timeout(const Duration(seconds: 3));
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(task.rateLimitedUntil, isNotNull);
+      task.pause();
+      await task.done.timeout(const Duration(seconds: 2));
+      expect(task.status, BookDownloadStatus.paused);
+      expect(f.targetAttempts[0], 1);
+      expect(task.failures, 0);
+      expect(
+        await repo.store.readBookValue(f.book, 'books_download:${f.book.id}'),
+        isNotNull,
+      );
+    },
+  );
 
   test('one slow probe cannot stall the rest of a healthy book', () async {
     final f = await BookEditionsFixture.create(

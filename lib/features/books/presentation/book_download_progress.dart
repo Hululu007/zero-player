@@ -37,6 +37,10 @@ final class BookDownloadProgress extends StatelessWidget {
           const SizedBox(height: 4),
           if (status != null) Text(status),
           if (working && !pausing) ...[
+            if (task.rateLimitedUntil case final until?)
+              Text(
+                '书源限制请求频率，预计 ${until.hour.toString().padLeft(2, '0')}:${until.minute.toString().padLeft(2, '0')}:${until.second.toString().padLeft(2, '0')} 自动继续',
+              ),
             if (task.total > 0)
               Text(
                 '下载进度 ${task.finished}/${task.total} · 本次已保存 ${task.savedChapterIds.length} 章'

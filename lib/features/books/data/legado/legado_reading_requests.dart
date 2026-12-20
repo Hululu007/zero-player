@@ -192,22 +192,29 @@ final class _ReadingRequests {
         'X-Requested-With': 'XMLHttpRequest',
     };
     final form = request.form;
-    final response = form != null
-        ? await client.network.postForm(
-            request.uri,
-            form,
-            headers: headers,
-            encoding: request.encoding,
-            maxBytes: limit,
-            cancellation: token,
-          )
-        : await client.network.postJson(
-            request.uri,
-            request.json!,
-            headers: headers,
-            maxBytes: limit,
-            cancellation: token,
-          );
+    final response = await BookRequestLimits.of(client.network).request(
+      source,
+      token,
+      () {
+        check();
+        return form != null
+            ? client.network.postForm(
+                request.uri,
+                form,
+                headers: headers,
+                encoding: request.encoding,
+                maxBytes: limit,
+                cancellation: token,
+              )
+            : client.network.postJson(
+                request.uri,
+                request.json!,
+                headers: headers,
+                maxBytes: limit,
+                cancellation: token,
+              );
+      },
+    );
     check();
     if (response.uri != request.uri || response.statusCode != 200) {
       throw const FormatException('书目和正文查询不支持跳转');

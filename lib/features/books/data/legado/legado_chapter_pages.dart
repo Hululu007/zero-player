@@ -24,13 +24,22 @@ extension _LegadoChapterPages on LegadoBookClient {
       await waitForLegadoRate(network, source, token);
       check(target);
     }
-    final document = await network.get(
-      target,
-      cancellation: token,
-      maxBytes: 2 * 1024 * 1024,
-      networkTimeout: const Duration(seconds: 12),
-      validateTarget: check,
-      mapRedirect: (_) => throw const FormatException('独立正文站不能跳转'),
+    final document = await BookRequestLimits.of(network).request(
+      source,
+      token,
+      () {
+        check(target);
+        return network.get(
+          target,
+          retryRateLimit: source.kind != BookKind.text,
+          cancellation: token,
+          maxBytes: 2 * 1024 * 1024,
+          networkTimeout: const Duration(seconds: 12),
+          validateTarget: check,
+          mapRedirect: (_) => throw const FormatException('独立正文站不能跳转'),
+        );
+      },
+      retryGet: true,
     );
     check(document.uri);
     return document;

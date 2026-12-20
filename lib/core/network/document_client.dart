@@ -23,6 +23,9 @@ enum FailureKind {
 
 final _documentRetriesDisabled = Object();
 
+bool get documentRetriesAllowed =>
+    Zone.current[_documentRetriesDisabled] != true;
+
 /// A caller that owns retry and backoff for a logical operation can avoid
 /// multiplying its attempts with the default retries on each GET.
 Future<T> withoutDocumentRetries<T>(Future<T> Function() action) =>
@@ -47,10 +50,12 @@ final class Document {
     this.bytes, {
     this.contentType,
     this.statusCode = 200,
+    this.retryAfter,
     this.contentLength,
     this.location,
   });
   final int statusCode;
+  final Duration? retryAfter;
   final int? contentLength;
   final String? location;
   final Uri uri;
@@ -187,6 +192,9 @@ final class DocumentClient {
           FailureKind.http,
           '服务返回错误 ${response.response.statusCode}',
           status: response.response.statusCode,
+          retryAfter: _retryAfter(
+            response.response.headers.value('retry-after'),
+          ),
         );
       }
       return await _readDocument(response, maxBytes, false);
@@ -214,6 +222,7 @@ final class DocumentClient {
     Duration? bodyIdleTimeout,
     void Function(bool active)? onActivity,
     Duration networkTimeout = const Duration(seconds: 25),
+    bool retryRateLimit = true,
     DocumentProbe? probe,
     void Function(Uri target)? validateTarget,
     Uri Function(Uri target)? mapRedirect,
@@ -245,7 +254,8 @@ final class DocumentClient {
               {429, 502, 503, 504}.contains(failure.status);
           if (probe != null ||
               !transient ||
-              Zone.current[_documentRetriesDisabled] == true ||
+              !documentRetriesAllowed ||
+              (!retryRateLimit && failure.status == 429) ||
               attempt >= 1 ||
               token.isCancelled ||
               (failure.retryAfter != null &&
@@ -407,6 +417,9 @@ final class DocumentClient {
         raw.headers['content-length']?.singleOrNull ?? '',
       ),
       statusCode: raw.statusCode,
+      retryAfter: raw.statusCode == 429
+          ? _retryAfter(raw.headers.value('retry-after'))
+          : null,
       location: raw.statusCode >= 300 && raw.statusCode < 400
           ? raw.headers['location']?.singleOrNull
           : null,
