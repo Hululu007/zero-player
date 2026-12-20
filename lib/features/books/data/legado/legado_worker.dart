@@ -179,6 +179,7 @@ final class LegadoPage {
 Future<LegadoPage> runLegadoJob(
   LegadoJob job,
   CancellationToken token, {
+  void Function(String)? onRateUpdate,
   void Function(String)? onSourceUpdate,
   LegadoCacheFrame? cache,
   void Function(LegadoCacheFrame)? onCacheUpdate,
@@ -237,11 +238,18 @@ Future<LegadoPage> runLegadoJob(
     final value = await result.future;
     token.check();
     if (value case (LegadoNeedsDocument pending, LegadoReplay recorded)) {
+      if (recorded.rateUpdate case final rate?) onRateUpdate?.call(rate);
       replay?.resumeFrom(recorded);
       throw pending;
     }
     if (value is Exception) throw value;
-    if (value case (LegadoPage page, String? update, LegadoCacheFrame? frame)) {
+    if (value case (
+      LegadoPage page,
+      String? update,
+      LegadoCacheFrame? frame,
+      String? rate,
+    )) {
+      if (rate != null) onRateUpdate?.call(rate);
       if (frame != null) onCacheUpdate?.call(frame);
       if (update != null) onSourceUpdate?.call(update);
       return page;
@@ -279,7 +287,12 @@ void _work(
       access,
       replay,
     );
-    result = (evaluation.run(), evaluation.evaluator.sourceUpdate, cache);
+    result = (
+      evaluation.run(),
+      evaluation.evaluator.sourceUpdate,
+      cache,
+      replay.rateUpdate,
+    );
   } on LegadoNeedsDocument catch (error) {
     result = (error, replay);
   } on BookChapterPageException catch (error) {

@@ -20,10 +20,6 @@ extension _LegadoChapterPages on LegadoBookClient {
     }
 
     check(target);
-    if (source.legado!.concurrentRate != null) {
-      await waitForLegadoRate(network, source, token);
-      check(target);
-    }
     final document = await BookRequestLimits.of(network).request(
       source,
       token,

@@ -434,6 +434,9 @@ const java = (() => {
       delete: key=>{request('cache','delete',[String(key)]);}
     }),
     removeCookie: url => request('cookieReset',String(url),null),
+    sourceRate: value => {
+      if(typeof value==='string'||Number.isInteger(value)) request('sourceRate',String(value),null);
+    },
     sourceRead: () => request('sourceRead','',null),
     sourceWrite: value => request('sourceWrite',value == null ? '' : String(value),null),
     ajaxAll: urls => {
@@ -534,6 +537,7 @@ const infoMap = typeof __zpInfo === 'object'
 source.refreshExplore = java.refreshExplore;
 source.getVariable = java.sourceRead;
 source.setVariable = java.sourceWrite;
+source.putConcurrent = java.sourceRate;
 source.getKey = () => source.bookSourceUrl;
 source.getTag = () => source.bookSourceName;
 source.putVariable = java.put;
@@ -633,6 +637,7 @@ Object? runLegadoScript(
       final result = switch (request[0]) {
         'largeBinding' when allowLongValues && request.length == 3 =>
           (request[2] == 1 ? bookBindings : bindings)?[request[1]] ?? '',
+        'sourceRate' => replay.putConcurrent(request[1]),
         'clock' => replay.now(),
         'random' => replay.random(),
         _ => _result(request[0], request[1], request, documents, select),

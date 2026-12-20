@@ -1125,6 +1125,14 @@ final class LegadoBookClient {
           allowFonts: fonts,
           webRuleResources: webRules?.documents,
           replay: replay,
+          onRateUpdate: (value) {
+            token.check();
+            final owner = session?.source ?? job.source;
+            if (owner.legado?.adjustsRate == true &&
+                allowPage?.call(owner, owner.endpoint) == true) {
+              updateLegadoRate(network, owner, value);
+            }
+          },
           onSourceUpdate: (value) => state.update = value,
           cache: state.frame,
           onCacheUpdate: (value) => state.result = value,
@@ -1323,20 +1331,16 @@ final class LegadoBookClient {
     }
     requireReadingSite(request.uri);
     requireBinary(request.uri);
-    if (owner.legado?.concurrentRate != null) {
-      await waitForLegadoRate(network, owner, token);
-      token.check();
-      if (search != null &&
-          (!identical(owner, source) || owner.needsSearchReview)) {
-        search.authorize?.call(source);
-      }
-    }
     if (formRedirect != null && !formRedirect(request.uri)) {
       throw const RequestCancelled();
     }
     if ((probe != null || checkBatch) &&
         allowPage?.call(owner, request.uri) != true) {
       throw const RequestCancelled();
+    }
+    if (search != null &&
+        (!identical(owner, source) || owner.needsSearchReview)) {
+      search.authorize?.call(source);
     }
     final dynamicHeaders =
         source.kind == BookKind.text &&

@@ -22,6 +22,41 @@ BookSource _source(Object rate, {String host = 'catalogue.fixture.example'}) =>
     });
 
 void main() {
+  testWidgets(
+    'script changes preserve used capacity and wake pending requests',
+    (tester) async {
+      final http = MediaHttpClient();
+      addTearDown(http.close);
+      final network = DocumentClient(http);
+      final source = _source('2/5000');
+      final token = CancellationToken();
+      await waitForLegadoRate(network, source, token);
+      updateLegadoRate(network, source, '10000');
+      var done = 0;
+      Future<void> start() async {
+        await waitForLegadoRate(network, source, token);
+        done++;
+      }
+
+      final pending = [start(), start()];
+      for (final bad in ['0', '-1', '1/0', '99999999999', '2/a']) {
+        updateLegadoRate(network, source, bad);
+      }
+      await tester.pump();
+      expect(done, 0);
+      updateLegadoRate(network, source, '4/10000');
+      await tester.pump();
+      expect(done, 1);
+      await tester.pump(const Duration(seconds: 5));
+      await Future.wait(pending);
+      expect(done, 2);
+      final off = _source(0);
+      updateLegadoRate(network, off, '5000');
+      await waitForLegadoRate(network, off, token);
+      await waitForLegadoRate(network, off, token);
+    },
+  );
+
   test(
     'source rates round-trip and unsupported declarations never delay access',
     () {

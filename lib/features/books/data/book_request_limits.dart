@@ -126,12 +126,32 @@ final class BookRequestLimits {
       token.check();
       if (task?.stopped[source.id] case final refusal?) throw refusal;
       final rule = _rules[source.id];
-      if (rule == null) return;
       final now = DateTime.now().millisecondsSinceEpoch;
-      if (now - rule.at >= _keep.inMilliseconds) {
+      if (rule != null && now - rule.at >= _keep.inMilliseconds) {
         _rules.remove(source.id);
-        return;
+        continue;
       }
+      if (_client != null &&
+          (rule == null || rule.until <= now && rule.next <= now)) {
+        final wait = waitForLegadoCapacity(
+          _client!,
+          source,
+          token,
+          checkDelay: (delay) {
+            if (task != null && delay > automaticWait) {
+              throw task.stopped[source.id] ??= BookDownloadSourceUnavailable(
+                0,
+                delay,
+              );
+            }
+          },
+        );
+        if (wait != null) {
+          await wait;
+          continue;
+        }
+      }
+      if (rule == null) return;
       final cooldown = rule.until - now;
       final wait = (cooldown > rule.next - now ? cooldown : rule.next - now);
       if (wait <= 0) {
@@ -184,11 +204,6 @@ final class BookRequestLimits {
     final task = _task;
     var repeats = 0;
     while (true) {
-      if (repeats > 0 &&
-          _client != null &&
-          source.legado?.concurrentRate != null) {
-        await waitForLegadoRate(_client!, source, token);
-      }
       await _acquire(source, token);
       token.check();
       final previous = _rules[source.id]?.at;

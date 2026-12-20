@@ -2,6 +2,7 @@ import '../../../core/network/document_client.dart';
 
 import 'book_chapter_pages.dart';
 
+const _quota = '书源设置的请求间隔过长';
 const _forbidden = '书源拒绝访问（HTTP 403）';
 const _rateLimited = '书源限制请求频率（HTTP 429）';
 const _unmatched = '可用书源中没有可核对的对应章节';
@@ -38,6 +39,7 @@ String bookDownloadFailureReason(Object? value) => switch (value) {
   RemoteFailure(status: 403) || _forbidden => _forbidden,
   RemoteFailure(status: 429) || _rateLimited => _rateLimited,
   BookDownloadChapterUnmatched() || _unmatched => _unmatched,
+  BookDownloadSourceUnavailable(status: 0) || _quota => _quota,
   BookDownloadSourceUnavailable(:final status) =>
     status == 429 ? _rateLimited : _forbidden,
   _ => _unknown,
@@ -65,7 +67,11 @@ final class BookDownloadSourceUnavailable implements Exception {
   final int status;
   final Duration? retryAfter;
 
-  String get message => status == 429 ? _rateLimited : '书源连续拒绝访问（HTTP 403）';
+  String get message => status == 0
+      ? _quota
+      : status == 429
+      ? _rateLimited
+      : '书源连续拒绝访问（HTTP 403）';
 
   String get pauseMessage {
     final delay = retryAfter;

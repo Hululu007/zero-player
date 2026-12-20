@@ -28,7 +28,6 @@ import 'bookan_audio_client.dart';
 import 'lit2go_audio_client.dart';
 import 'legado/legado_client.dart';
 import 'legado/legado_memory.dart';
-import 'legado/legado_rate.dart';
 import 'legado/legado_css.dart';
 import 'shuyin_audio_client.dart';
 import 'ximalaya_audio_client.dart';
@@ -295,10 +294,6 @@ final class BookClient {
     bool allowRedirects = true,
     BookRequestGuard? requestGuard,
   }) async {
-    if (source.legado?.concurrentRate != null) {
-      await waitForLegadoRate(network, source, token);
-      token.check();
-    }
     final headers =
         source.kind == BookKind.text &&
             source.legado != null &&

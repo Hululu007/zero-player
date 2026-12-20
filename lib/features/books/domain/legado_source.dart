@@ -71,7 +71,7 @@ final class LegadoExploreChoice {
 final class LegadoSource {
   LegadoSource.fromJson(Map data)
     : search = _string(data['search'], 64 * 1024),
-      concurrentRate = _rate(data['concurrentRate']),
+      concurrentRate = parseRate(data['concurrentRate']),
       originalHost = _string(data['originalHost'], 253),
       separateReading = data['separateReading'] == true,
       requiresLogin = data['requiresLogin'] == true,
@@ -180,7 +180,7 @@ final class LegadoSource {
 
   final ({int count, int milliseconds})? concurrentRate;
 
-  static ({int count, int milliseconds})? _rate(Object? raw) {
+  static ({int count, int milliseconds})? parseRate(Object? raw) {
     if (raw is! String && raw is! int) return null;
     final value = '$raw'.trim();
     if (value.length > 32) return null;
@@ -272,6 +272,9 @@ final class LegadoSource {
     ...evaluationRules.values,
     library,
   ];
+  late final bool adjustsRate =
+      concurrentRate != null &&
+      _code.any(RegExp(r'\bsource\s*\.\s*putConcurrent\s*\(').hasMatch);
   late final bool usesFonts = _code.any(
     RegExp(
       r'\bjava\s*\.\s*(?:queryTTF|queryBase64TTF|replaceFont)\s*\(',
@@ -454,6 +457,7 @@ final class LegadoSource {
     if (concurrentRate case final rate?) {
       yield '每 ${rate.milliseconds} 毫秒最多请求 ${rate.count} 次，连续下载时可能需要等待';
     }
+    if (adjustsRate) yield '经确认的脚本可以在此限制内调整当前书源的请求频率';
     if (separateReading) {
       yield '原书源标识为 $originalHost，搜索和阅读使用不同的站点';
     } else if (originalHost.isNotEmpty) {

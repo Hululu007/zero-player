@@ -179,10 +179,6 @@ final class _ReadingRequests {
             ? detailQueries?.match(request)
             : null);
     if (prior != null && prior.bytes.length <= limit) return prior;
-    if (source.legado!.concurrentRate != null) {
-      await waitForLegadoRate(client.network, source, token);
-      check();
-    }
     // Do not attach temporary site cookies or run header scripts. Only
     // approved, static public headers and a fixed XHR marker can accompany
     // the numeric form or JSON body. No implicit follow or retry.

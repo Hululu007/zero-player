@@ -8,7 +8,6 @@ import '../book_request_guard.dart';
 import '../book_request_limits.dart';
 import 'legado_encoding.dart';
 import 'legado_script.dart';
-import 'legado_rate.dart';
 import 'legado_replay.dart';
 import 'legado_web_dom.dart';
 import 'legado_web_ready.dart';
@@ -176,11 +175,6 @@ final class LegadoPageResources {
       return;
     }
     final safe = source.requestTarget(target);
-    if (source.legado?.concurrentRate != null) {
-      await waitForLegadoRate(network, source, token);
-      check();
-      if (!allowed(source, safe)) throw const RequestCancelled();
-    }
     try {
       final fetched = await BookRequestLimits.of(network).request(
         source,

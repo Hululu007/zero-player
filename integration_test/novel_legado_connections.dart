@@ -1,6 +1,65 @@
 part of 'novel_legado_native_test.dart';
 
 void _scriptConnections() {
+  testWidgets('only approved text scripts pace the current source', (_) async {
+    await HttpOverrides.runWithHttpOverrides(
+      () => withPublicationCatalogue(
+        (site) async {
+          final source = parseBookSourceRecord({
+            'bookSourceName': '调频测试',
+            'bookSourceUrl': 'https://catalogue.fixture.example',
+            'concurrentRate': '10/1000',
+            'searchUrl': '/find?q={{key}}',
+            'ruleSearch': {
+              'bookList': 'li',
+              'name': 'a@text',
+              'bookUrl': 'a@href',
+            },
+            'ruleContent': {
+              'content':
+                  "p@text@js:source.putConcurrent(20000);source.putConcurrent('1/30000');source.putConcurrent('0');result",
+            },
+          });
+          expect(source.needsScriptReview, isTrue);
+          final http = MediaHttpClient();
+          try {
+            for (final approved in [false, true]) {
+              final network = DocumentClient(http);
+              final token = CancellationToken();
+              final client = LegadoBookClient(
+                network,
+                allowPage: (s, u) => approved,
+              );
+              final chapter = BookChapter(
+                '第一章',
+                source.endpoint.resolve('/chapter'),
+              );
+              expect(await client.text(source, chapter, token), contains('春天'));
+              final wait = waitForLegadoCapacity(network, source, token);
+              expect(wait != null, approved);
+              if (wait != null) {
+                final check = expectLater(
+                  wait,
+                  throwsA(isA<RequestCancelled>()),
+                );
+                token.cancel();
+                await check;
+              }
+            }
+          } finally {
+            http.close();
+          }
+        },
+        respond: (request) async {
+          request.response.headers.contentType = ContentType.html;
+          request.response.write('<p>春天</p>');
+          await request.response.close();
+        },
+      ),
+      _LocalNetwork(),
+    );
+  });
+
   testWidgets(
     'reviewed response helpers follow search redirects once and preserve page and directory order',
     (_) async {

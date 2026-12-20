@@ -17,6 +17,7 @@ import 'package:zero_player/features/books/application/legado_online_speech.dart
 import 'package:zero_player/features/books/data/book_download_coordinator.dart';
 import 'package:zero_player/features/books/data/legado/legado_browser.dart';
 import 'package:zero_player/features/books/data/legado/legado_client.dart';
+import 'package:zero_player/features/books/data/legado/legado_rate.dart';
 import 'package:zero_player/features/books/data/legado/legado_memory.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
 import 'package:zero_player/features/books/data/book_store.dart';
