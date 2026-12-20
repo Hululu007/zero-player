@@ -131,6 +131,7 @@ final class _Client implements HttpClient {
   final throttled = Completer<void>();
   int fastSearches = 0;
   final requests = <Uri>[];
+  Future<void> Function(int)? beforeChapter;
   int targetChapterRequests = 0;
   String chapterBody = '替代渠道的正文';
   final targetAttempts = <int, int>{};
@@ -228,6 +229,7 @@ final class _Request implements HttpClientRequest {
           (value) => value + 1,
           ifAbsent: () => 1,
         );
+        await client.beforeChapter?.call(index);
         if (index == client.stallTargetChapter) await _stall();
         final failures = client.targetTransientFailures[index];
         if (failures != null && failures.isNotEmpty) {

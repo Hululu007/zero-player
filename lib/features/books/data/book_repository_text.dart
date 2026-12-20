@@ -136,25 +136,18 @@ extension _BookRepositoryText on BooksRepository {
     if (cacheOnly) throw const FormatException('章节尚未缓存');
     final source = await _active(book);
     return _withBookRequestGuard(source, book, token, (active, guard) async {
-      final fresh = await client.text(
-        source,
-        chapter,
-        active,
-        book: book,
-        catalogPages: _chapterPages(source, book),
-        onContentTitle: useTitle,
-        onSegments: (parts) {
-          if (!policy.supervision.enabled &&
-              parts.whereType<BookImageSegment>().every(
-                (part) => !_restrictedBookTarget(source, part.address, null),
-              )) {
-            mixed = parts;
-          }
-        },
-        requestGuard: guard,
-      );
+      final result = await _fetchText(source, book, chapter, active);
+      if (result.title case final title?) useTitle(title);
+      final parts = result.segments;
+      if (parts != null &&
+          !policy.supervision.enabled &&
+          parts.whereType<BookImageSegment>().every(
+            (part) => !_restrictedBookTarget(source, part.address, null),
+          )) {
+        mixed = parts;
+      }
       if (!sourceAllowed(source)) throw const ContentBlocked();
-      return finish(fresh, active);
+      return finish(result.body, active);
     });
   }
 }

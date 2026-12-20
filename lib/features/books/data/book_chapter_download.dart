@@ -177,21 +177,25 @@ extension _BookChapterDownload on BooksRepository {
       final freshChapter = part.forDownload();
       var proof = evidence;
       List<BookChapterSegment>? mixed;
-      final body =
-          batchBody ??
-          (downloadText == null
-              ? await client.text(
-                  source,
-                  freshChapter,
-                  active,
-                  book: candidate,
-                  catalogPages: _chapterPages(source, candidate),
-                  onContentTitle: (title) =>
-                      proof = evidence.withContentTitle(title),
-                  onSegments: (segments) => mixed = segments,
-                  requestGuard: guard,
-                )
-              : await downloadText!(source, candidate, freshChapter, active));
+      final String body;
+      if (batchBody != null) {
+        body = batchBody;
+      } else if (downloadText != null) {
+        body = await downloadText!(source, candidate, freshChapter, active);
+      } else {
+        final result = await _fetchText(
+          source,
+          candidate,
+          freshChapter,
+          active,
+          target: book,
+        );
+        body = result.body;
+        if (result.title case final title?) {
+          proof = evidence.withContentTitle(title);
+        }
+        mixed = result.segments;
+      }
       active.check();
       authorize();
       requireDownloadEvidence(proof);
@@ -201,11 +205,11 @@ extension _BookChapterDownload on BooksRepository {
           candidate.sourceId == book.sourceId &&
               mixed != null &&
               !policy.supervision.enabled &&
-              mixed!.whereType<BookTextSegment>().every(
+              mixed.whereType<BookTextSegment>().every(
                 (part) => policy.textAllowed(part.text),
               ) &&
               jsonEncode(mixed).length <= 512 * 1024
-          ? mixed!
+          ? mixed
           : const <BookChapterSegment>[];
       final pictures = segments
           .whereType<BookImageSegment>()
@@ -214,7 +218,7 @@ extension _BookChapterDownload on BooksRepository {
           .toSet()
           .toList();
       if (mixed != null &&
-          mixed!.whereType<BookTextSegment>().isEmpty &&
+          mixed.whereType<BookTextSegment>().isEmpty &&
           pictures.isEmpty &&
           source.legado != null) {
         throw const FormatException('本章没有可保存的正文或插图');

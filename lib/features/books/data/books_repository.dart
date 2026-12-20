@@ -88,6 +88,7 @@ export 'book_source_import_plan.dart' show BookImportChanges;
 
 part 'book_comic_download.dart';
 part 'book_chapter_download.dart';
+part 'book_chapter_flights.dart';
 part 'book_legado_batch.dart';
 part 'book_direct_text.dart';
 part 'book_repository_discovery.dart';
@@ -303,6 +304,7 @@ final class BooksRepository {
   final bool Function()? allowAggregateCertificateExceptions;
   final _directText = <String, _DirectTextLinks>{};
   final _bookPages = _BookPageResponses();
+  final _chapterFlights = <Record, _ChapterFlight>{};
   late final _scriptMemory = LegadoMemory(
     storage: (source) =>
         BookLegadoCache(store.db, source, bookSitePolicySnapshot(policy)),
