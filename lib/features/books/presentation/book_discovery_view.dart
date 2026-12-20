@@ -1123,17 +1123,9 @@ final class BookDiscoveryViewState extends State<BookDiscoveryView> {
           return _channelSection(entry, books, gutter);
         },
       ),
-      if (pages != null) ...[
-        if (pages.pending.isEmpty && pages.more.isNotEmpty)
-          _grid(
-            pages.more
-                .where((book) => !_hidden.contains(book.sourceId))
-                .toList(),
-            gutter,
-            width,
-          ),
-        _aggregateFooter(pages),
-      ] else
+      if (pages != null)
+        ..._aggregateTail(pages, gutter, width)
+      else
         SliverToBoxAdapter(
           child: Center(
             child: TextButton.icon(

@@ -129,6 +129,20 @@ extension _BookDiscoveryAggregate on BookDiscoveryViewState {
     }
   }
 
+  List<Widget> _aggregateTail(
+    _AggregatePages pages,
+    double gutter,
+    double width,
+  ) => [
+    if (pages.pending.isEmpty && pages.more.isNotEmpty)
+      _grid(
+        pages.more.where((book) => !_hidden.contains(book.sourceId)).toList(),
+        gutter,
+        width,
+      ),
+    _aggregateFooter(pages),
+  ];
+
   Widget _aggregateFooter(_AggregatePages pages) => SliverToBoxAdapter(
     child: Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),

@@ -12,9 +12,9 @@ import 'package:zero_player/features/books/domain/book.dart';
 import 'package:zero_player/features/books/presentation/book_discovery_view.dart';
 
 void main() {
-  _duplicatePageTest();
-  _duplicatePageTest(aggregate: true);
-  _duplicatePageTest(aggregate: true, duplicates: true);
+  for (final scenario in _PagingCase.values) {
+    _discoveryPagingTest(scenario);
+  }
   testWidgets(
     'tightened filter removes an open adult category and stale result',
     (tester) async {
@@ -160,18 +160,29 @@ void main() {
   );
 }
 
-void _duplicatePageTest({bool aggregate = false, bool duplicates = false}) {
+enum _PagingCase { single, aggregate, duplicates, retry }
+
+void _discoveryPagingTest(_PagingCase scenario) {
+  final aggregate = scenario != _PagingCase.single;
+  final duplicates = scenario == _PagingCase.duplicates;
+  final retry = scenario == _PagingCase.retry;
   testWidgets(
-    duplicates
-        ? 'aggregate discovery keeps the next cursor after two duplicate pages'
-        : aggregate
-        ? 'aggregate discovery scrolls past the preview and follows cursors once'
-        : 'duplicate pages pause automatic loading and keep the next cursor',
+    switch (scenario) {
+      _PagingCase.single =>
+        'duplicate pages pause automatic loading and keep the next cursor',
+      _PagingCase.aggregate =>
+        'aggregate discovery scrolls past the preview and follows cursors once',
+      _PagingCase.duplicates =>
+        'aggregate discovery keeps the next cursor after two duplicate pages',
+      _PagingCase.retry =>
+        'aggregate discovery retries only the failed page after a refusal',
+    },
     (tester) async {
       tester.view.physicalSize = const Size(1200, 1200);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       final fakeHttp = _FakeHttpClient()
+        ..refuseOnce = retry
         ..paginate = true
         ..aggregate = aggregate && !duplicates;
       late Directory root;
@@ -189,8 +200,9 @@ void _duplicatePageTest({bool aggregate = false, bool duplicates = false}) {
           await services.settings.load();
           await services.supervision.load();
           final repo = services.books;
-          if (aggregate)
+          if (aggregate) {
             await repo.store.write('books_discovery_aggregate:text', true);
+          }
           final template = _mixedSource().toJson();
           template['legado'] = {
             'explore': [
@@ -261,6 +273,18 @@ void _duplicatePageTest({bool aggregate = false, bool duplicates = false}) {
           () => pages().length >= 2,
         );
         scroll.jumpTo(scroll.position.maxScrollExtent);
+        if (retry) {
+          final button = find.text('重试未加载的渠道');
+          await _waitFor(
+            tester,
+            'refused next page',
+            () => button.evaluate().isNotEmpty,
+          );
+          scroll.jumpTo(scroll.position.maxScrollExtent);
+          await tester.pump();
+          expect(pages(), ['1', '2']);
+          await tester.tap(button);
+        }
         await _waitFor(
           tester,
           'second page rendered',
@@ -274,7 +298,7 @@ void _duplicatePageTest({bool aggregate = false, bool duplicates = false}) {
         );
         expect(find.text('重复书目'), findsNothing);
         expect(find.text('没有更多作品'), findsOneWidget);
-        expect(pages(), ['1', '2']);
+        expect(pages(), ['1', '2', if (retry) '2']);
         return;
       }
       await _waitFor(
@@ -349,6 +373,7 @@ Future<void> _waitFor(
 /// This fixture fabricates all responses in memory and cannot open a socket.
 final class _FakeHttpClient implements HttpClient {
   final requests = <Uri>[];
+  bool refuseOnce = false;
   bool holdAdult = false, waiting = false, paginate = false, aggregate = false;
   final _release = Completer<void>();
 
@@ -390,12 +415,20 @@ final class _FakeRequest implements HttpClientRequest {
     if (client.aggregate) {
       String card(int n, String name) =>
           '<div class="bookbox"><div class="bookname"><a href="/book/$n">$name</a></div></div>';
-      return _FakeResponse(
-        page == 1
-            ? List.generate(48, (i) => card(i + 1, '书目${i + 1}')).join() +
-                  '<a class="next" href="/normal?page=2">下一页</a>'
-            : card(48, '重复书目') + card(49, '第二页新书'),
-      );
+      if (page == 2 && client.refuseOnce) {
+        client.refuseOnce = false;
+        return _FakeResponse('', statusCode: 403);
+      }
+      if (page == 1) {
+        final cards = List.generate(
+          48,
+          (i) => card(i + 1, '书目${i + 1}'),
+        ).join();
+        return _FakeResponse(
+          '$cards<a class="next" href="/normal?page=2">下一页</a>',
+        );
+      }
+      return _FakeResponse("${card(48, '重复书目')}${card(49, '第二页新书')}");
     }
     final isNew = client.paginate && page == 4;
     final title = isNew
@@ -419,10 +452,10 @@ final class _FakeRequest implements HttpClientRequest {
 
 final class _FakeResponse extends Stream<List<int>>
     implements HttpClientResponse {
-  _FakeResponse(this.html);
+  _FakeResponse(this.html, {this.statusCode = 200});
   final String html;
   @override
-  int get statusCode => 200;
+  final int statusCode;
   @override
   final HttpHeaders headers = _FakeHeaders()
     ..set('content-type', 'text/html; charset=utf-8');
