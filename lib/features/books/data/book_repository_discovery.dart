@@ -85,6 +85,43 @@ extension LegadoExploreSelection on BooksRepository {
 }
 
 /// Discovery always selects from the current, policy-filtered categories.
+extension AggregateBookDiscovery on BooksRepository {
+  /// Continue the first allowed category through the same guarded cursor
+  /// path as a selected channel, with aggregate certificate consent only.
+  Future<BookDiscoveryPage> aggregateDiscoveryPage(
+    BookSourceEntry entry,
+    CancellationToken token, {
+    required int page,
+    String? cursor,
+  }) async {
+    final source = entry.source;
+    await ensureSourceRiskLoaded();
+    token.check();
+    if (source.kind != BookKind.text ||
+        !source.hasDiscovery ||
+        !entry.enabled ||
+        !_currentSearchEntry(entry)) {
+      throw const ContentBlocked();
+    }
+    final certificate =
+        certificateExceptionsAvailable &&
+            allowAggregateCertificateExceptions?.call() == true
+        ? _aggregateCertificate(source, await _certificatePins())
+        : null;
+    Future<BookDiscoveryPage> fetch() => _discoverPage(
+      source.kind,
+      source.id,
+      token,
+      page: page,
+      cursor: cursor,
+    );
+    final result = await (certificate?.run(fetch) ?? fetch());
+    token.check();
+    if (!_currentSearchEntry(entry)) throw const ContentBlocked();
+    return result;
+  }
+}
+
 extension _BookRepositoryDiscovery on BooksRepository {
   Future<({List<Book> books, int failed})> _find(
     BookKind kind,

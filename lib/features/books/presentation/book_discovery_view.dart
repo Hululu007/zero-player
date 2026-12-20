@@ -10,6 +10,7 @@ import '../../../core/network/cancellation_token.dart';
 import '../../../core/network/document_client.dart';
 import '../../../core/network/source_certificate.dart';
 import '../../supervision/presentation/sensitive_action.dart';
+import '../../settings/domain/book_parallelism.dart';
 import '../data/book_store.dart';
 import '../data/book_source_groups.dart';
 import '../data/books_repository.dart';
@@ -26,6 +27,7 @@ import 'book_source_group_picker.dart';
 import 'qidian_book_preview.dart';
 import 'qidian_browser_import.dart';
 
+part 'book_discovery_aggregate.dart';
 part 'book_discovery_certificates.dart';
 part 'book_discovery_channel_picker.dart';
 part 'book_discovery_toolbar.dart';
@@ -74,6 +76,7 @@ final class BookDiscoveryViewState extends State<BookDiscoveryView> {
   final _searchFocus = FocusNode();
   bool _searchOpen = false;
   bool _showTop = false;
+  _AggregatePages? _aggregatePages;
   final _results = <String, List<Book>>{};
   final _failures = <String>{};
   final _certificateFailures = <String>{};
@@ -335,6 +338,12 @@ final class BookDiscoveryViewState extends State<BookDiscoveryView> {
         }
         return;
       }
+      if (widget.kind == BookKind.text) {
+        final pages = _aggregatePages = _AggregatePages(_discoverySources);
+        _total = pages.pending.length;
+        await _appendAggregate(pages, token);
+        return;
+      }
       await widget.repository.find(
         widget.kind,
         '',
@@ -538,6 +547,7 @@ final class BookDiscoveryViewState extends State<BookDiscoveryView> {
   }
 
   void _resetPaging() {
+    _aggregatePages = null;
     _page = 1;
     _next = _moreError = null;
     _seenPages.clear();
@@ -556,7 +566,7 @@ final class BookDiscoveryViewState extends State<BookDiscoveryView> {
     if (mounted && showTop != _showTop) setState(() => _showTop = showTop);
     if (widget.active &&
         _duplicatePages < 2 &&
-        _next != null &&
+        (_next != null || _aggregatePages?.canLoad == true) &&
         _moreError == null &&
         _error == null &&
         !_busy &&
@@ -565,7 +575,11 @@ final class BookDiscoveryViewState extends State<BookDiscoveryView> {
         _scroll.hasClients &&
         _scroll.position.hasContentDimensions &&
         _scroll.position.extentAfter < 480) {
-      unawaited(_loadMore());
+      if (_aggregatePages case final pages?) {
+        unawaited(_loadAggregateMore(pages));
+      } else {
+        unawaited(_loadMore());
+      }
     }
   }
 
@@ -632,6 +646,7 @@ final class BookDiscoveryViewState extends State<BookDiscoveryView> {
     setState(() => _hidden = ids);
     await widget.repository.store.write(_preferenceKey, ids.toList());
     if (mounted && reload) await _load();
+    if (mounted && !reload) _checkAfterLayout();
   }
 
   Future<void> _pickVisibleSources() async {
@@ -1088,7 +1103,11 @@ final class BookDiscoveryViewState extends State<BookDiscoveryView> {
               (!_favorites || entry.favorite),
         )
         .toList();
-    if (sections.isEmpty) return [_empty(gutter)];
+    final pages = _aggregatePages;
+    if (sections.isEmpty &&
+        (pages == null || (!pages.canLoad && pages.paused.isEmpty))) {
+      return [_empty(gutter)];
+    }
     return [
       SliverList.builder(
         findChildIndexCallback: (key) {
@@ -1104,15 +1123,26 @@ final class BookDiscoveryViewState extends State<BookDiscoveryView> {
           return _channelSection(entry, books, gutter);
         },
       ),
-      SliverToBoxAdapter(
-        child: Center(
-          child: TextButton.icon(
-            onPressed: _pickSource,
-            icon: const Icon(Icons.hub_outlined),
-            label: const Text('浏览更多渠道'),
+      if (pages != null) ...[
+        if (pages.pending.isEmpty && pages.more.isNotEmpty)
+          _grid(
+            pages.more
+                .where((book) => !_hidden.contains(book.sourceId))
+                .toList(),
+            gutter,
+            width,
+          ),
+        _aggregateFooter(pages),
+      ] else
+        SliverToBoxAdapter(
+          child: Center(
+            child: TextButton.icon(
+              onPressed: _pickSource,
+              icon: const Icon(Icons.hub_outlined),
+              label: const Text('浏览更多渠道'),
+            ),
           ),
         ),
-      ),
     ];
   }
 

@@ -17,9 +17,10 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
     final source = bookFixtureSource('fixture.test');
-    await tester.runAsync(
-      () => fixture.services.books.importSources([source]),
-    );
+    await tester.runAsync(() async {
+      await fixture.services.books.importSources([source]);
+      await fixture.services.books.saveSource(source, {'enabled': true});
+    });
     final entries = await tester.runAsync(
       () => fixture.services.books.sources(BookKind.text, enabledOnly: true),
     );
@@ -31,6 +32,7 @@ void main() {
             repository: fixture.services.books,
             kind: BookKind.text,
             sources: entries,
+            initialSourceId: source.id,
             active: true,
             onOpen: (_, {bool direct = false}) {},
             onSearch: (query, _, _) => queries.add(query),
@@ -39,6 +41,10 @@ void main() {
           ),
         ),
       ),
+    );
+    await fixture.waitFor(
+      tester,
+      () => find.text('输入书名或作者搜索此渠道').evaluate().isNotEmpty,
     );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
