@@ -10,6 +10,7 @@ import '../book_html.dart';
 import 'legado_content_batch.dart';
 import 'legado_cache.dart';
 import 'legado_css.dart';
+import 'legado_detail_scope.dart';
 import 'legado_html.dart';
 import 'legado_markup.dart';
 import 'legado_request.dart';
@@ -355,28 +356,42 @@ final class LegadoRules {
       !legadoPut.hasMatch(selector) &&
       !legadoFieldMarker.hasMatch(selector);
 
-  // Reconstruct only a pure selector. Dynamic init and transient variables
-  // must stay in one evaluation with tocUrl, never in a serialized book.
-  bool canResumeDetails(Map<String, String> saved) {
-    if (saved.length != _variables.length ||
+  LegadoDetailScope? prepareDetails(Object? row, Map<String, String> saved) {
+    if (source.kind != BookKind.text ||
+        source.format != BookFormat.html ||
+        source.legado!.webFile ||
         documents.keys.any((key) => key.startsWith('\x00skipped:'))) {
-      return false;
+      return null;
     }
-    final rules = source.legado!.evaluationRules;
-    final init = rules['infoInit'] ?? '';
-    return (rules['toc'] ?? '').isEmpty ||
-        !legadoFieldMarker.hasMatch(init) &&
-            !legadoPut.hasMatch(init) &&
-            !init.contains('{{') &&
-            !init.toLowerCase().contains('@get:');
+    return LegadoDetailScope.capture(
+      source.legado!.evaluationRules,
+      root,
+      row,
+      _variables,
+      saved,
+    );
   }
+
+  Object? resumeDetails(LegadoDetailScope prepared) => prepared.resume(
+    root,
+    _variables,
+    () => detailScope(source.legado!.evaluationRules['infoInit'] ?? '', root),
+  );
 
   Object? detailScope(String rule, Object? value) {
     if (rule.isEmpty) return value;
     if (source.kind == BookKind.text && _objectPath(rule, value)) {
       return _paths.readObject(rule, value, listLimit) ?? value;
     }
-    final items = elements(rule, value);
+    final items =
+        source.kind == BookKind.text && legadoFieldMarker.hasMatch(rule)
+        ? _evaluate(
+            rule,
+            value,
+            list: true,
+            singleObject: true,
+          ).where((item) => item != null).take(listLimit).toList()
+        : elements(rule, value);
     if (source.kind == BookKind.text &&
         items.length > 1 &&
         items.every((item) => item is dom.Element)) {
@@ -907,6 +922,7 @@ final class LegadoRules {
     int depth = 0,
     bool stringList = false,
     bool single = false,
+    bool singleObject = false,
     Object? row,
   }) {
     final original = row ?? value;
@@ -928,6 +944,7 @@ final class LegadoRules {
         stringList,
         original,
         single,
+        singleObject,
       );
     }
     if (legadoPut.hasMatch(text)) {
@@ -964,6 +981,7 @@ final class LegadoRules {
         depth: depth + 1,
         stringList: stringList,
         single: single,
+        singleObject: singleObject,
         row: original,
       );
     }

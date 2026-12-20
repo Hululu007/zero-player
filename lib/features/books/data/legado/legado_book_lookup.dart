@@ -256,11 +256,13 @@ extension _LegadoLookup on LegadoBookClient {
     try {
       final hit = searchPage?._take(source, book, request, requestGuard, token);
       if (hit != null &&
-          searchPage!._prepared &&
+          searchPage!._prepared != null &&
           !verifyIdentity &&
           _canShareDetails(source) &&
           siteCookies?.call(source, book) == null) {
-        onPage?.call(LegadoDetailPage._(source, book, hit, prepared: true));
+        onPage?.call(
+          LegadoDetailPage._(source, book, hit, prepared: searchPage._prepared),
+        );
         return book;
       }
       document =
@@ -302,14 +304,9 @@ extension _LegadoLookup on LegadoBookClient {
       }
       return updated;
     }
-    final queries =
-        onPage != null &&
-            requestGuard != null &&
-            source.legado!.headerScript.isEmpty &&
-            readingApproval?.call(source, book) != null &&
-            siteCookies?.call(source, book) == null
-        ? _DetailQueries(2 * 1024 * 1024 - document.bytes.length)
-        : null;
+    final queries = onPage == null
+        ? null
+        : _DetailQueries.open(this, source, book, document, requestGuard);
     final result = await _run(
       LegadoJob(
         source,
@@ -350,14 +347,16 @@ extension _LegadoLookup on LegadoBookClient {
         document.uri == book.uri &&
         document.uri.origin == source.endpoint.origin &&
         document.bytes.isNotEmpty &&
-        document.bytes.length <= 2 * 1024 * 1024 &&
+        document.bytes.length <= LegadoDetailScope.pageLimit &&
         request.reference == book.request) {
       onPage(
         LegadoDetailPage._(
           source,
           updated,
           document,
-          prepared: !verifyIdentity && result.preparedDetails,
+          prepared: !verifyIdentity && siteCookies?.call(source, book) == null
+              ? result.preparedDetails
+              : null,
           queries: queries,
           resolvedToc: result.links.firstOrNull,
         ),

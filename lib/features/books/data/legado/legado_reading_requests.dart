@@ -3,20 +3,78 @@ part of 'legado_client.dart';
 typedef LegadoReadingApproval = bool Function(Uri)? Function(BookSource, Book?);
 
 /// Travels only with the one-use detail page, never with a serialized book.
-/// The latest-chapter script may already have read the exact TOC form.
+/// The initialization or latest-chapter script may have read the exact TOC.
+/// Plain GETs never satisfy a script query or a reviewed form submission.
 final class _DetailQueries {
   _DetailQueries(this._remaining);
   int _remaining;
+  // The body, resumed scope and helper responses share one byte limit.
+  bool reserve(int bytes) {
+    if (bytes > _remaining) return false;
+    _remaining -= bytes;
+    return true;
+  }
+
   final _saved = <String, Document>{};
+  final _catalogGets = <Uri, Document>{};
+
+  static _DetailQueries? open(
+    LegadoBookClient client,
+    BookSource source,
+    Book book,
+    Document document,
+    BookRequestGuard? guard,
+  ) {
+    if (guard == null ||
+        source.kind != BookKind.text ||
+        source.format != BookFormat.html ||
+        source.legado!.headerScript.isNotEmpty ||
+        client.siteCookies?.call(source, book) != null) {
+      return null;
+    }
+    return _DetailQueries(LegadoDetailScope.pageLimit - document.bytes.length);
+  }
+
+  // A plain GET is eligible only for the first page of a separate catalog.
+  // A transformed, redirected or header-dependent response is not equivalent.
+  static bool _plain(
+    LegadoBookClient client,
+    BookSource source,
+    LegadoRequest request,
+  ) =>
+      request.reference.isEmpty &&
+      request.uri.scheme == 'https' &&
+      request.uri.origin == source.endpoint.origin &&
+      !source.legado!.separateReading &&
+      source.legado!.headerScript.isEmpty &&
+      client._canShareDetails(source) &&
+      (!(source.hasLegadoHelpers || source.hasLegadoWeb) ||
+          client.allowPage?.call(source, request.uri) == true);
+
+  void rememberGet(
+    LegadoBookClient client,
+    BookSource source,
+    LegadoRequest request,
+    Document page,
+  ) {
+    if (page.statusCode != 200 ||
+        page.uri != request.uri ||
+        page.bytes.isEmpty ||
+        _catalogGets.length >= 3 ||
+        !_plain(client, source, request) ||
+        !reserve(page.bytes.length)) {
+      return;
+    }
+    _catalogGets[request.uri] = page;
+  }
 
   void remember(LegadoRequest request, Document page) {
     if (request.hasRequestHeaders ||
         page.bytes.isEmpty ||
-        page.bytes.length > _remaining ||
-        _saved.length >= 3) {
+        _saved.length >= 3 ||
+        !reserve(page.bytes.length)) {
       return;
     }
-    _remaining -= page.bytes.length;
     _saved[request.targetKey] = page;
   }
 
@@ -32,12 +90,16 @@ final class _DetailQueries {
     CancellationToken token,
   ) {
     token.check();
-    final page = match(request);
+    final get = request.reference.isEmpty;
+    final page = get ? _catalogGets.remove(request.uri) : match(request);
     if (page == null ||
         guard == null ||
         page.uri != request.uri ||
         page.bytes.length > bookChapterCatalogPageBytes ||
-        client.readingApproval?.call(source, book)?.call(request.uri) != true ||
+        (get
+            ? !_plain(client, source, request)
+            : client.readingApproval?.call(source, book)?.call(request.uri) !=
+                  true) ||
         client.siteCookies?.call(source, book) != null) {
       return null;
     }

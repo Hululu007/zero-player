@@ -17,6 +17,7 @@ import '../book_html.dart';
 import '../book_resource_limits.dart';
 import 'legado_cache.dart';
 import 'legado_catalog.dart';
+import 'legado_detail_scope.dart';
 import 'legado_chapter_scripts.dart';
 import 'legado_content_batch.dart';
 import 'legado_discovery.dart';
@@ -82,6 +83,7 @@ final class LegadoJob {
     this.documents = const {},
     this.variables = const {},
     this.catalogVariables,
+    this.preparedDetails,
   });
   final BookSource source;
   final Uri uri;
@@ -100,7 +102,12 @@ final class LegadoJob {
   final Map<String, String> documents, variables;
   final Map<String, String>? catalogVariables;
 
-  LegadoJob withDocuments(Map<String, String> values) => LegadoJob(
+  final LegadoDetailScope? preparedDetails;
+
+  LegadoJob withDocuments(
+    Map<String, String> values, {
+    LegadoDetailScope? details,
+  }) => LegadoJob(
     source,
     uri,
     operation,
@@ -123,6 +130,7 @@ final class LegadoJob {
     headings: headings,
     reverseToc: reverseToc,
     documents: values,
+    preparedDetails: details ?? preparedDetails,
     variables: variables,
     catalogVariables: catalogVariables,
   );
@@ -142,7 +150,7 @@ final class LegadoPage {
     this.choices = const [],
     this.refreshExplore = false,
     this.matches = false,
-    this.preparedDetails = false,
+    this.preparedDetails,
     this.lastVolume,
     this.separateToc = false,
     this.headers = const {},
@@ -160,7 +168,8 @@ final class LegadoPage {
   final List<LegadoCategory> categories;
   final List<LegadoExploreChoice> choices;
   final bool refreshExplore;
-  final bool matches, preparedDetails;
+  final bool matches;
+  final LegadoDetailScope? preparedDetails;
   final String? lastVolume;
   final bool separateToc;
   final Map<String, String> headers;
@@ -854,7 +863,7 @@ final class _LegadoEvaluation {
     final variables = evaluator.snapshot();
     return LegadoPage(
       links: links,
-      preparedDetails: evaluator.canResumeDetails(variables),
+      preparedDetails: evaluator.prepareDetails(row, variables),
       books: [
         Book(
           source.id,
@@ -945,12 +954,12 @@ final class _LegadoEvaluation {
     final resolved = job.documents['\x00resolvedToc'];
     var toc = resolved ?? '';
     if (resolved == null && job.page == 1 && job.address.isEmpty) {
-      final prepared = job.documents.containsKey('\x00preparedDetails');
-      final info = prepared && (rules['toc'] ?? '').isEmpty
-          ? root
-          : _details(root);
+      final prepared = job.preparedDetails;
+      final info = prepared == null
+          ? _details(root)
+          : evaluator.resumeDetails(prepared);
       if (source.kind == BookKind.text) {
-        if (!prepared && legadoNeedsInfo(rules, job.variables)) {
+        if (prepared == null && legadoNeedsInfo(rules, job.variables)) {
           _bookFields('info', info, bookLabel(_optional('infoTitle', info)));
         }
         if (source.format != BookFormat.html || !source.legado!.rechecksBook) {

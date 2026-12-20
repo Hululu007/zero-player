@@ -26,6 +26,7 @@ import '../book_download_evidence.dart';
 import '../local_book.dart';
 import '../rich_book.dart' show parseEpubBookOffThread;
 import 'legado_catalog.dart';
+import 'legado_detail_scope.dart';
 import 'legado_content_batch.dart';
 import 'legado_request.dart';
 import 'legado_rate.dart';
@@ -484,7 +485,7 @@ final class LegadoBookClient {
     );
     first = opening.request;
     final previous = opening.document;
-    final queries = opening.details?._queries;
+    var queries = opening.details?._queries;
     final feedTemplate = source.isLegadoTextFeed
         ? _feedTemplate(source, book, first)
         : null;
@@ -555,7 +556,20 @@ final class LegadoBookClient {
       token.check();
       final page = index + (separateToc ? 0 : 1);
       final html = document.legadoText;
-      if (index == 0 && !articles) await onDetail?.call(document);
+      if (index == 0 && !articles) {
+        await onDetail?.call(document);
+        // A direct download or refresh has no preceding details operation.
+        // Keep helper responses within this new opening only.
+        if (onCatalogPages != null && opening.details == null) {
+          queries = _DetailQueries.open(
+            this,
+            source,
+            book,
+            document,
+            requestGuard,
+          );
+        }
+      }
       if (page == 1 && !articles) tocUri = document.uri;
       final result = await _run(
         LegadoJob(
@@ -575,6 +589,7 @@ final class LegadoBookClient {
         ),
         token,
         fromDetails: index == 0 ? opening.details : null,
+        detailQueries: index == 0 ? queries : null,
         located: opening.located,
         requestGuard: requestGuard,
       );
@@ -1041,7 +1056,6 @@ final class LegadoBookClient {
         '\x00lookup': reGetBook == null ? 'off' : 'pending',
       if (resolveToc) '\x00resolveToc': '',
       '\x00resolvedToc': ?fromDetails?._resolvedToc,
-      if (fromDetails?._prepared == true) '\x00preparedDetails': '',
       if (chapterBookUri != null) '\x00located': chapterBookUri.toString(),
       if (located != null) ...{
         '\x00located': located.uri.toString(),
@@ -1052,12 +1066,7 @@ final class LegadoBookClient {
     };
     final rendered = <Uri, Document>{};
     final batch = LegadoAjaxBatch();
-    final reading = _ReadingRequests(
-      this,
-      job,
-      requestGuard,
-      detailQueries ?? fromDetails?._queries,
-    );
+    final reading = _ReadingRequests(this, job, requestGuard, detailQueries);
     final replay = LegadoReplay();
     final allowedPage = allowPage;
     final webRules =
@@ -1107,7 +1116,7 @@ final class LegadoBookClient {
               : '0';
         }
         final page = await runLegadoJob(
-          job.withDocuments(documents),
+          job.withDocuments(documents, details: fromDetails?._prepared),
           token,
           allowRuleCipher: allowed,
           allowZip: zip,

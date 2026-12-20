@@ -9,14 +9,23 @@ final class LegadoDetailPage {
     BookSource source,
     this._book,
     this._document, {
-    this._prepared = false,
+    LegadoDetailScope? prepared,
     this._queries,
     this._located,
     this._resolvedToc,
-  }) : _fingerprint = bookDownloadSourceFingerprint(source);
+  }) : _fingerprint = bookDownloadSourceFingerprint(source) {
+    final remaining = LegadoDetailScope.pageLimit - _document.bytes.length;
+    if (prepared != null &&
+        prepared.bytes <= remaining &&
+        (_queries?.reserve(prepared.bytes) ?? true)) {
+      _prepared = prepared;
+    } else {
+      _prepared = null;
+    }
+  }
 
   final String _fingerprint;
-  final bool _prepared;
+  late final LegadoDetailScope? _prepared;
   final Book _book;
   final Document _document;
   final _DetailQueries? _queries;
@@ -185,7 +194,7 @@ extension _LegadoHttp on LegadoBookClient {
         request.uri.origin != source.endpoint.origin ||
         document.uri.origin != source.endpoint.origin ||
         document.bytes.isEmpty ||
-        document.bytes.length > 2 * 1024 * 1024) {
+        document.bytes.length > LegadoDetailScope.pageLimit) {
       return;
     }
     for (final book in parsed.books) {
@@ -194,7 +203,6 @@ extension _LegadoHttp on LegadoBookClient {
         // Only a detail parser can attest that it populated the book fields.
         final spec = source.legado!;
         final prepared =
-            parsed.preparedDetails &&
             !spec.usesBookState &&
             !spec.sharesVariable &&
             !spec.usesCache &&
@@ -202,7 +210,12 @@ extension _LegadoHttp on LegadoBookClient {
             siteCookies?.call(source, book) == null;
         offer(
           book,
-          LegadoDetailPage._(source, book, document, prepared: prepared),
+          LegadoDetailPage._(
+            source,
+            book,
+            document,
+            prepared: prepared ? parsed.preparedDetails : null,
+          ),
         );
         return;
       }
@@ -478,6 +491,15 @@ extension _LegadoHttp on LegadoBookClient {
         ? await fetch(job.source)
         : await session.load(request, fetch, helper: true, probe: probe);
     token.check();
+    if (session == null &&
+        pending.mode == 'ajax' &&
+        requestGuard != null &&
+        (job.operation == LegadoOperation.details ||
+            job.operation == LegadoOperation.toc &&
+                job.page == 1 &&
+                job.address.isEmpty)) {
+      reading.detailQueries?.rememberGet(this, job.source, request, response);
+    }
     documents[pending.key] = response.legadoText;
     if (approved(request.uri) && approved(response.uri)) {
       documents[pending.metadata] = legadoResponseMetadata(

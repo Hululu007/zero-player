@@ -10,6 +10,7 @@ extension _FieldScripts on LegadoRules {
     bool stringList,
     Object? row,
     bool single,
+    bool singleObject,
   ) {
     final selector = rule.substring(0, marker.start).trim();
     Object? selected = value;
@@ -117,6 +118,7 @@ extension _FieldScripts on LegadoRules {
       return _evaluate(
         rest,
         result,
+        singleObject: singleObject,
         row: row,
         list: list,
         stringList: stringList,
@@ -124,7 +126,9 @@ extension _FieldScripts on LegadoRules {
         depth: depth + 1,
       );
     }
-    return _values(result);
+    // getElement(init) keeps a JavaScript array as one value. Search and
+    // chapter lists use getElements and still expand it into rows.
+    return singleObject ? [result] : _values(result);
   }
 
   // BackstageWebView sets window.result to the JSON *string* held by
