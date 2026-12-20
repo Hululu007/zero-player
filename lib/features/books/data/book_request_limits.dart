@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../../../core/network/cancellation_token.dart';
 import '../../../core/network/document_client.dart';
+import '../../settings/domain/book_parallelism.dart';
 import '../domain/book.dart';
 import 'book_download_retry.dart';
 import 'book_download_source_health.dart';
@@ -120,11 +121,15 @@ final class BookRequestLimits {
     return Duration(milliseconds: rule.until - now);
   }
 
-  Future<void> _acquire(BookSource source, CancellationToken token) async {
-    final task = _task;
+  final _ramps = <String, _Ramp>{};
+
+  Future<_Ramp?> _acquire(BookSource source, CancellationToken token) async {
     while (true) {
+      final task = _task;
       token.check();
-      if (task?.stopped[source.id] case final refusal?) throw refusal;
+      final refusal =
+          task?.stopped[source.id] ?? task?.health?.unavailable(source.id);
+      if (refusal != null) throw refusal;
       final rule = _rules[source.id];
       final now = DateTime.now().millisecondsSinceEpoch;
       if (rule != null && now - rule.at >= _keep.inMilliseconds) {
@@ -137,42 +142,68 @@ final class BookRequestLimits {
           _client!,
           source,
           token,
-          checkDelay: (delay) {
-            if (task != null && delay > automaticWait) {
-              throw task.stopped[source.id] ??= BookDownloadSourceUnavailable(
-                0,
-                delay,
-              );
-            }
-          },
+          checkDelay: (delay) => _checkLocalDelay(source.id, delay),
         );
         if (wait != null) {
           await wait;
           continue;
         }
       }
-      if (rule == null) return;
-      final cooldown = rule.until - now;
-      final wait = (cooldown > rule.next - now ? cooldown : rule.next - now);
+      final cooldown = (rule?.until ?? 0) - now;
+      final next = (rule?.next ?? 0) - now;
+      final wait = cooldown > next ? cooldown : next;
       if (wait <= 0) {
         final declared = source.legado?.concurrentRate;
+        _Ramp? ramp;
+        if (declared == null &&
+            (task != null || BookTransferRetries.current != null)) {
+          if (_ramps.length >= 256) {
+            _ramps.removeWhere((id, entry) => entry.idle);
+          }
+          ramp = _ramps.putIfAbsent(source.id, _Ramp.new);
+          if (!ramp.enter()) {
+            await BookDownloadSlots.waitOutsideSlot(
+              token,
+              null,
+              wake: ramp.wake,
+            );
+            continue;
+          }
+        }
+        if (rule == null) return ramp;
         final minimum = declared == null
             ? 0
             : (declared.milliseconds / declared.count).ceil();
         rule.next = now + (minimum > rule.spacing ? minimum : rule.spacing);
-        return;
+        return ramp;
       }
       final delay = Duration(milliseconds: wait);
+      if (cooldown <= 0) _checkLocalDelay(source.id, delay);
       if (cooldown > 0 && (task?.retryCount == 0 || delay > _waitLimit)) {
         throw _throttle(source.id, delay);
       }
       final stop = cooldown > 0 ? task?.onWait(delay) : null;
       try {
-        await BookDownloadSlots.waitOutsideSlot(token, delay);
+        await BookDownloadSlots.waitOutsideSlot(
+          token,
+          delay,
+          wake: _task?.waiting,
+        );
       } finally {
         stop?.call();
       }
     }
+  }
+
+  static void _checkLocalDelay(String id, Duration delay) {
+    if (delay <= automaticWait) return;
+    final task = _task;
+    final refusal = BookDownloadSourceUnavailable(0, delay);
+    if (task != null) throw task.stopped[id] ??= refusal;
+    throw RemoteFailure(
+      FailureKind.invalid,
+      '${refusal.message}，请在 ${(delay.inMilliseconds + 999) ~/ 1000} 秒后重试',
+    );
   }
 
   static Duration get _waitLimit =>
@@ -183,7 +214,14 @@ final class BookRequestLimits {
     if (task != null) {
       // The HTTP retry budget is exhausted. Do not replay a POST or
       // start a second backoff loop at the outer chapter boundary.
-      return task.stopped[id] ??= BookDownloadSourceUnavailable(429, delay);
+      final error = task.stopped[id] ??= BookDownloadSourceUnavailable(
+        429,
+        delay,
+      );
+      for (final resume in task.waiting) {
+        resume();
+      }
+      return error;
     }
     return RemoteFailure(
       FailureKind.http,
@@ -201,14 +239,23 @@ final class BookRequestLimits {
   }) async {
     if (source.kind != BookKind.text) return send();
     await (_loaded ??= _load());
-    final task = _task;
     var repeats = 0;
     while (true) {
-      await _acquire(source, token);
-      token.check();
+      final ramp = await _acquire(source, token);
+      final generation = ramp?.generation;
+      var success = false, failed = false, released = false;
       final previous = _rules[source.id]?.at;
       try {
-        final document = await send();
+        token.check();
+        if (!retryGet) BookTransferRetries.markUnsafe();
+        final document = BookTransferRetries.current == null
+            ? await send()
+            : await withoutDocumentRetries(send);
+        success = document.statusCode >= 200 && document.statusCode < 300;
+        failed =
+            document.statusCode == 429 ||
+            document.statusCode == 403 ||
+            document.statusCode >= 500;
         if (document.statusCode == 429) {
           // An explicit script probe owns its status and must not be replayed.
           await _limited(source.id, document.retryAfter);
@@ -216,11 +263,42 @@ final class BookRequestLimits {
             document.statusCode < 300 &&
             previous == _rules[source.id]?.at) {
           // An already in-flight response cannot reset a later refusal.
-          task?.refusals.remove(source.id);
+          _task?.refusals.remove(source.id);
         }
         return document;
       } on RemoteFailure catch (error) {
-        if (error.status != 429) rethrow;
+        failed =
+            error.kind == FailureKind.network ||
+            error.kind == FailureKind.timeout ||
+            error.status == 403 ||
+            error.status == 429 ||
+            (error.status ?? 0) >= 500;
+        // Shared interactive reads retain one GET retry. Re-enter admission
+        // instead of letting DocumentClient send inside a closed window.
+        if (error.status != 429) {
+          final delay = error.retryAfter ?? const Duration(milliseconds: 400);
+          if (BookTransferRetries.current != null &&
+              _task == null &&
+              documentRetriesAllowed &&
+              retryGet &&
+              repeats == 0 &&
+              delay <= const Duration(seconds: 3) &&
+              (error.kind == FailureKind.network ||
+                  error.kind == FailureKind.timeout ||
+                  const {502, 503, 504}.contains(error.status))) {
+            repeats++;
+            ramp?.leave(generation!, success: false, failed: failed);
+            released = true;
+            await BookDownloadSlots.waitOutsideSlot(
+              token,
+              delay,
+              wake: _task?.waiting,
+            );
+            continue;
+          }
+          rethrow;
+        }
+        final task = _task;
         final delay = await _limited(source.id, error.retryAfter);
         token.check();
         if (!retryGet ||
@@ -231,27 +309,39 @@ final class BookRequestLimits {
           throw _throttle(source.id, delay);
         }
         repeats++;
+      } finally {
+        if (!released) {
+          ramp?.leave(generation!, success: success, failed: failed);
+        }
       }
     }
   }
 
   static final _taskKey = Object();
-  static _Task? get _task => Zone.current[_taskKey] as _Task?;
+  static _Task? get _task {
+    final transfer = BookTransferRetries.current;
+    return (transfer == null ? Zone.current : transfer.downloadZone)?[_taskKey]
+        as _Task?;
+  }
 
   static Future<void> duringDownload(
     int retryCount,
     void Function() Function(Duration) onWait,
-    Future<void> Function() run,
-  ) => runZoned(run, zoneValues: {_taskKey: _Task(retryCount, onWait)});
+    Future<void> Function() run, {
+    BookDownloadSourceHealth? health,
+  }) =>
+      runZoned(run, zoneValues: {_taskKey: _Task(retryCount, onWait, health)});
 }
 
 final class _Task {
-  _Task(this.retryCount, this.onWait);
+  _Task(this.retryCount, this.onWait, this.health);
+  final BookDownloadSourceHealth? health;
   final int retryCount;
   final void Function() Function(Duration) onWait;
   // All workers share consecutive cooldown windows for this source.
   final refusals = <String, int>{};
   final stopped = <String, BookDownloadSourceUnavailable>{};
+  final waiting = <void Function()>{};
 }
 
 final class _Pacing {
@@ -260,4 +350,44 @@ final class _Pacing {
   int next = 0;
 
   Map<String, int> toJson() => {'at': at, 'until': until, 'spacing': spacing};
+}
+
+/// Add one request per clean window. Responses from a previous window
+/// cannot immediately undo a decrease, even across simultaneous books.
+final class _Ramp {
+  final wake = <void Function()>{};
+  final _idle = Stopwatch();
+  int generation = 0, _active = 0, _limit = 2, _clean = 0;
+  bool get idle => _active == 0 && wake.isEmpty;
+
+  bool enter() {
+    if (idle && _idle.elapsed >= const Duration(minutes: 1)) {
+      _limit = 2;
+      _clean = 0;
+    }
+    if (_active >= _limit) return false;
+    _active++;
+    return true;
+  }
+
+  void leave(int started, {required bool success, required bool failed}) {
+    _active--;
+    if (failed) {
+      _limit = (_limit + 1) ~/ 2;
+      _clean = 0;
+      generation++;
+    } else if (success && started == generation && ++_clean >= _limit) {
+      if (_limit < BookPool.origin.maximum) _limit++;
+      _clean = 0;
+    }
+    if (_active == 0) {
+      _idle
+        ..reset()
+        ..start();
+    }
+    if (_active >= _limit) return;
+    for (final ready in wake) {
+      ready();
+    }
+  }
 }

@@ -50,7 +50,7 @@ import 'book_manga_website.dart';
 import 'book_download_evidence.dart';
 import 'book_download_guard.dart';
 import 'book_download_source_health.dart';
-import 'book_download_retry.dart' show waitForBookSource;
+import 'book_download_retry.dart' show waitForBookSource, BookTransferRetries;
 import 'book_latest_aggregation.dart';
 import 'book_discovery_paging.dart';
 import 'book_import.dart';

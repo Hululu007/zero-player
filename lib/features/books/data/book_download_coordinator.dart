@@ -255,6 +255,7 @@ final class BookDownloadCoordinator extends ChangeNotifier {
                     plan.retryCount.clamp(0, BookDownloadPlan.maxRetryCount),
                     task._waitingForSource,
                     run,
+                    health: task._sourceHealth,
                   )
                 : run())
             .whenComplete(() {
@@ -1088,6 +1089,7 @@ final class BookDownloadCoordinator extends ChangeNotifier {
     BookDownloadPlan plan,
     _BookFallbackRoutes fallback,
     _BookAggregateScan Function() search,
+    BookRetryBudget? budget,
   ) async {
     final book = task.book;
     final token = task.token;
@@ -1101,7 +1103,7 @@ final class BookDownloadCoordinator extends ChangeNotifier {
           return book.kind == BookKind.text
               ? _textSlots.run(token, guarded)
               : guarded();
-        });
+        }, queued: budget);
     Exception original = const BookDownloadChapterUnmatched();
     if (!task.otherSourcesOnly) {
       try {

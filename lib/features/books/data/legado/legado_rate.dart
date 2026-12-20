@@ -22,8 +22,9 @@ void updateLegadoRate(DocumentClient client, BookSource source, String value) {
   final rate = LegadoSource.parseRate(value);
   if (source.kind != BookKind.text ||
       source.legado?.concurrentRate == null ||
-      rate == null)
+      rate == null) {
     return;
+  }
   _window(client, source).update(rate);
 }
 

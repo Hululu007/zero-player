@@ -45,6 +45,7 @@ extension _BookChapterFlights on BooksRepository {
     final flight = _chapterFlights.putIfAbsent(key, _ChapterFlight.new);
     final subscriber = Completer<_ChapterPayload>();
     flight.listeners.add(subscriber);
+    final unsubscribe = flight.retries.subscribe();
     void remove() {
       if (identical(_chapterFlights[key], flight)) _chapterFlights.remove(key);
     }
@@ -95,11 +96,13 @@ extension _BookChapterFlights on BooksRepository {
       return result;
     } finally {
       detach();
+      unsubscribe();
     }
   }
 }
 
 final class _ChapterFlight {
+  final retries = BookTransferRetries();
   final token = CancellationToken();
   final listeners = <Completer<_ChapterPayload>>{};
   Future<void> run(
@@ -107,7 +110,7 @@ final class _ChapterFlight {
     void Function() remove,
   ) async {
     try {
-      final value = await fetch();
+      final value = await retries.run(fetch);
       for (final waiter in listeners) {
         waiter.complete(value);
       }

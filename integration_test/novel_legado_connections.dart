@@ -1,6 +1,6 @@
 part of 'novel_legado_native_test.dart';
 
-void _scriptConnections() {
+void _scriptRate() {
   testWidgets('only approved text scripts pace the current source', (_) async {
     await HttpOverrides.runWithHttpOverrides(
       () => withPublicationCatalogue(
@@ -59,7 +59,10 @@ void _scriptConnections() {
       _LocalNetwork(),
     );
   });
+}
 
+void _scriptConnections() {
+  _scriptRate();
   testWidgets(
     'reviewed response helpers follow search redirects once and preserve page and directory order',
     (_) async {

@@ -38,7 +38,12 @@ extension _BookDownloadRange on BookDownloadCoordinator {
     ) async {
       var cursor = 0;
       final workers = _concurrencyFor(book, chapters.length);
+      final queueText = book.kind == BookKind.text && direct == null;
+      final clock = Stopwatch()..start();
+      final delayed =
+          <({BookChapter chapter, BookRetryBudget budget, Duration due})>[];
       final probing =
+          !queueText &&
           direct == null &&
           downloadChapter == null &&
           workers > 2 &&
@@ -46,14 +51,30 @@ extension _BookDownloadRange on BookDownloadCoordinator {
       final ready = probing ? Completer<void>() : null;
       var probesDone = 0;
       Future<void> worker(int end) async {
-        while (cursor < end && (direct != null || task._sourcePause == null)) {
-          final chapter = chapters[cursor++];
+        while ((cursor < end || delayed.isNotEmpty) &&
+            (direct != null || task._sourcePause == null)) {
+          final BookChapter chapter;
+          final BookRetryBudget? budget;
+          if (delayed.isNotEmpty &&
+              (cursor >= end || delayed.last.due <= clock.elapsed)) {
+            final next = delayed.removeLast();
+            chapter = next.chapter;
+            budget = next.budget;
+            final wait = next.due - clock.elapsed;
+            if (wait > Duration.zero) {
+              await BookDownloadSlots.waitOutsideSlot(token, wait);
+              if (task._sourcePause != null) return;
+            }
+          } else {
+            chapter = chapters[cursor++];
+            budget = queueText ? BookRetryBudget(plan.retryCount) : null;
+          }
           token.check();
           try {
             if (direct != null) {
               await direct.saveBatch([chapter], token);
             } else {
-              await _downloadOne(task, chapter, plan, fallback, search);
+              await _downloadOne(task, chapter, plan, fallback, search, budget);
             }
             saved(chapter);
             if (ready != null && !ready.isCompleted) ready.complete();
@@ -70,8 +91,18 @@ extension _BookDownloadRange on BookDownloadCoordinator {
             rethrow;
           } on Exception catch (error) {
             token.check();
+            final delay = budget?.nextDelay(error);
+            if (delay != null && task._sourcePause == null) {
+              delayed.add((
+                chapter: chapter,
+                budget: budget!,
+                due: clock.elapsed + delay,
+              ));
+              delayed.sort((a, b) => b.due.compareTo(a.due));
+              continue;
+            }
             task.failures++;
-            final reason = bookDownloadFailureReason(error);
+            final reason = bookDownloadFailureReason(error, text: queueText);
             task.failedChapters[chapter.id] = reason;
             failedReasons[chapter.id] = reason;
             task._sourcePause ??= error is BookDownloadSourceUnavailable
@@ -119,8 +150,8 @@ extension _BookDownloadRange on BookDownloadCoordinator {
         }
         return;
       }
-      // Only two requests probe a new source. A single successful chapter
-      // releases the rest of the pool, even if its peer is stalled or retrying.
+      // Text requests ramp up per actual source, including fallback routes.
+      // Preserve the existing probe behaviour for comics and audio.
       Future<void> run(int slot) async {
         if (ready != null) {
           if (slot < 2) {

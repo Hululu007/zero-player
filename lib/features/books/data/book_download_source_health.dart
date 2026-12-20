@@ -6,6 +6,7 @@ const _quota = '书源设置的请求间隔过长';
 const _forbidden = '书源拒绝访问（HTTP 403）';
 const _rateLimited = '书源限制请求频率（HTTP 429）';
 const _unmatched = '可用书源中没有可核对的对应章节';
+const _temporary = '书源暂时无法响应，可继续下载重试';
 const _unknown = '下载失败，请检查来源或网络';
 
 const _missing = '书源找不到本章或部分分页（HTTP 404）';
@@ -30,20 +31,25 @@ bool retryableBookThrottle(RemoteFailure failure) {
       delay <= const Duration(seconds: 3);
 }
 
-String bookDownloadFailureReason(Object? value) => switch (value) {
-  RemoteFailure(status: 404) || _missing => _missing,
-  RemoteFailure(kind: FailureKind.timeout) || _timeout => _timeout,
-  FormatException(:final message) when _formatReasons.contains(message) =>
-    message,
-  String reason when _formatReasons.contains(reason) => reason,
-  RemoteFailure(status: 403) || _forbidden => _forbidden,
-  RemoteFailure(status: 429) || _rateLimited => _rateLimited,
-  BookDownloadChapterUnmatched() || _unmatched => _unmatched,
-  BookDownloadSourceUnavailable(status: 0) || _quota => _quota,
-  BookDownloadSourceUnavailable(:final status) =>
-    status == 429 ? _rateLimited : _forbidden,
-  _ => _unknown,
-};
+String bookDownloadFailureReason(Object? value, {bool text = false}) =>
+    switch (value) {
+      RemoteFailure(status: 404) || _missing => _missing,
+      RemoteFailure(kind: FailureKind.timeout) || _timeout => _timeout,
+      FormatException(:final message) when _formatReasons.contains(message) =>
+        message,
+      String reason when _formatReasons.contains(reason) => reason,
+      RemoteFailure(status: final int code)
+          when text && code >= 500 && code <= 599 =>
+        _temporary,
+      _temporary => _temporary,
+      RemoteFailure(status: 403) || _forbidden => _forbidden,
+      RemoteFailure(status: 429) || _rateLimited => _rateLimited,
+      BookDownloadChapterUnmatched() || _unmatched => _unmatched,
+      BookDownloadSourceUnavailable(status: 0) || _quota => _quota,
+      BookDownloadSourceUnavailable(:final status) =>
+        status == 429 ? _rateLimited : _forbidden,
+      _ => _unknown,
+    };
 
 final class BookDownloadChapterUnmatched implements Exception {
   const BookDownloadChapterUnmatched();

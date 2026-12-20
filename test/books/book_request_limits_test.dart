@@ -23,6 +23,79 @@ void main() {
   final other = _source('other');
   final response = Document(source.endpoint, const [65]);
   test(
+    'an unsafe request cannot be replayed after a 503 or following GET failure',
+    () async {
+      for (final failPost in [true, false]) {
+        final limits = BookRequestLimits();
+        final token = CancellationToken();
+        var posts = 0;
+        await expectLater(
+          retryBookChapter(token, 3, () async {
+            await limits.request(source, token, () async {
+              posts++;
+              if (failPost) {
+                throw const RemoteFailure(FailureKind.http, '', status: 503);
+              }
+              return response;
+            });
+            throw const RemoteFailure(FailureKind.timeout, '');
+          }),
+          throwsA(isA<RemoteFailure>()),
+        );
+        expect(posts, 1);
+      }
+    },
+  );
+  test(
+    'one success does not open the pool, peers advance and a 503 halves capacity',
+    () async {
+      final limits = BookRequestLimits();
+      final token = CancellationToken();
+      final started = <int>[];
+      final gates = List.generate(8, (_) => Completer<Document>());
+      Future<void> check(int count) async {
+        await Future<void>.delayed(Duration.zero);
+        expect(started, hasLength(count));
+      }
+
+      await BookRequestLimits.duringDownload(0, (_) => () {}, () async {
+        final work = Future.wait([
+          for (var i = 0; i < 8; i++)
+            limits
+                .request(source, token, () async {
+                  started.add(i);
+                  return gates[i].future;
+                }, retryGet: true)
+                .catchError((Object error) {
+                  expect(error, isA<RemoteFailure>());
+                  return response;
+                }),
+        ]);
+        await check(2);
+        gates[0].complete(response);
+        await check(3);
+        gates[1].complete(response);
+        await check(5);
+        expect(
+          await limits.request(other, token, () async => response),
+          response,
+        );
+        gates[2].completeError(
+          const RemoteFailure(FailureKind.http, '', status: 503),
+        );
+        await check(5);
+        gates[3].complete(response);
+        await check(6);
+        gates[4].complete(response);
+        await check(7);
+        for (final gate in gates.skip(5)) {
+          gate.complete(response);
+        }
+        await work;
+      });
+    },
+  );
+  test(
     'learning survives reopening without changing source identity or slowing a peer',
     () async {
       Object? saved;

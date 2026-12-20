@@ -6,6 +6,10 @@ import 'package:zero_player/core/network/document_client.dart';
 import 'package:zero_player/core/network/media_http_client.dart';
 import 'package:zero_player/features/books/data/book_client.dart';
 import 'package:zero_player/features/books/data/book_import.dart';
+import 'package:zero_player/features/books/data/book_download_retry.dart';
+import 'package:zero_player/features/books/data/book_download_slots.dart';
+import 'package:zero_player/features/books/data/book_download_source_health.dart';
+import 'package:zero_player/features/books/data/book_request_limits.dart';
 import 'package:zero_player/features/books/data/legado/legado_rate.dart';
 import 'package:zero_player/features/books/domain/book.dart';
 
@@ -22,6 +26,82 @@ BookSource _source(Object rate, {String host = 'catalogue.fixture.example'}) =>
     });
 
 void main() {
+  test(
+    'quota wait releases the slot without spending the only server retry',
+    () async {
+      final http = MediaHttpClient();
+      addTearDown(http.close);
+      final client = DocumentClient(http);
+      final source = _source('10/100');
+      final limits = BookRequestLimits.of(client);
+      final token = CancellationToken();
+      final pool = BookDownloadSlots(() => 1);
+      await waitForLegadoRate(client, source, token);
+      updateLegadoRate(client, source, '180');
+      final time = Stopwatch()..start();
+      final times = <int>[];
+      await BookRequestLimits.duringDownload(1, (_) => () {}, () async {
+        final work = retryBookChapter(
+          token,
+          1,
+          () => pool.run(token, () async {
+            await limits.request(source, token, () async {
+              times.add(time.elapsedMilliseconds);
+              if (times.length == 1) {
+                updateLegadoRate(client, source, '100/1');
+                throw const RemoteFailure(
+                  FailureKind.http,
+                  '',
+                  status: 429,
+                  retryAfter: Duration(milliseconds: 250),
+                );
+              }
+              return Document(source.endpoint, const [65]);
+            }, retryGet: true);
+          }),
+        );
+        await Future<void>.delayed(Duration.zero);
+        await pool.run(token, () async {
+          expect(times, isEmpty);
+        });
+        await work;
+      });
+      expect(times, hasLength(2));
+      expect(times.first, greaterThanOrEqualTo(175));
+      expect(times.last - times.first, greaterThanOrEqualTo(247));
+      expect((await limits.learned(source))?.spacing, 500);
+    },
+  );
+  test(
+    'a very long local quota pauses distinctly without sending or learning a 429',
+    () async {
+      final http = MediaHttpClient();
+      addTearDown(http.close);
+      final client = DocumentClient(http);
+      final source = _source('90000');
+      final limits = BookRequestLimits.of(client);
+      final token = CancellationToken();
+      await waitForLegadoRate(client, source, token);
+      await expectLater(
+        BookRequestLimits.duringDownload(0, (_) => () {}, () async {
+          await limits.request(
+            source,
+            token,
+            () async => throw StateError('early send'),
+          );
+        }),
+        throwsA(
+          isA<BookDownloadSourceUnavailable>().having(
+            (e) => e.status,
+            'local',
+            0,
+          ),
+        ),
+      );
+      expect(await limits.learned(source), isNull);
+    },
+  );
+
   testWidgets(
     'script changes preserve used capacity and wake pending requests',
     (tester) async {

@@ -17,11 +17,12 @@ final class BookDownloadSlots {
   // and reacquire it in FIFO order before this worker sends anything else.
   static Future<void> waitOutsideSlot(
     CancellationToken token,
-    Duration delay, {
+    Duration? delay, {
     Set<void Function()>? wake,
     void Function()? elapsed,
   }) async {
     token.check();
+    assert(delay != null || wake != null);
     final slot = Zone.current[_key] as _ChapterSlot?;
     slot?.release();
     final done = Completer<void>();
@@ -30,10 +31,12 @@ final class BookDownloadSlots {
     }
 
     wake?.add(resume);
-    final timer = Timer(delay, () {
-      elapsed?.call();
-      resume();
-    });
+    final timer = delay == null
+        ? null
+        : Timer(delay, () {
+            elapsed?.call();
+            resume();
+          });
     final detach = token.listen(() {
       if (!done.isCompleted) done.completeError(const RequestCancelled());
     });
@@ -41,9 +44,17 @@ final class BookDownloadSlots {
       await done.future;
     } finally {
       wake?.remove(resume);
-      timer.cancel();
+      timer?.cancel();
       detach();
-      if (slot != null && !slot.token.isCancelled) await slot.resume();
+      if (slot != null && !slot.token.isCancelled && !slot.closed) {
+        try {
+          await slot.resume();
+        } on RequestCancelled {
+          // A remaining reader can outlive a paused download's slot.
+          if (!slot.token.isCancelled) rethrow;
+          token.check();
+        }
+      }
     }
     token.check();
   }

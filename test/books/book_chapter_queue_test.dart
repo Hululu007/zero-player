@@ -7,6 +7,80 @@ import '../../test_support/book_editions_fixture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'a single worker advances healthy chapters before a bounded retry, then resumes only the gap',
+    () async {
+      final f = await BookEditionsFixture.create(
+        serveTargetChapters: true,
+        targetTransientFailures: const {
+          0: [503, 503],
+        },
+      );
+      addTearDown(f.close);
+      final repo = f.services.books;
+      final chapters = await repo.chapters(f.book, CancellationToken());
+      final manager = BookDownloadCoordinator(repo, maxConcurrency: 1);
+      addTearDown(manager.close);
+      final order = <int>[];
+      final clock = Stopwatch()..start();
+      final times = <int>[];
+      f.http.beforeChapter = (i) async {
+        order.add(i);
+        times.add(clock.elapsedMilliseconds);
+      };
+      const plan = BookDownloadPlan(1, 3, false, retryCount: 1);
+      final task = manager.start(f.book, chapters, plan);
+      await task.done;
+      expect(order, [0, 1, 2, 0]);
+      expect(times.last - times.first, greaterThanOrEqualTo(245));
+      expect(task.status, BookDownloadStatus.partial);
+      expect(task.failures, 1);
+      expect(task.finished, 3);
+      final resumed = manager.start(f.book, chapters, plan);
+      await resumed.done;
+      expect(resumed.status, BookDownloadStatus.completed);
+      for (final chapter in chapters) {
+        expect(
+          await repo.readText(
+            f.book,
+            chapter,
+            CancellationToken(),
+            offlineOnly: true,
+          ),
+          isNotEmpty,
+        );
+      }
+      expect(order, [0, 1, 2, 0, 0]);
+    },
+  );
+  test(
+    'pause cancels a delayed retry without dropping healthy chapters',
+    () async {
+      final f = await BookEditionsFixture.create(
+        serveTargetChapters: true,
+        targetTransientFailures: const {
+          0: [503],
+        },
+      );
+      addTearDown(f.close);
+      final repo = f.services.books;
+      final chapters = await repo.chapters(f.book, CancellationToken());
+      final manager = BookDownloadCoordinator(repo, maxConcurrency: 1);
+      addTearDown(manager.close);
+      final task = manager.start(
+        f.book,
+        chapters,
+        const BookDownloadPlan(1, 2, false),
+      );
+      task.addListener(() {
+        if (task.finished == 1 && !task.token.isCancelled) task.pause();
+      });
+      await task.done;
+      expect(task.status, BookDownloadStatus.paused);
+      expect(f.targetAttempts, {0: 1, 1: 1});
+      expect(task.savedChapterIds, [chapters[1].id]);
+    },
+  );
   for (final stopDownload in [true, false]) {
     test('shared chapter cancellation, stopDownload=$stopDownload', () async {
       final f = await BookEditionsFixture.create(serveTargetChapters: true);
