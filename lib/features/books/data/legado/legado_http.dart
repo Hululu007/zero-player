@@ -542,42 +542,48 @@ extension _LegadoHttp on LegadoBookClient {
     if (!sameOrigin && (request.json != null || request.form != null)) {
       throw const FormatException('Legado POST 仅支持来源同源地址');
     }
-    if (request.json case final body?) {
-      return client.postJson(
+    Future<Document> send() {
+      if (request.json case final body?) {
+        return client.postJson(
+          uri,
+          body,
+          headers: headers,
+          captureRedirect: captureRedirect,
+          maxBytes: maxBytes,
+          cancellation: token,
+        );
+      }
+      if (request.formFields case final body?) {
+        return client.postFormFields(
+          uri,
+          body,
+          headers: headers,
+          captureRedirect: captureRedirect,
+          maxBytes: maxBytes,
+          cancellation: token,
+          encoding: request.encoding,
+        );
+      }
+      return client.get(
         uri,
-        body,
+        probe: probe,
         headers: headers,
-        captureRedirect: captureRedirect,
         maxBytes: maxBytes,
+        networkTimeout: const Duration(seconds: 12),
         cancellation: token,
+        validateTarget: (target) {
+          source.requestTarget(target, media: media);
+          requestGuard?.call(target, null);
+        },
+        mapRedirect: allowRedirects
+            ? null
+            : (_) => throw const FormatException('当前书源请求不允许重定向'),
       );
     }
-    if (request.formFields case final body?) {
-      return client.postFormFields(
-        uri,
-        body,
-        headers: headers,
-        captureRedirect: captureRedirect,
-        maxBytes: maxBytes,
-        cancellation: token,
-        encoding: request.encoding,
-      );
-    }
-    return client.get(
-      uri,
-      probe: probe,
-      headers: headers,
-      maxBytes: maxBytes,
-      networkTimeout: const Duration(seconds: 12),
-      cancellation: token,
-      validateTarget: (target) {
-        source.requestTarget(target, media: media);
-        requestGuard?.call(target, null);
-      },
-      mapRedirect: allowRedirects
-          ? null
-          : (_) => throw const FormatException('当前书源请求不允许重定向'),
-    );
+
+    return source.kind == BookKind.text && !media
+        ? NetworkTargetPolicy.withSystemAddressOrder(uri, send)
+        : send();
   }
 }
 

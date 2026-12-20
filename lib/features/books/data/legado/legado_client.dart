@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import '../../../../core/network/cancellation_token.dart';
 import '../../../../core/network/document_client.dart';
 import '../../../../core/network/header_policy.dart';
+import '../../../../core/network/network_target_policy.dart';
 import 'legado_cookies.dart';
 import '../../domain/book.dart';
 import '../../domain/book_search.dart';

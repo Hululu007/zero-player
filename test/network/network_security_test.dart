@@ -6,6 +6,48 @@ import 'package:zero_player/core/network/network_target_policy.dart';
 
 void main() {
   test(
+    'HTTPS resolver order stays inside one request and validates every answer',
+    () async {
+      const policy = NetworkTargetPolicy();
+      final origin = Uri.https('books.example', '/search');
+      final other = Uri.https('other.example', '/search');
+      final v4 = InternetAddress('192.0.78.144');
+      final v6 = InternetAddress('2606:4700:4700::1111');
+      List<InternetAddress> candidates(Uri uri) =>
+          policy.validatedCandidates(uri, [v6, v4]);
+
+      final scoped = NetworkTargetPolicy.withSystemAddressOrder(
+        origin,
+        () async {
+          await Future<void>.delayed(Duration.zero);
+          expect(candidates(origin), [v6, v4]);
+          expect(candidates(other), [v4, v6]);
+          expect(candidates(origin.replace(port: 444)), [v4, v6]);
+          expect(candidates(origin.replace(scheme: 'http')), [v4, v6]);
+          expect(policy.validatedCandidates(origin, [v4, v6]), [v4, v6]);
+          expect(
+            policy.validatedCandidates(origin, [v6, v4, v6, v4, v6]),
+            hasLength(4),
+          );
+          for (final private in [
+            InternetAddress.loopbackIPv4,
+            InternetAddress.loopbackIPv6,
+          ]) {
+            expect(
+              () =>
+                  policy.validatedCandidates(origin, [v6, v4, v6, v4, private]),
+              throwsFormatException,
+            );
+          }
+        },
+      );
+      expect(candidates(origin), [v4, v6]);
+      await scoped;
+      expect(candidates(origin), [v4, v6]);
+    },
+  );
+
+  test(
     'only network media URLs without credentials or controls are accepted',
     () {
       for (final text in [

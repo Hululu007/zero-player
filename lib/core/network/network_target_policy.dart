@@ -96,6 +96,43 @@ final class NetworkTargetPolicy {
             bytes[3] == 0);
   }
 
+  static final _systemOrderOrigin = Object();
+
+  /// Scope resolver order to the requested HTTPS origin. Forcing IPv4 first
+  /// can stall a dual-stack site after TCP connects but before TLS completes.
+  static Future<T> withSystemAddressOrder<T>(
+    Uri uri,
+    Future<T> Function() send,
+  ) {
+    if (uri.scheme != 'https') return send();
+    return runZoned(send, zoneValues: {_systemOrderOrigin: uri.origin});
+  }
+
+  List<InternetAddress> validatedCandidates(
+    Uri uri,
+    List<InternetAddress> addresses, {
+    SourceCertificate? certificate,
+  }) {
+    if (addresses.isEmpty) {
+      throw const SocketException('DNS returned no address');
+    }
+    for (final address in addresses) {
+      validateAddress(address, uri: uri);
+      if (certificate != null && isPrivate(address)) {
+        throw const FormatException('证书例外仅可用于公网来源');
+      }
+    }
+    // Validate the entire answer before truncating or selecting a family.
+    if (uri.scheme == 'https' &&
+        Zone.current[_systemOrderOrigin] == uri.origin) {
+      return addresses.take(4).toList(growable: false);
+    }
+    return [
+      ...addresses.where((a) => a.type == InternetAddressType.IPv4),
+      ...addresses.where((a) => a.type != InternetAddressType.IPv4),
+    ].take(4).toList(growable: false);
+  }
+
   Future<ConnectionTask<Socket>> connect(
     Uri uri,
     String? proxyHost,
@@ -112,20 +149,11 @@ final class NetworkTargetPolicy {
     final addresses = await InternetAddress.lookup(
       uri.host,
     ).timeout(const Duration(seconds: 5));
-    if (addresses.isEmpty) {
-      throw const SocketException('DNS returned no address');
-    }
-    for (final address in addresses) {
-      validateAddress(address, uri: uri);
-      if (certificate != null && isPrivate(address)) {
-        throw const FormatException('证书例外仅可用于公网来源');
-      }
-    }
-    // Reuse only validated DNS answers, preserving IPv4 preference.
-    final ordered = [
-      ...addresses.where((a) => a.type == InternetAddressType.IPv4),
-      ...addresses.where((a) => a.type != InternetAddressType.IPv4),
-    ].take(4).toList(growable: false);
+    final ordered = validatedCandidates(
+      uri,
+      addresses,
+      certificate: certificate,
+    );
     final attempt = _VerifiedConnection(uri, ordered, timeout);
     final socket = attempt.open().then<Socket>(
       (socket) => uri.scheme == 'https'
